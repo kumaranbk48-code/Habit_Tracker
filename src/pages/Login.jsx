@@ -218,8 +218,19 @@ export default function Login() {
   // Show nothing while auth state is being determined to prevent flash
   if (authLoading) return null;
 
+  const handleFieldFocus = (e) => {
+    const el = e?.currentTarget;
+    if (el && typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setTimeout(() => {
+        try {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch {}
+      }, 220);
+    }
+  };
+
   return (
-    <div className="min-h-screen flex bg-gradient-to-br from-[#14181c] via-[#1c2734] to-[#1f3a3a]">
+    <div className="min-h-[100dvh] flex bg-gradient-to-br from-[#14181c] via-[#1c2734] to-[#1f3a3a] overflow-x-clip">
       {/* Left decorative panel — hidden on mobile */}
       <div className="hidden lg:flex flex-col justify-between w-1/2 p-12 relative overflow-hidden">
         {/* Background blobs */}
@@ -282,27 +293,27 @@ export default function Login() {
       </div>
 
       {/* Right form panel */}
-      <div className="flex-1 flex items-center justify-center p-6 lg:p-12">
+      <div className="flex-1 flex items-start justify-center px-4 pt-6 pb-8 sm:pt-10 lg:items-center lg:p-12 overflow-y-auto scroll-pb-16">
         <div className="w-full max-w-md">
           {/* Card */}
           <motion.div
             initial={{ opacity: 0, y: 22, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={{ duration: 0.35, ease: 'easeOut' }}
-            className="habiz-panel rounded-3xl p-8 border border-white/[0.08] shadow-2xl"
+            className="habiz-panel rounded-3xl p-5 sm:p-8 border border-white/[0.08] shadow-2xl"
           >
             {/* Mobile logo */}
-            <div className="flex items-center gap-2.5 mb-6 lg:hidden">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center p-1.5 shadow-md ring-1 ring-[#2dd4bf]/25 bg-[#0b131a] relative overflow-hidden">
+            <div className="flex items-center gap-2 mb-4 lg:hidden">
+              <div className="w-8 h-8 rounded-xl flex items-center justify-center p-1 shadow-md ring-1 ring-[#2dd4bf]/25 bg-[#0b131a] relative overflow-hidden">
                 <div className="absolute inset-0 bg-[#2dd4bf]/10 blur-sm" />
                 <img src="/habiz-logo.png" alt="HabiZ" className="w-full h-full object-contain relative z-10 drop-shadow-[0_0_6px_rgba(45,212,191,0.5)]" />
               </div>
-              <span className="font-extrabold text-white text-xl tracking-tight">HabiZ</span>
+              <span className="font-extrabold text-white text-lg sm:text-xl tracking-tight">HabiZ</span>
             </div>
 
             {/* Framer Motion Segmented Auth Switcher Tabs */}
             {!isForgotPassword && !isRecovery && (
-              <div className="flex bg-white/[0.04] p-1 rounded-2xl border border-white/[0.06] mb-6 relative select-none">
+              <div className="flex bg-white/[0.04] p-1 rounded-2xl border border-white/[0.06] mb-5 sm:mb-6 relative select-none">
                 <button
                   type="button"
                   onClick={() => { if (isSignUp) switchMode(); }}
@@ -343,7 +354,7 @@ export default function Login() {
               </div>
             )}
 
-            <h2 className="text-2xl font-black text-white mb-1">
+            <h2 className="text-xl sm:text-2xl font-black text-white mb-1">
               {isRecovery
                 ? 'Set new password'
                 : isForgotPassword
@@ -352,7 +363,7 @@ export default function Login() {
                 ? 'Create account'
                 : 'Welcome back'}
             </h2>
-            <p className="text-slate-400 text-sm mb-6">
+            <p className="text-slate-400 text-xs sm:text-sm mb-4 sm:mb-6">
               {isRecovery
                 ? 'Enter your new password below to regain access to your account.'
                 : isForgotPassword
@@ -370,7 +381,7 @@ export default function Login() {
                   whileTap={{ scale: 0.98 }}
                   onClick={handleGoogle}
                   disabled={googleLoading}
-                  className="w-full flex items-center justify-center gap-3 border border-white/[0.1] hover:border-white/[0.2] bg-white/[0.04] hover:bg-white/[0.07] text-white py-3 rounded-xl font-medium text-sm transition-colors mb-5 disabled:opacity-60 shadow-sm cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-center gap-3 border border-white/[0.1] hover:border-white/[0.2] bg-white/[0.04] hover:bg-white/[0.07] text-white py-2.5 sm:py-3 rounded-xl font-medium text-sm transition-colors mb-4 sm:mb-5 disabled:opacity-60 shadow-sm cursor-pointer"
                 >
                   {googleLoading ? (
                     <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -386,7 +397,7 @@ export default function Login() {
                 </motion.button>
 
                 {/* Divider */}
-                <div className="flex items-center gap-3 mb-5">
+                <div className="flex items-center gap-3 mb-4 sm:mb-5">
                   <div className="flex-1 h-px bg-white/[0.08]" />
                   <span className="text-xs text-slate-500 font-medium uppercase tracking-widest">or</span>
                   <div className="flex-1 h-px bg-white/[0.08]" />
@@ -395,7 +406,7 @@ export default function Login() {
             )}
 
             {/* Email/Password Form */}
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-3.5 sm:space-y-4">
               {!isRecovery && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">Email</label>
@@ -404,13 +415,14 @@ export default function Login() {
                     <input
                       type="email"
                       value={email}
+                      onFocus={handleFieldFocus}
                       onBlur={handleEmailBlur}
                       onChange={(e) => {
                         setEmail(e.target.value);
                         if (emailError) setEmailError('');
                         if (error) setError('');
                       }}
-                      className={`w-full pl-10 pr-4 py-3 border ${
+                      className={`w-full min-h-[44px] pl-10 pr-4 py-2.5 sm:py-3 border ${
                         emailError ? 'border-red-400 focus:ring-red-500' : 'border-gray-200 dark:border-[#2a343d] focus:ring-[#3d7a75] focus:border-[#3d7a75]'
                       } rounded-xl focus:ring-2 outline-none text-sm transition-colors bg-gray-50 dark:bg-[#14181c] focus:bg-white dark:focus:bg-[#1a2129] text-gray-900 dark:text-white`}
                       placeholder="you@example.com"
@@ -445,8 +457,9 @@ export default function Login() {
                       type={showPass ? 'text' : 'password'}
                       required
                       value={password}
+                      onFocus={handleFieldFocus}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="w-full pl-10 pr-10 py-3 border border-gray-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] focus:border-[#3d7a75] outline-none text-sm transition-colors bg-gray-50 dark:bg-[#14181c] focus:bg-white dark:focus:bg-[#1a2129] text-gray-900 dark:text-white"
+                      className="w-full min-h-[44px] pl-10 pr-12 py-2.5 sm:py-3 border border-gray-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] focus:border-[#3d7a75] outline-none text-sm transition-colors bg-gray-50 dark:bg-[#14181c] focus:bg-white dark:focus:bg-[#1a2129] text-gray-900 dark:text-white"
                       placeholder="••••••••"
                       minLength={isSignUp ? 8 : isRecovery ? 8 : undefined}
                     />
@@ -454,7 +467,8 @@ export default function Login() {
                       type="button"
                       tabIndex={-1}
                       onClick={() => setShowPass(!showPass)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                      aria-label={showPass ? 'Hide password' : 'Show password'}
+                      className="w-10 h-10 flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
                     >
                       {showPass ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
@@ -477,8 +491,9 @@ export default function Login() {
                       type={showConfirmPass ? 'text' : 'password'}
                       required
                       value={confirmPassword}
+                      onFocus={handleFieldFocus}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="w-full pl-10 pr-10 py-3 border border-gray-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] focus:border-[#3d7a75] outline-none text-sm transition-colors bg-gray-50 dark:bg-[#14181c] focus:bg-white dark:focus:bg-[#1a2129] text-gray-900 dark:text-white"
+                      className="w-full min-h-[44px] pl-10 pr-12 py-2.5 sm:py-3 border border-gray-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] focus:border-[#3d7a75] outline-none text-sm transition-colors bg-gray-50 dark:bg-[#14181c] focus:bg-white dark:focus:bg-[#1a2129] text-gray-900 dark:text-white"
                       placeholder="••••••••"
                       minLength={8}
                     />
@@ -486,7 +501,8 @@ export default function Login() {
                       type="button"
                       tabIndex={-1}
                       onClick={() => setShowConfirmPass(!showConfirmPass)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                      aria-label={showConfirmPass ? 'Hide password' : 'Show password'}
+                      className="w-10 h-10 flex items-center justify-center absolute right-1 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
                     >
                       {showConfirmPass ? <EyeOff size={16} /> : <Eye size={16} />}
                     </button>
@@ -526,7 +542,7 @@ export default function Login() {
                 whileTap={{ scale: 0.98 }}
                 type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white py-3 rounded-xl font-bold text-sm transition-colors shadow-md shadow-teal-950/40 disabled:opacity-60 mt-1 cursor-pointer"
+                className="w-full min-h-[44px] flex items-center justify-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white py-3 rounded-xl font-bold text-sm transition-colors shadow-md shadow-teal-950/40 disabled:opacity-60 mt-1 cursor-pointer"
               >
                 {loading ? (
                   <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -580,7 +596,7 @@ export default function Login() {
             )}
 
             {/* Legal Disclosures */}
-            <div className="mt-8 pt-4 border-t border-white/[0.06] flex items-center justify-center gap-3 text-xs text-slate-500">
+            <div className="mt-5 sm:mt-8 pt-3.5 sm:pt-4 border-t border-white/[0.06] flex items-center justify-center gap-3 text-xs text-slate-500">
               <a href="/privacy" className="hover:text-slate-300 transition-colors">Privacy Policy</a>
               <span>•</span>
               <a href="/terms" className="hover:text-slate-300 transition-colors">Terms of Service</a>

@@ -2,6 +2,9 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 
+const createJourneyIdempotencyCache = new Map();
+const JOURNEY_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
+
 function calculateTopicCompletion(topicId, tasks, topicStatus = null) {
   if (topicStatus === 'Completed') return 100;
   const topicTasks = (tasks || []).filter(t => t.topic_id === topicId);
@@ -241,11 +244,45 @@ export default async function handler(req, res) {
         target_date,
         structure_type = 'simple',
         phases: inputPhases = [],
-        topics: inputTopics = []
+        topics: inputTopics = [],
+        client_request_id
       } = req.body || {};
 
       if (!title?.trim()) {
         return res.status(400).json({ error: 'Journey title is required' });
+      }
+
+      const trimmedTitle = title.trim();
+      const idempHeaderKey = req.headers['x-client-idempotency-key'] || client_request_id;
+      if (idempHeaderKey && typeof idempHeaderKey === 'string') {
+        const cacheKey = `${userId}:${idempHeaderKey}`;
+        const cached = createJourneyIdempotencyCache.get(cacheKey);
+        if (cached && (Date.now() - cached.timestamp) < JOURNEY_IDEMPOTENCY_TTL_MS) {
+          return res.status(200).json({ ...cached.response, duplicate_prevented: true });
+        }
+
+        // Across serverless cold starts, check for an identically-titled journey created in last 2 minutes
+        try {
+          const twoMinAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+          const { data: recentDup } = await supabase
+            .from('learning_journeys')
+            .select('*')
+            .eq('user_id', userId)
+            .eq('title', trimmedTitle)
+            .gte('created_at', twoMinAgo)
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (Array.isArray(recentDup) && recentDup.length > 0) {
+            return res.status(200).json({
+              db_configured: true,
+              journey: recentDup[0],
+              phases: [],
+              topics: [],
+              tasks: [],
+              duplicate_prevented: true,
+            });
+          }
+        } catch {}
       }
 
       const now = new Date().toISOString();
@@ -253,7 +290,7 @@ export default async function handler(req, res) {
       const journey = {
         id: journeyId,
         user_id: userId,
-        title: title.trim(),
+        title: trimmedTitle,
         description: description?.trim() || '',
         personal_goal: personal_goal?.trim() || '',
         category: category || 'General',
@@ -361,22 +398,40 @@ export default async function handler(req, res) {
         }
       }
 
-      // Log activity
-      await supabase.from('learning_activities').insert({
-        id: crypto.randomUUID(),
-        user_id: userId,
-        journey_id: journeyId,
-        activity_type: 'journey_created',
-        created_at: now
-      }).catch(err => console.warn('Non-fatal activity log warning:', err));
+      // Log activity (non-fatal: Postgrest builders implement .then(), not .catch())
+      try {
+        const { error: actErr } = await supabase.from('learning_activities').insert({
+          id: crypto.randomUUID(),
+          user_id: userId,
+          journey_id: journeyId,
+          activity_type: 'journey_created',
+          created_at: now
+        });
+        if (actErr) console.warn('Non-fatal activity log warning:', actErr);
+      } catch (actEx) {
+        console.warn('Non-fatal activity log warning:', actEx);
+      }
 
-      return res.status(201).json({
+      const responseBody = {
         db_configured: true,
         journey,
         phases: createdPhases,
         topics: createdTopics,
         tasks: createdTasks
-      });
+      };
+
+      if (idempHeaderKey && typeof idempHeaderKey === 'string') {
+        const cacheKey = `${userId}:${idempHeaderKey}`;
+        createJourneyIdempotencyCache.set(cacheKey, { response: responseBody, timestamp: Date.now() });
+        if (createJourneyIdempotencyCache.size > 500) {
+          const cutoff = Date.now() - JOURNEY_IDEMPOTENCY_TTL_MS;
+          for (const [k, v] of createJourneyIdempotencyCache.entries()) {
+            if (v.timestamp < cutoff) createJourneyIdempotencyCache.delete(k);
+          }
+        }
+      }
+
+      return res.status(201).json(responseBody);
     }
 
     // ── POST: Add Topic ─────────────────────────────────────────────────────

@@ -114,7 +114,7 @@ export default function CustomSelect({
   return (
     <div
       ref={containerRef}
-      className={`relative inline-block text-left ${containerClassName || 'w-full'}`}
+      className={`relative inline-block min-w-0 text-left ${containerClassName || 'w-full'}`}
       id={id ? `${id}-container` : undefined}
     >
       {/* Hidden input for HTML form compatibility */}
@@ -130,13 +130,13 @@ export default function CustomSelect({
         type="button"
         disabled={disabled}
         onClick={() => !disabled && setIsOpen(!isOpen)}
-        className={`w-full flex items-center justify-between text-left transition-all cursor-pointer select-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
+        className={`w-full min-h-[42px] flex items-center justify-between text-left transition-all cursor-pointer touch-manipulation select-none bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
           isOpen ? 'ring-2 ring-[#3d7a75] border-[#3d7a75] dark:ring-[#5fae9e] dark:border-[#5fae9e]' : ''
         } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
         aria-haspopup="listbox"
         aria-expanded={isOpen}
       >
-        <span className="truncate flex-1 pr-2">
+        <span className="truncate flex-1 pr-2 min-w-0">
           {selectedOption ? (
             selectedOption.label
           ) : (
@@ -156,7 +156,7 @@ export default function CustomSelect({
         <div
           ref={listRef}
           role="listbox"
-          className={`absolute z-50 left-0 right-0 max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-xl p-1 transition-all ${
+          className={`absolute z-50 left-0 right-0 min-w-full max-w-[calc(100vw-24px)] max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-xl p-1 transition-all ${
             direction === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
           } ${dropdownClassName}`}
           style={{ animation: 'fadeIn 0.15s ease-out' }}

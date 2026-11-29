@@ -95,7 +95,7 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
   };
 
   return (
-    <div className="habiz-panel p-5 sm:p-6 rounded-3xl relative overflow-hidden border border-white/[0.06] shadow-xl space-y-5 w-full">
+    <div className="habiz-panel p-4 sm:p-6 rounded-3xl relative overflow-hidden border border-white/[0.06] shadow-xl space-y-5 w-full min-w-0">
       {/* Ambient background glow */}
       <div className="absolute -left-12 -top-12 w-48 h-48 bg-teal-500/10 blur-3xl rounded-full pointer-events-none" />
 
@@ -156,6 +156,14 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                             width: 11,
                             height: 11,
                             borderRadius: 2.5,
+                          }}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setTooltip((prev) =>
+                              prev?.date === date
+                                ? null
+                                : { date, completed, total: effectiveTotal, pct, rect }
+                            );
                           }}
                           onMouseEnter={(e) => {
                             const rect = e.currentTarget.getBoundingClientRect();

@@ -155,7 +155,13 @@ export function AuthProvider({ children }) {
   };
 
   useEffect(() => {
+    const authStartMs = Date.now();
+    const slowAuthTimer = setTimeout(() => {
+      console.debug(`[Auth] authLoading still pending after ${Date.now() - authStartMs}ms (>5s)`);
+    }, 5000);
+
     supabase.auth.getSession().then(({ data: { session } }) => {
+      clearTimeout(slowAuthTimer);
       if (session) {
         setSession(session);
         setUser(session.user);
@@ -178,6 +184,7 @@ export function AuthProvider({ children }) {
         setLoading(false);
       }
     }).catch(() => {
+      clearTimeout(slowAuthTimer);
       setLoading(false);
     });
 
@@ -190,7 +197,10 @@ export function AuthProvider({ children }) {
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      clearTimeout(slowAuthTimer);
+      subscription.unsubscribe();
+    };
   }, []);
 
   return (

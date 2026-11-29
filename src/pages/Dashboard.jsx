@@ -859,7 +859,7 @@ export default function Dashboard() {
       {milestone && <MilestoneToast streak={milestone} onClose={() => setMilestone(null)} />}
 
       {/* ── 1. Editorial Atmospheric Hero Banner matching reference image ── */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#0b131a] via-[#0e1924] to-[#12222d] border border-white/[0.06] p-6 sm:p-8 shadow-2xl">
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#0b131a] via-[#0e1924] to-[#12222d] border border-white/[0.06] p-4 sm:p-8 shadow-2xl">
         {/* Scenic mountain twilight landscape illustration on right */}
         <div
           className="absolute right-0 top-0 bottom-0 w-full sm:w-3/5 opacity-40 sm:opacity-60 pointer-events-none bg-cover bg-right mix-blend-screen"
@@ -914,15 +914,15 @@ export default function Dashboard() {
         </div>
 
         {/* Hero Integrated Quick Metrics Bar */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 mt-8 pt-6 border-t border-white/[0.06] relative z-10">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4 mt-6 sm:mt-8 pt-5 sm:pt-6 border-t border-white/[0.06] relative z-10">
           {/* 1. Today's Habits Completion Ring */}
           <motion.div
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
             onClick={() => { setListModalTab('all'); setListModal(true); }}
-            className="flex items-center gap-3.5 p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-teal-500/40 transition-colors group"
+            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-teal-500/40 transition-colors group min-w-0"
           >
-            <div className="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
+            <div className="relative w-10 h-10 sm:w-12 sm:h-12 flex-shrink-0 flex items-center justify-center">
               <svg className="w-full h-full -rotate-90" viewBox="0 0 44 44">
                 <circle cx="22" cy="22" r="18" stroke="rgba(255,255,255,0.08)" strokeWidth="4" fill="none" />
                 <circle
@@ -936,13 +936,13 @@ export default function Dashboard() {
                   strokeLinecap="round"
                 />
               </svg>
-              <span className="absolute text-[11px] font-bold text-white">
+              <span className="absolute text-[10px] sm:text-[11px] font-bold text-white">
                 {completedHabitsToday.length}/{activeHabitsList.length || 0}
               </span>
             </div>
-            <div>
-              <div className="text-xs font-bold text-white group-hover:text-teal-300 transition-colors">Today's Habits</div>
-              <div className="text-[10px] text-slate-400 font-medium">Completed</div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white group-hover:text-teal-300 transition-colors truncate">Today's Habits</div>
+              <div className="text-[10px] text-slate-400 font-medium truncate">Completed</div>
             </div>
           </motion.div>
 
@@ -951,17 +951,17 @@ export default function Dashboard() {
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
             onClick={() => setStreakOpen(true)}
-            className="flex items-center gap-3.5 p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-amber-500/40 transition-colors group"
+            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-amber-500/40 transition-colors group min-w-0"
           >
-            <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center text-xl flex-shrink-0">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center text-lg sm:text-xl flex-shrink-0">
               🔥
             </div>
-            <div>
-              <div className="text-sm font-bold text-white flex items-center gap-1 group-hover:text-amber-300 transition-colors">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white flex items-center gap-1 group-hover:text-amber-300 transition-colors truncate">
                 <span>{stats?.currentStreak || 0}</span>
-                <span className="text-[10px] text-amber-300 font-semibold">Day Streak</span>
+                <span className="text-[10px] text-amber-300 font-semibold truncate">Day Streak</span>
               </div>
-              <div className="text-[10px] text-slate-400 font-medium">Keep it going</div>
+              <div className="text-[10px] text-slate-400 font-medium truncate">Keep it going</div>
             </div>
           </motion.div>
 
@@ -969,14 +969,14 @@ export default function Dashboard() {
           <motion.div
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
-            className="flex items-center gap-3.5 p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default"
+            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
           >
-            <div className="w-12 h-12 rounded-xl bg-teal-500/15 border border-teal-500/25 flex items-center justify-center text-teal-400 flex-shrink-0">
-              <Star size={20} className="fill-teal-400/40" />
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-teal-500/15 border border-teal-500/25 flex items-center justify-center text-teal-400 flex-shrink-0">
+              <Star size={18} className="fill-teal-400/40" />
             </div>
-            <div>
-              <div className="text-sm font-bold text-white">{xp}</div>
-              <div className="text-[10px] text-slate-400 font-medium">XP Points • Growing</div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white truncate">{xp}</div>
+              <div className="text-[10px] text-slate-400 font-medium truncate">XP • Growing</div>
             </div>
           </motion.div>
 
@@ -984,14 +984,14 @@ export default function Dashboard() {
           <motion.div
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
-            className="flex items-center gap-3.5 p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default"
+            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
           >
-            <div className="w-12 h-12 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400 flex-shrink-0">
-              <Zap size={20} className="fill-sky-400/40" />
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400 flex-shrink-0">
+              <Zap size={18} className="fill-sky-400/40" />
             </div>
-            <div>
-              <div className="text-sm font-bold text-white">{(overallStrength / 100).toFixed(1)}</div>
-              <div className="text-[10px] text-slate-400 font-medium">Habit Strength • {strengthBadge.label}</div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white truncate">{(overallStrength / 100).toFixed(1)}</div>
+              <div className="text-[10px] text-slate-400 font-medium truncate">Strength • {strengthBadge.label}</div>
             </div>
           </motion.div>
         </div>
@@ -1020,7 +1020,7 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-auto flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto flex-shrink-0">
             <button
               type="button"
               onClick={() => setPausedHabitsOpen(true)}
@@ -1046,7 +1046,7 @@ export default function Dashboard() {
         {/* ── LEFT COLUMN ── */}
         <div className="flex flex-col gap-6">
           {/* Season Focus Card (Converted from top bar to match Goal Progress Card) */}
-          <div className="habiz-panel p-6 sm:p-7 rounded-3xl space-y-5">
+          <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h3 className="text-base sm:text-lg font-bold text-white">Season Focus</h3>
@@ -1127,9 +1127,9 @@ export default function Dashboard() {
             <div className="space-y-2 pt-3.5 border-t border-white/[0.05]">
               {activeSeason && activeHabitsList.length > 0 ? (
                 activeHabitsList.slice(0, 3).map(h => (
-                  <div key={h.id} className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded-xl bg-white/[0.02] border border-white/[0.03]">
-                    <span className="text-slate-300 truncate max-w-[170px] font-medium">{h.habit_name}</span>
-                    <span className="text-teal-400 font-semibold px-2 py-0.5 rounded-md bg-teal-950/60 border border-teal-500/20 text-[10px]">
+                  <div key={h.id} className="flex items-center justify-between gap-2 text-xs py-1.5 px-2.5 rounded-xl bg-white/[0.02] border border-white/[0.03] min-w-0">
+                    <span className="text-slate-300 truncate min-w-0 flex-1 font-medium">{h.habit_name}</span>
+                    <span className="text-teal-400 font-semibold px-2 py-0.5 rounded-md bg-teal-950/60 border border-teal-500/20 text-[10px] flex-shrink-0">
                       {h.category}
                     </span>
                   </div>
@@ -1151,7 +1151,7 @@ export default function Dashboard() {
           </div>
 
           {/* Your Progress Section */}
-          <div className="habiz-panel p-5 sm:p-6 rounded-3xl space-y-4">
+          <div className="habiz-panel p-4 sm:p-6 rounded-3xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Your Progress</h3>
               <button
@@ -1208,7 +1208,7 @@ export default function Dashboard() {
           </div>
 
           {/* Weekly Performance Bar Chart */}
-          <div className="habiz-panel p-5 sm:p-6 rounded-3xl space-y-4">
+          <div className="habiz-panel p-4 sm:p-6 rounded-3xl space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-sm sm:text-base font-bold text-white">Weekly Performance</h4>
               <span className="text-xs text-slate-400 font-medium">Last 7 days</span>
@@ -1236,7 +1236,7 @@ export default function Dashboard() {
           </div>
 
           {/* Consistency Streak Card */}
-          <div className="habiz-panel p-5 sm:p-6 rounded-3xl relative overflow-hidden space-y-5 flex-1 flex flex-col justify-between">
+          <div className="habiz-panel p-4 sm:p-6 rounded-3xl relative overflow-hidden space-y-5 flex-1 flex flex-col justify-between">
             {/* A. Header */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1389,7 +1389,7 @@ export default function Dashboard() {
           <DailyQuoteCard />
 
           {/* Goal Progress Card */}
-          <div className="habiz-panel p-6 sm:p-7 rounded-3xl space-y-5">
+          <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5">
             <div className="flex items-center justify-between">
               <h3 className="text-base sm:text-lg font-bold text-white">Goal Progress</h3>
               <button
@@ -1432,9 +1432,9 @@ export default function Dashboard() {
             {goalsList.length > 0 && (
               <div className="space-y-2 pt-3.5 border-t border-white/[0.05]">
                 {goalsList.slice(0, 3).map(g => (
-                  <div key={g.id} className="flex items-center justify-between text-xs py-1.5 px-2.5 rounded-xl bg-white/[0.02] border border-white/[0.03]">
-                    <span className="text-slate-300 truncate max-w-[170px] font-medium">{g.goal_name}</span>
-                    <span className="text-teal-400 font-semibold px-2 py-0.5 rounded-md bg-teal-950/60 border border-teal-500/20 text-[10px]">
+                  <div key={g.id} className="flex items-center justify-between gap-2 text-xs py-1.5 px-2.5 rounded-xl bg-white/[0.02] border border-white/[0.03] min-w-0">
+                    <span className="text-slate-300 truncate min-w-0 flex-1 font-medium">{g.goal_name}</span>
+                    <span className="text-teal-400 font-semibold px-2 py-0.5 rounded-md bg-teal-950/60 border border-teal-500/20 text-[10px] flex-shrink-0">
                       {g.status}
                     </span>
                   </div>
@@ -1449,7 +1449,7 @@ export default function Dashboard() {
           {/* Scenic Motivation Card matching reference */}
           <div
             onClick={() => navigate('/learning')}
-            className="relative overflow-hidden rounded-3xl p-7 sm:p-8 border border-white/[0.06] shadow-xl cursor-pointer group transition-all flex-1 flex flex-col justify-between min-h-[280px]"
+            className="relative overflow-hidden rounded-3xl p-5 sm:p-8 border border-white/[0.06] shadow-xl cursor-pointer group transition-all flex-1 flex flex-col justify-between min-h-[220px] sm:min-h-[280px]"
             style={{
               backgroundImage: 'url(/assets/nature-card.jpg)',
               backgroundSize: 'cover',
@@ -1495,7 +1495,7 @@ export default function Dashboard() {
       >
         <div className="space-y-3">
           {/* Filter tabs */}
-          <div className="flex items-center gap-1.5 p-1 bg-white/[0.03] border border-white/[0.05] rounded-xl">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-white/[0.03] border border-white/[0.05] rounded-xl">
             {[
               { id: 'all', label: 'All Habits', count: activeHabitsList.length },
               { id: 'pending', label: 'Pending', count: pendingHabitsToday.length },
@@ -1507,7 +1507,7 @@ export default function Dashboard() {
                   key={tab.id}
                   type="button"
                   onClick={() => setListModalTab(tab.id)}
-                  className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  className={`flex-1 min-w-[90px] min-h-[36px] py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-teal-500/20 text-teal-300 border border-teal-500/30'
                       : 'text-slate-400 hover:text-white'

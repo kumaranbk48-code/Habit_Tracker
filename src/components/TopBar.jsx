@@ -46,13 +46,13 @@ export default function TopBar({ onOpenMobileMenu }) {
 
   return (
     <>
-      <header className="w-full flex items-center justify-between gap-2 sm:gap-4 py-4 px-2 sm:px-4 mb-4 border-b border-white/[0.04]">
+      <header className="w-full flex items-center justify-between gap-2 sm:gap-4 py-3 sm:py-4 px-3 sm:px-4 mb-3 sm:mb-4 border-b border-white/[0.04] min-w-0">
         {/* Left: Mobile menu button + Date */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {onOpenMobileMenu && (
             <button
               onClick={onOpenMobileMenu}
-              className="md:hidden p-2 text-slate-400 hover:text-white rounded-xl bg-[#0f1721] border border-white/[0.06] transition-colors flex-shrink-0"
+              className="md:hidden w-10 h-10 flex items-center justify-center text-slate-400 hover:text-white rounded-xl bg-[#0f1721] border border-white/[0.06] transition-colors flex-shrink-0"
               aria-label="Open menu"
             >
               <Menu size={18} />
@@ -61,18 +61,18 @@ export default function TopBar({ onOpenMobileMenu }) {
 
           <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-400 font-medium min-w-0">
             <CalendarIcon size={14} className="text-teal-400/80 hidden sm:inline flex-shrink-0" />
-            <span className="text-slate-300 font-medium whitespace-nowrap sm:hidden">{shortTodayStr}</span>
+            <span className="text-slate-300 font-medium whitespace-nowrap truncate sm:hidden">{shortTodayStr}</span>
             <span className="text-slate-300 font-medium whitespace-nowrap hidden sm:inline">{todayStr}</span>
           </div>
         </div>
 
         {/* Right: Search, Notifications, Theme, Avatar */}
-        <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
           {/* Interactive Search Bar / Trigger */}
           <button
             type="button"
             onClick={handleOpenSearch}
-            className="group relative flex items-center gap-2 sm:gap-2.5 w-28 sm:w-56 md:w-64 pl-7 sm:pl-8 pr-2 sm:pr-2.5 py-1.5 text-xs rounded-xl bg-[#0e1620] border border-white/[0.08] hover:border-teal-500/40 text-slate-400 hover:text-slate-200 transition-all cursor-pointer shadow-xs text-left"
+            className="group relative flex items-center gap-2 sm:gap-2.5 w-24 min-[380px]:w-28 sm:w-56 md:w-64 min-h-[38px] pl-7 sm:pl-8 pr-2 sm:pr-2.5 py-1.5 text-xs rounded-xl bg-[#0e1620] border border-white/[0.08] hover:border-teal-500/40 text-slate-400 hover:text-slate-200 transition-all cursor-pointer shadow-xs text-left"
           >
             <Search size={14} className="absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 text-slate-400 group-hover:text-teal-400 transition-colors pointer-events-none" />
             <span className="truncate">Search Habits...</span>
@@ -88,7 +88,7 @@ export default function TopBar({ onOpenMobileMenu }) {
           <button
             onClick={() => navigate('/profile')}
             title={displayName}
-            className="w-8 h-8 rounded-full bg-gradient-to-br from-teal-500 to-[#1d534f] text-white flex items-center justify-center font-bold text-xs ring-2 ring-white/[0.08] hover:ring-teal-400/50 transition-all flex-shrink-0 cursor-pointer overflow-hidden shadow-sm"
+            className="w-9 h-9 rounded-full bg-gradient-to-br from-teal-500 to-[#1d534f] text-white flex items-center justify-center font-bold text-xs ring-2 ring-white/[0.08] hover:ring-teal-400/50 transition-all flex-shrink-0 cursor-pointer overflow-hidden shadow-sm"
           >
             {avatar ? (
               <img src={avatar} alt={displayName} className="w-full h-full object-cover" />

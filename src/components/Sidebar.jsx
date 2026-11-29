@@ -139,7 +139,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
       </div>
 
       {/* User Footer Profile */}
-      <div className="p-3 mx-2 mb-3 mt-1 rounded-2xl bg-[#0c131a] border border-white/[0.05]">
+      <div className="p-3 mx-2 mb-[max(0.75rem,env(safe-area-inset-bottom))] mt-1 rounded-2xl bg-[#0c131a] border border-white/[0.05]">
         <div className="flex items-center gap-2.5">
           <div
             onClick={() => { onCloseMobile?.(); navigate('/profile'); }}
@@ -203,7 +203,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
               <div className="relative h-full">
                 <button
                   onClick={onCloseMobile}
-                  className="absolute top-4 right-4 z-10 p-1.5 text-slate-400 hover:text-white rounded-lg bg-white/5"
+                  className="w-10 h-10 flex items-center justify-center absolute top-3 right-3 z-10 text-slate-400 hover:text-white rounded-xl bg-white/5 cursor-pointer"
                   aria-label="Close menu"
                 >
                   <X size={18} />

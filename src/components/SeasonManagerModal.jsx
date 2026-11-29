@@ -17,6 +17,7 @@ export default function SeasonManagerModal({
 }) {
   const [tab, setTab] = useState('active'); // 'active' | 'create' | 'past'
   const [seasonsList, setSeasonsList] = useState([]);
+  const [fetching, setFetching] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -42,7 +43,7 @@ export default function SeasonManagerModal({
   // Fetch all seasons from server
   const fetchAllSeasons = async () => {
     if (!session) return;
-    setLoading(true);
+    setFetching(true);
     try {
       const res = await fetch('/api/seasons', {
         headers: { Authorization: `Bearer ${session.access_token}` },
@@ -57,7 +58,7 @@ export default function SeasonManagerModal({
     } catch (err) {
       console.warn('Failed to fetch seasons:', err);
     } finally {
-      setLoading(false);
+      setFetching(false);
     }
   };
 
@@ -376,13 +377,13 @@ export default function SeasonManagerModal({
   const pastSeasons = seasonsList.filter(s => s.status === 'ended' || s.isEndedByDate);
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Season Management" size="lg">
-      <div className="space-y-5">
+    <Modal isOpen={isOpen} onClose={onClose} title="Season Management" maxWidth="max-w-lg">
+      <div className="space-y-4 sm:space-y-5 min-w-0">
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#1a2129] rounded-xl border border-slate-200/60 dark:border-slate-800">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#1a2129] rounded-xl border border-slate-200/60 dark:border-slate-800">
           <button
             onClick={() => { setTab('active'); setIsEditingExisting(false); setEditingSeasonId(null); }}
-            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               tab === 'active'
                 ? 'bg-white dark:bg-[#222b35] text-[#3d7a75] dark:text-[#7fd1b9] shadow-xs'
                 : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -408,7 +409,7 @@ export default function SeasonManagerModal({
                 setEditingSeasonId(null);
               }
             }}
-            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
               tab === 'create'
                 ? 'bg-white dark:bg-[#222b35] text-[#3d7a75] dark:text-[#7fd1b9] shadow-xs'
                 : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -419,7 +420,7 @@ export default function SeasonManagerModal({
 
           <button
             onClick={() => { setTab('past'); setIsEditingExisting(false); setEditingSeasonId(null); }}
-            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+            className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               tab === 'past'
                 ? 'bg-white dark:bg-[#222b35] text-[#3d7a75] dark:text-[#7fd1b9] shadow-xs'
                 : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -433,6 +434,13 @@ export default function SeasonManagerModal({
             )}
           </button>
         </div>
+
+        {fetching && seasonsList.length === 0 && (
+          <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-400">
+            <div className="w-4 h-4 border-2 border-teal-500/30 border-t-teal-400 rounded-full animate-spin" />
+            <span>Loading seasons...</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
@@ -687,8 +695,8 @@ export default function SeasonManagerModal({
             </div>
 
             {/* Date Range & Duration Pickers */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Start Date
                 </label>
@@ -696,12 +704,12 @@ export default function SeasonManagerModal({
                   type="date"
                   value={formStartDate}
                   onChange={e => setFormStartDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
                   required
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   End Date
                 </label>
@@ -709,14 +717,14 @@ export default function SeasonManagerModal({
                   type="date"
                   value={formEndDate}
                   onChange={e => setFormEndDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
                   required
                 />
               </div>
             </div>
 
             {/* Quick duration presets */}
-            <div className="flex items-center gap-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <span className="text-[11px] text-slate-400 font-medium">Quick duration:</span>
               {[
                 { label: '30 Days', days: 30 },
@@ -736,7 +744,7 @@ export default function SeasonManagerModal({
 
             {/* Habit Selection Section */}
             <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
                     Pick Active Habits for this Season
@@ -818,14 +826,14 @@ export default function SeasonManagerModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={loading}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white shadow-md shadow-[#3d7a75]/20 transition-all active:scale-95 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+                className="min-h-[42px] px-5 py-2 rounded-xl text-xs font-bold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white shadow-md shadow-[#3d7a75]/20 transition-all active:scale-95 disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
               >
                 {loading ? 'Saving...' : isEditingExisting ? 'Save Changes' : 'Launch Season'}
               </button>

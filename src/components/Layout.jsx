@@ -21,7 +21,7 @@ export default function Layout({ children } = {}) {
   const isDashboard = location.pathname === '/';
 
   return (
-    <div className="min-h-screen bg-[#080d12] text-[#f1f5f9] relative selection:bg-teal-500 selection:text-white">
+    <div className="min-h-[100dvh] bg-[#080d12] text-[#f1f5f9] relative selection:bg-teal-500 selection:text-white overflow-x-clip">
       {/* ── Ambient Environmental Glows (Matching Reference Exactly) ── */}
       <div
         className="fixed top-0 right-0 w-[800px] h-[600px] pointer-events-none z-0 opacity-40 blur-[130px] rounded-full"
@@ -46,15 +46,15 @@ export default function Layout({ children } = {}) {
       <Sidebar mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
 
       {/* Main Content Area */}
-      <div className="md:ml-60 min-h-screen flex flex-col relative z-10">
+      <div className="md:ml-60 min-h-[100dvh] min-w-0 flex flex-col relative z-10">
         {isDashboard ? (
           <TopBar onOpenMobileMenu={() => setMobileOpen(true)} />
         ) : (
           /* On mobile only, provide a minimal hamburger menu trigger when TopBar is hidden */
-          <div className="md:hidden flex items-center justify-between py-3 px-3 mb-2 border-b border-white/[0.04]">
+          <div className="md:hidden flex items-center justify-between py-2.5 px-3 mb-1 border-b border-white/[0.04]">
             <button
               onClick={() => setMobileOpen(true)}
-              className="p-2 text-slate-400 hover:text-white rounded-xl bg-[#0f1721] border border-white/[0.06] transition-colors cursor-pointer"
+              className="w-10 h-10 flex items-center justify-center text-slate-400 hover:text-white rounded-xl bg-[#0f1721] border border-white/[0.06] transition-colors cursor-pointer"
               aria-label="Open menu"
             >
               <Menu size={18} />
@@ -63,7 +63,7 @@ export default function Layout({ children } = {}) {
               <img src="/habiz-logo.png" alt="HabiZ" className="w-5 h-5 object-contain" />
               <span className="text-xs font-bold text-slate-200">HabiZ</span>
             </div>
-            <div className="w-8" />
+            <div className="w-10" />
           </div>
         )}
 

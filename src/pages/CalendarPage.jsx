@@ -165,12 +165,12 @@ export default function CalendarPage() {
         </div>
 
         {/* Month Navigator */}
-        <div className="flex items-center gap-1.5 bg-black/40 p-1 rounded-2xl border border-white/[0.06]">
+        <div className="flex items-center justify-between sm:justify-start gap-1.5 bg-black/40 p-1 rounded-2xl border border-white/[0.06] w-full sm:w-auto">
           <motion.button
-            whileHover={{ scale: 1.15 }}
-            whileTap={{ scale: 0.85 }}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.9 }}
             onClick={handlePrevMonth}
-            className="p-2 hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer"
             title="Previous Month"
           >
             <ChevronLeft size={16} />
@@ -179,10 +179,10 @@ export default function CalendarPage() {
             {monthLabel}
           </span>
           <motion.button
-            whileHover={{ scale: 1.15 }}
-            whileTap={{ scale: 0.85 }}
+            whileHover={{ scale: 1.1 }}
+            whileTap={{ scale: 0.9 }}
             onClick={handleNextMonth}
-            className="p-2 hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer"
             title="Next Month"
           >
             <ChevronRight size={16} />
@@ -203,21 +203,21 @@ export default function CalendarPage() {
       {/* ── 2. Two-Column Layout: Month Grid (Self-contained) + Selected Day Habit List ── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Month Calendar Grid (self-start ensures it NEVER grows when habit list grows) */}
-        <div className="lg:col-span-7 xl:col-span-8 habiz-panel p-5 sm:p-6 rounded-3xl space-y-4 self-start">
+        <div className="lg:col-span-7 xl:col-span-8 habiz-panel p-4 sm:p-6 rounded-3xl space-y-4 self-start min-w-0">
           <div className="flex items-center justify-between mb-2">
             <h3 className="text-base font-bold text-white">{monthLabel}</h3>
             <span className="text-xs text-teal-400 font-semibold">{analytics.completionRate}% Completed</span>
           </div>
 
           {/* Weekday headers */}
-          <div className="grid grid-cols-7 text-center text-xs font-semibold text-slate-400 pb-2 border-b border-white/[0.04]">
+          <div className="grid grid-cols-7 text-center text-[11px] sm:text-xs font-semibold text-slate-400 pb-2 border-b border-white/[0.04]">
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
               <span key={d}>{d}</span>
             ))}
           </div>
 
           {/* Month Day Cells */}
-          <div className="grid grid-cols-7 gap-2">
+          <div className="grid grid-cols-7 gap-1 sm:gap-2">
             {monthGridDays.map((day, idx) => {
               if (day === null) {
                 return <div key={`empty-${idx}`} className="h-10 sm:h-12" />;
@@ -272,8 +272,8 @@ export default function CalendarPage() {
 
         {/* Right Column: Day Schedule & Habit Status (Read-Only) */}
         <div className="lg:col-span-5 xl:col-span-4 space-y-6">
-          <div className="habiz-panel p-5 sm:p-6 rounded-3xl space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="habiz-panel p-4 sm:p-6 rounded-3xl space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-bold text-white">
                   {selectedDayStr === todayStr ? 'Today' : selectedDateLabel}

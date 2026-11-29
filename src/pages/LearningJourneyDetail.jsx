@@ -735,9 +735,9 @@ export default function LearningJourneyDetail() {
       </button>
 
       {/* TOP HEADER CARD */}
-      <div className="habiz-panel rounded-3xl p-6 sm:p-7 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+      <div className="habiz-panel rounded-3xl p-4 sm:p-7 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-500/15 text-teal-300 border border-teal-500/25">
                 {journey.category || 'Learning Journey'}
@@ -755,7 +755,7 @@ export default function LearningJourneyDetail() {
               </button>
             </div>
 
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
+            <h1 className="text-xl sm:text-3xl font-black text-white tracking-tight break-words">
               {journey.title}
             </h1>
 
@@ -773,7 +773,7 @@ export default function LearningJourneyDetail() {
               onClick={() => setActionsMenuOpen(prev => !prev)}
               aria-label="More actions"
               title="More actions"
-              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200 cursor-pointer ${
+              className={`w-10 h-10 rounded-xl flex items-center justify-center transition-all duration-200 cursor-pointer ${
                 actionsMenuOpen
                   ? 'bg-white/[0.1] text-white shadow-xs'
                   : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
@@ -873,7 +873,7 @@ export default function LearningJourneyDetail() {
 
       {/* QUICK ADD TOPIC FORM */}
       {addTopicOpen && (
-        <div className="p-4 bg-white dark:bg-gray-800 border border-[#3d7a75]/30 dark:border-[#5fae9e]/30 rounded-2xl flex gap-2 animate-fadeIn">
+        <div className="p-3.5 sm:p-4 bg-white dark:bg-gray-800 border border-[#3d7a75]/30 dark:border-[#5fae9e]/30 rounded-2xl flex flex-wrap sm:flex-nowrap gap-2 animate-fadeIn">
           <input
             type="text"
             placeholder="Topic title..."
@@ -885,12 +885,12 @@ export default function LearningJourneyDetail() {
                 handleAddTopic();
               }
             }}
-            className="flex-1 px-3.5 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs dark:text-white"
+            className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs dark:text-white"
           />
           <button
             type="button"
             onClick={() => handleAddTopic()}
-            className="text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl cursor-pointer shadow-xs transition-colors"
+            className="w-full sm:w-auto min-h-[42px] text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl cursor-pointer shadow-xs transition-colors"
           >
             Add Topic
           </button>
@@ -898,8 +898,8 @@ export default function LearningJourneyDetail() {
       )}
 
       {/* JOURNEY ROADMAP VISUALIZATION */}
-      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-3xl p-6 shadow-sm">
-        <div className="flex items-center justify-between mb-4">
+      <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-3xl p-4 sm:p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 mb-4">
           <h3 className="font-bold text-gray-900 dark:text-white text-base">Journey Roadmap</h3>
           <span className="text-xs text-gray-400">Click any topic or subtask to mark complete or open workspace</span>
         </div>

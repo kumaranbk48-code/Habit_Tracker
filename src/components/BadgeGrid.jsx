@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { BADGES, TIERS } from '../hooks/useGamification';
 import { Lock, Award, Sparkles, CheckCircle2, Star, Flame, Trophy } from 'lucide-react';
+import HorizontalPillBar from './HorizontalPillBar';
 
 const CATEGORY_ORDER = ['General', 'Daily', 'Weekly', 'Monthly'];
 const CATEGORY_META = {
@@ -66,7 +67,7 @@ function BadgeTile({ badge, unlocked, isNew }) {
 
       {/* Floating Hover Tooltip */}
       {showTooltip && (
-        <div className="absolute bottom-full mb-2 z-50 w-48 p-3 rounded-2xl bg-[#0e1620] border border-white/15 shadow-2xl text-left pointer-events-none animate-fadeIn">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 z-50 w-44 max-w-[calc(100vw-2rem)] p-3 rounded-2xl bg-[#0e1620] border border-white/15 shadow-2xl text-left pointer-events-none animate-fadeIn">
           <div className="flex items-center gap-1.5 mb-1">
             <span className="text-base">{badge.emoji}</span>
             <span className="text-xs font-bold text-white">{badge.name}</span>
@@ -94,15 +95,15 @@ export default function BadgeGrid({ unlockedIds = [], newlyUnlocked = [], catego
     : CATEGORY_ORDER.filter(c => c === selectedCat);
 
   return (
-    <div className="habiz-panel p-6 sm:p-7 rounded-3xl space-y-6">
+    <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5 sm:space-y-6">
       {/* Header and Progress Overview */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-5">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center flex-shrink-0 shadow-md">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-4 sm:pb-5">
+        <div className="flex items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center flex-shrink-0 shadow-md">
             <Trophy size={22} />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-bold text-white tracking-tight">Achievements & Badges</h2>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-950/70 text-teal-300 border border-teal-500/30">
                 {progressPct}% Completed
@@ -132,12 +133,13 @@ export default function BadgeGrid({ unlockedIds = [], newlyUnlocked = [], catego
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+      <HorizontalPillBar activeKey={selectedCat} innerClassName="gap-1.5">
         {['All', ...CATEGORY_ORDER].map(cat => (
           <button
             key={cat}
+            data-active={selectedCat === cat}
             onClick={() => setSelectedCat(cat)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+            className={`snap-start px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap flex-shrink-0 ${
               selectedCat === cat
                 ? 'bg-[#153430] text-teal-300 border border-teal-500/35 shadow-xs'
                 : 'bg-white/[0.03] text-slate-400 hover:text-white border border-white/[0.05]'
@@ -146,7 +148,7 @@ export default function BadgeGrid({ unlockedIds = [], newlyUnlocked = [], catego
             {cat === 'All' ? 'All Badges' : CATEGORY_META[cat]?.label || cat}
           </button>
         ))}
-      </div>
+      </HorizontalPillBar>
 
       {/* Category Badges Grid */}
       <div className="space-y-7">

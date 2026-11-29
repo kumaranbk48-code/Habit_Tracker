@@ -18,14 +18,29 @@ html, body {
   background-color: #080d12;
   color: #f1f5f9;
   min-height: 100%;
-  padding-top: var(--sat);
-  padding-bottom: var(--sab);
+  overscroll-behavior-y: none;
+}
+html {
+  overflow-x: clip;
 }
 body {
   font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  padding-top: var(--sat);
+  padding-bottom: var(--sab);
+  padding-left: var(--sal);
+  padding-right: var(--sar);
+  overflow-x: clip;
   transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.habiz-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.habiz-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* ── Scrollbar ──────────────────────────────────────────── */
@@ -81,7 +96,8 @@ body {
    Engineered for deep-slate backgrounds (#080d12) and soft off-white text. */
 
 .dark body,
-.dark .min-h-screen {
+.dark .min-h-screen,
+.dark .min-h-\[100dvh\] {
   background-color: #080d12 !important;
   color: #f1f5f9 !important;
 }

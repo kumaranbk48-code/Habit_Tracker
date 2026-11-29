@@ -109,6 +109,29 @@ function cleanTime(val) {
   return null;
 }
 
+export function computeRoutineWindow(timeStr) {
+  const norm = cleanTime(timeStr);
+  if (!norm) return 'Morning';
+  const hh = Number(norm.split(':')[0]);
+  if (hh >= 5 && hh < 12) return 'Morning';
+  if (hh >= 12 && hh < 17) return 'Afternoon';
+  return 'Evening';
+}
+
+export function computeReminderPrimaryTime({ reminder_mode, reminder_time, alerts }) {
+  const mainNorm = cleanTime(reminder_time);
+  if (reminder_mode === 'deadline_proximity' && mainNorm) {
+    return mainNorm;
+  }
+  const cleanAlerts = Array.isArray(alerts)
+    ? alerts.map(cleanTime).filter(Boolean).sort()
+    : [];
+  if (cleanAlerts.length > 0) {
+    return cleanAlerts[0];
+  }
+  return mainNorm || '08:00';
+}
+
 const REMINDER_SELECT = `
   *,
   habits(id, habit_name, color, icon, tracking_type, target_quantity, unit),
@@ -394,7 +417,7 @@ export default async function handler(req, res) {
         notification_status = 'Active',
         alerts,
         custom_text,
-        routine_window = 'Morning',
+        routine_window,
         days_of_week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
         is_alarm = false,
       } = req.body ?? {};
@@ -468,9 +491,18 @@ export default async function handler(req, res) {
 
       const timeFromAlerts = Array.isArray(alerts) && alerts.length > 0 ? cleanTime(alerts[0]) : null;
       const mainTime = cleanTime(reminder_time) || timeFromAlerts || '08:00';
-      const cleanAlerts = Array.isArray(alerts) && alerts.length > 0
+      const rawCleanAlerts = Array.isArray(alerts) && alerts.length > 0
         ? alerts.map(cleanTime).filter(Boolean)
         : [mainTime];
+      const cleanAlerts = effectiveMode === 'deadline_proximity'
+        ? [mainTime]
+        : (rawCleanAlerts.length > 0 ? rawCleanAlerts : [mainTime]);
+      const primaryTime = computeReminderPrimaryTime({
+        reminder_mode: effectiveMode,
+        reminder_time: mainTime,
+        alerts: cleanAlerts,
+      });
+      const derivedRoutineWindow = computeRoutineWindow(primaryTime);
 
       const rawPayload = {
         user_id,
@@ -487,7 +519,7 @@ export default async function handler(req, res) {
         notification_status: notification_status || 'Active',
         alerts: cleanAlerts.length > 0 ? cleanAlerts : [mainTime],
         custom_text: custom_text || '',
-        routine_window: routine_window || 'Morning',
+        routine_window: derivedRoutineWindow,
         days_of_week: Array.isArray(days_of_week) && days_of_week.length > 0 ? days_of_week : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
         is_alarm: Boolean(is_alarm),
       };
@@ -694,7 +726,18 @@ export default async function handler(req, res) {
 
       const putTimeFromAlerts = Array.isArray(alerts) && alerts.length > 0 ? cleanTime(alerts[0]) : null;
       const putMainTime = cleanTime(reminder_time) || putTimeFromAlerts;
-      const putCleanAlerts = Array.isArray(alerts) ? alerts.map(cleanTime).filter(Boolean) : undefined;
+      const putRawCleanAlerts = Array.isArray(alerts) ? alerts.map(cleanTime).filter(Boolean) : undefined;
+      const putCleanAlerts = effectiveMode === 'deadline_proximity' && putMainTime
+        ? [putMainTime]
+        : putRawCleanAlerts;
+      const timeFieldsChanged = putMainTime !== null || putCleanAlerts !== undefined || reminder_mode !== undefined;
+      const putRoutineWindow = timeFieldsChanged
+        ? computeRoutineWindow(computeReminderPrimaryTime({
+            reminder_mode: effectiveMode,
+            reminder_time: putMainTime || existing.reminder_time,
+            alerts: putCleanAlerts !== undefined ? putCleanAlerts : existing.alerts,
+          }))
+        : routine_window;
 
       const rawUpdatePayload = {
         target_type: effectiveType,
@@ -712,7 +755,7 @@ export default async function handler(req, res) {
         ...(notification_status !== undefined && { notification_status }),
         ...(putCleanAlerts !== undefined && { alerts: putCleanAlerts }),
         ...(custom_text !== undefined && { custom_text: custom_text || '' }),
-        ...(routine_window !== undefined && { routine_window }),
+        ...(putRoutineWindow !== undefined && { routine_window: putRoutineWindow }),
         ...(days_of_week !== undefined && { days_of_week }),
         ...(is_alarm !== undefined && { is_alarm: Boolean(is_alarm) }),
       };

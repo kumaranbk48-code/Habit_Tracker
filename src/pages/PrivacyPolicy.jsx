@@ -3,7 +3,7 @@ import { ArrowLeft, Shield, Lock, Database, Trash2, Eye } from 'lucide-react';
 
 export default function PrivacyPolicy() {
   return (
-    <div className="min-h-screen bg-[#080d12] text-[#f1f5f9] selection:bg-teal-500 selection:text-white py-12 px-4 sm:px-6 lg:px-8 relative">
+    <div className="min-h-[100dvh] bg-[#080d12] text-[#f1f5f9] selection:bg-teal-500 selection:text-white py-12 px-4 sm:px-6 lg:px-8 relative">
       {/* Ambient background glows */}
       <div
         className="fixed top-0 right-1/4 w-[600px] h-[500px] pointer-events-none opacity-20 blur-[140px] rounded-full"

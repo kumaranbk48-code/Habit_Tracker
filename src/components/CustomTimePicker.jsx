@@ -18,7 +18,7 @@ export default function CustomTimePicker({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef(null);
-  const [coords, setCoords] = useState({ top: 0, left: 0 });
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 288, isMobileSheet: false });
 
   // Convert any incoming 'HH:mm' 24h string or object into 12h parts (h12: 1-12, m: 00-59, period: AM/PM)
   const parseTo12h = (val) => {
@@ -53,18 +53,31 @@ export default function CustomTimePicker({
     setSelectedPeriod(updated.period);
   }, [value]);
 
-  // Position calculation
+  // Position calculation (bottom sheet below 480px; clamped flip-aware popup on larger viewports)
   useEffect(() => {
-    if (isOpen && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const popupHeight = 330;
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const openUp = spaceBelow < popupHeight && rect.top > spaceBelow;
-      setCoords({
-        top: openUp ? Math.max(10, rect.top - popupHeight - 6) : rect.bottom + 6,
-        left: Math.max(10, Math.min(rect.left, window.innerWidth - 290)),
-      });
-    }
+    if (!isOpen) return;
+    const updatePosition = () => {
+      if (window.innerWidth < 480) {
+        setCoords({ top: 0, left: 0, width: Math.min(360, window.innerWidth - 24), isMobileSheet: true });
+        return;
+      }
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        const popupHeight = 350;
+        const popupWidth = Math.min(288, window.innerWidth - 24);
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const openUp = spaceBelow < popupHeight && rect.top > spaceBelow;
+        setCoords({
+          top: openUp ? Math.max(12, rect.top - popupHeight - 6) : Math.min(rect.bottom + 6, window.innerHeight - popupHeight - 12),
+          left: Math.max(12, Math.min(rect.left, window.innerWidth - popupWidth - 12)),
+          width: popupWidth,
+          isMobileSheet: false,
+        });
+      }
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => window.removeEventListener('resize', updatePosition);
   }, [isOpen]);
 
   // Click outside / Escape to close
@@ -145,22 +158,22 @@ export default function CustomTimePicker({
   const value24 = to24hString(selectedHour, selectedMinute, selectedPeriod);
 
   return (
-    <div className="relative inline-block w-full text-left" id={id}>
+    <div className="relative block w-full min-w-0 text-left" id={id}>
       <input type="hidden" name={name} value={value24} required={required} />
 
-      {/* Trigger Button */}
+      {/* Trigger Button — full-row touch target */}
       <button
         ref={triggerRef}
         type="button"
         disabled={disabled}
         onClick={() => !disabled && setIsOpen(!isOpen)}
-        className={`w-full flex items-center justify-between text-left cursor-pointer transition-all bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
+        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between text-left cursor-pointer touch-manipulation transition-all bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
           isOpen ? 'ring-2 ring-[#3d7a75] border-[#3d7a75] dark:ring-[#5fae9e] dark:border-[#5fae9e]' : ''
         }`}
       >
-        <span className="font-semibold text-xs tracking-wider">
+        <span className="font-semibold text-xs tracking-wider truncate pr-2">
           {selectedHour}:{selectedMinute}{' '}
-          <span className="text-[10px] font-bold px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[#3d7a75] dark:text-[#5fae9e]">
+          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[#3d7a75] dark:text-[#5fae9e]">
             {selectedPeriod}
           </span>
         </span>
@@ -172,17 +185,36 @@ export default function CustomTimePicker({
         />
       </button>
 
-      {/* 12-Hour Popup with AM/PM & 00-59 minutes */}
+      {/* 12-Hour Popup / Mobile Bottom Sheet with AM/PM & 00-59 minutes */}
       {isOpen &&
         createPortal(
           <div
-            className="fixed z-[9999] custom-time-popup w-72 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-2xl transition-all"
-            style={{
-              top: `${coords.top}px`,
-              left: `${coords.left}px`,
-              animation: 'fadeIn 0.15s ease-out',
+            className={
+              coords.isMobileSheet
+                ? 'fixed inset-0 z-[9999] bg-black/55 backdrop-blur-[2px] flex items-end justify-center p-3'
+                : 'contents'
+            }
+            onClick={(e) => {
+              if (coords.isMobileSheet && e.target === e.currentTarget) setIsOpen(false);
             }}
           >
+            <div
+              className={`custom-time-popup p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-2xl transition-all ${
+                coords.isMobileSheet
+                  ? 'w-full max-w-[380px] max-h-[84dvh] overflow-y-auto pb-[max(0.875rem,env(safe-area-inset-bottom))]'
+                  : 'fixed z-[9999]'
+              }`}
+              style={
+                coords.isMobileSheet
+                  ? { animation: 'fadeIn 0.15s ease-out' }
+                  : {
+                      top: `${coords.top}px`,
+                      left: `${coords.left}px`,
+                      width: `${coords.width}px`,
+                      animation: 'fadeIn 0.15s ease-out',
+                    }
+              }
+            >
             {/* Header with Active Time & AM/PM Switcher */}
             <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-100 dark:border-slate-700/60">
               <div>
@@ -295,11 +327,12 @@ export default function CustomTimePicker({
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="px-3.5 py-1.5 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shadow-xs"
+                className="min-h-[38px] px-4 py-1.5 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white text-xs font-bold rounded-xl transition-colors cursor-pointer shadow-xs"
               >
                 Done
               </button>
             </div>
+          </div>
           </div>,
           document.body
         )}

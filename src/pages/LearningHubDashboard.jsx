@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import HabizLoader from '../components/HabizLoader';
+import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData } from '../lib/offlineDb';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { LEARNING_FILTER_CATEGORIES, matchesLearningCategory } from '../constants/learningCategories';
@@ -121,14 +122,21 @@ export default function LearningHubDashboard() {
   useRefreshOnConnectivity(fetchDashboardData, { enabled: Boolean(session), delayMs: 250 });
 
   const handleCreateJourney = async (journeyData) => {
-    if (!session) return;
+    if (!session) throw new Error('Not signed in');
+    setFetchError('');
+
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.access_token}`,
+    };
+    if (journeyData?.client_request_id) {
+      headers['X-Client-Idempotency-Key'] = journeyData.client_request_id;
+    }
+
     const res = await fetch('/api/learning?action=create_journey', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`
-      },
-      body: JSON.stringify(journeyData)
+      headers,
+      body: JSON.stringify(journeyData),
     });
 
     if (res.ok) {
@@ -137,9 +145,38 @@ export default function LearningHubDashboard() {
         navigate(`/learning/journey/${result.journey.id}`);
       }
       fetchDashboardData(true);
+      return result;
     } else {
+      // Fallback duplicate prevention: on 5xx check if journey actually persisted in last 2 minutes
       const err = await res.json().catch(() => ({}));
-      setFetchError(err.error || 'Failed to create journey');
+      if (res.status >= 500 && journeyData?.title?.trim()) {
+        try {
+          const checkRes = await fetch('/api/learning?action=dashboard', {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          });
+          if (checkRes.ok) {
+            const dash = await checkRes.json();
+            const twoMinAgo = Date.now() - 2 * 60 * 1000;
+            const matched = (dash?.journeys || []).find(
+              (j) =>
+                j?.title?.trim() === journeyData.title.trim() &&
+                j?.created_at &&
+                new Date(j.created_at).getTime() >= twoMinAgo
+            );
+            if (matched) {
+              setData(dash);
+              navigate(`/learning/journey/${matched.id}`);
+              return { journey: matched, recovered: true };
+            }
+          } else {
+            console.warn('Duplicate-check dashboard fetch failed:', checkRes.status);
+          }
+        } catch {}
+      }
+
+      const msg = err.error || 'Failed to create journey';
+      setFetchError(msg);
+      throw new Error(msg);
     }
   };
 
@@ -273,7 +310,7 @@ export default function LearningHubDashboard() {
           </span>
           <button
             onClick={() => setCreateModalOpen(true)}
-            className="flex items-center gap-1.5 text-xs font-bold bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl shadow-lg shadow-teal-950/40 transition-all cursor-pointer"
+            className="w-full sm:w-auto min-h-[42px] flex items-center justify-center gap-1.5 text-xs font-bold bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl shadow-lg shadow-teal-950/40 transition-all cursor-pointer"
           >
             <Plus size={16} /> New Journey
           </button>
@@ -287,7 +324,7 @@ export default function LearningHubDashboard() {
       )}
 
       {/* ── SECTION 2: HERO CONTINUE LEARNING (Matching Reference with 3D Laptop Art) ── */}
-      <div className="habiz-panel p-6 sm:p-8 rounded-3xl relative overflow-hidden">
+      <div className="habiz-panel p-4 sm:p-8 rounded-3xl relative overflow-hidden">
         {/* Subtle background glow */}
         <div className="absolute right-0 top-0 bottom-0 w-full sm:w-1/2 opacity-35 sm:opacity-50 pointer-events-none bg-cover bg-center mix-blend-screen"
           style={{
@@ -377,15 +414,16 @@ export default function LearningHubDashboard() {
       </div>
 
       {/* ── SECTION 3: CATEGORY PILLS & TOPIC SEARCH (Matching Reference) ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none relative">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+        <HorizontalPillBar activeKey={selectedCategory} className="flex-1 min-w-0" innerClassName="gap-1.5">
           {LEARNING_FILTER_CATEGORIES.map(cat => {
             const isSelected = selectedCategory === cat;
             return (
               <button
                 key={cat}
+                data-active={isSelected}
                 onClick={() => setSelectedCategory(cat)}
-                className={`relative px-3 py-1.5 text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                className={`snap-start relative px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-xl transition-colors cursor-pointer whitespace-nowrap flex-shrink-0 ${
                   isSelected
                     ? 'text-teal-300'
                     : 'bg-white/[0.03] text-slate-400 hover:text-white border border-white/[0.05]'
@@ -402,16 +440,16 @@ export default function LearningHubDashboard() {
               </button>
             );
           })}
-        </div>
+        </HorizontalPillBar>
 
-        <div className="relative">
+        <div className="relative min-w-0">
           <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={searchTopic}
             onChange={(e) => setSearchTopic(e.target.value)}
             placeholder="Search journeys..."
-            className="w-full sm:w-56 pl-8 pr-7 py-1.5 text-xs rounded-xl bg-black/30 border border-white/[0.08] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-teal-500/50 transition-all"
+            className="w-full min-h-[38px] sm:w-56 pl-8 pr-7 py-1.5 text-xs rounded-xl bg-black/30 border border-white/[0.08] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-teal-500/50 transition-all"
           />
           {searchTopic && (
             <button
@@ -475,11 +513,11 @@ export default function LearningHubDashboard() {
                   transition={{ duration: 0.2 }}
                   key={j.id}
                   onClick={() => navigate(`/learning/journey/${j.id}`)}
-                  className="habiz-panel habiz-panel-interactive p-5 rounded-3xl cursor-pointer flex flex-col justify-between space-y-4 group"
+                  className="habiz-panel habiz-panel-interactive p-4 sm:p-5 rounded-3xl cursor-pointer flex flex-col justify-between space-y-4 group min-w-0"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-500/25 text-teal-300 flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-500/25 text-teal-300 flex items-center justify-center flex-shrink-0">
                         <BookOpen size={18} />
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -489,10 +527,10 @@ export default function LearningHubDashboard() {
                         <button
                           type="button"
                           onClick={(e) => handleDeleteJourney(e, j.id)}
-                          className="text-slate-500 hover:text-red-400 p-1 rounded-lg transition-colors"
+                          className="w-9 h-9 flex items-center justify-center text-slate-500 hover:text-red-400 rounded-lg hover:bg-red-500/10 transition-colors cursor-pointer"
                           title="Delete journey"
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={14} />
                         </button>
                       </div>
                     </div>
@@ -538,7 +576,7 @@ export default function LearningHubDashboard() {
       )}
 
       {/* Consistency Stats */}
-      <div className="habiz-panel p-5 sm:p-6 rounded-3xl">
+      <div className="habiz-panel p-4 sm:p-6 rounded-3xl">
         <div className="flex items-center gap-2 mb-4">
           <Flame className="text-amber-400 fire-bounce" size={18} />
           <h3 className="font-bold text-white text-base">Learning Consistency</h3>

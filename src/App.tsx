@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
 import PWAInstallBanner from './components/PWAInstallBanner';
 import PWAUpdateNotification from './components/PWAUpdateNotification';
+import LayoutDebugOverlay from './components/LayoutDebugOverlay';
 
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -25,7 +26,7 @@ const NotFound = lazy(() => import('./pages/NotFound'));
 import HabizLoader from './components/HabizLoader';
 
 const PageLoader = () => (
-  <div className="flex flex-col items-center justify-center min-h-screen bg-[#f7f9fa] dark:bg-[#080d12]">
+  <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#f7f9fa] dark:bg-[#080d12]">
     <HabizLoader size="fullscreen" text="Loading HabiZ..." />
   </div>
 );
@@ -64,6 +65,7 @@ function App() {
           {/* PWA update notification & install prompt */}
           <PWAUpdateNotification />
           <PWAInstallBanner />
+          <LayoutDebugOverlay />
         </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>

@@ -18,6 +18,7 @@ import CustomSelect from '../components/CustomSelect';
 import SeasonManagerModal from '../components/SeasonManagerModal';
 import SeasonReviewModal from '../components/SeasonReviewModal';
 import HabizLoader from '../components/HabizLoader';
+import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
@@ -797,12 +798,12 @@ export default function Habits() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
           <motion.button
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={() => setSeasonManagerOpen(true)}
-            className="inline-flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
           >
             <CalendarRange size={14} className="text-teal-400" /> Seasons
           </motion.button>
@@ -811,7 +812,7 @@ export default function Habits() {
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={() => setFocusModalOpen(true)}
-            className="inline-flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
           >
             <Play size={14} className="fill-current text-teal-400" /> Focus Timer
           </motion.button>
@@ -820,7 +821,7 @@ export default function Habits() {
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={() => setTemplatesOpen(true)}
-            className="inline-flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] bg-white/[0.04] hover:bg-white/[0.08] text-slate-300 border border-white/[0.06] px-3 py-2 rounded-xl font-semibold text-xs transition-colors cursor-pointer"
           >
             <Sparkles size={14} className="text-amber-400" /> Templates
           </motion.button>
@@ -829,7 +830,7 @@ export default function Habits() {
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={openAdd}
-            className="inline-flex items-center gap-1.5 bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2 rounded-xl font-bold text-xs transition-colors shadow-md shadow-teal-950/40 flex-shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2 rounded-xl font-bold text-xs transition-colors shadow-md shadow-teal-950/40 flex-shrink-0 cursor-pointer"
           >
             <Plus size={16} /> New Habit
           </motion.button>
@@ -837,16 +838,17 @@ export default function Habits() {
       </div>
 
       {/* Routine Windows & Search Filter Toolbar */}
-      <div className="habiz-panel p-4 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="habiz-panel p-3.5 sm:p-4 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 min-w-0">
         {/* Routine Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+        <HorizontalPillBar activeKey={activeRoutine} className="flex-1 min-w-0" innerClassName="gap-1.5">
           {['all', 'morning', 'afternoon', 'evening'].map((time) => {
             const isSelected = activeRoutine.toLowerCase() === time;
             return (
               <button
                 key={time}
+                data-active={isSelected}
                 onClick={() => setActiveRoutine(time === 'all' ? 'All' : time.charAt(0).toUpperCase() + time.slice(1))}
-                className={`relative px-3 py-1.5 rounded-xl text-xs font-semibold capitalize transition-colors whitespace-nowrap cursor-pointer ${
+                className={`snap-start relative px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold capitalize transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer ${
                   isSelected
                     ? 'text-teal-300'
                     : 'bg-white/[0.03] text-slate-400 hover:text-white border border-white/[0.05]'
@@ -867,8 +869,9 @@ export default function Habits() {
           })}
           {pausedHabits.length > 0 && (
             <button
+              data-active={activeRoutine === 'Paused'}
               onClick={() => setActiveRoutine('Paused')}
-              className={`relative px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`snap-start relative px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer ${
                 activeRoutine === 'Paused'
                   ? 'text-amber-300'
                   : 'text-amber-400/80 bg-white/[0.03] hover:text-amber-300 border border-white/[0.05]'
@@ -886,18 +889,18 @@ export default function Habits() {
               </span>
             </button>
           )}
-        </div>
+        </HorizontalPillBar>
 
         {/* Search & View Mode Switcher */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 min-w-[160px]">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="relative flex-1 min-w-0 sm:min-w-[160px]">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search habits..."
-              className="w-full pl-8 pr-7 py-1.5 text-xs bg-white/[0.04] border border-white/[0.08] rounded-xl outline-none focus:ring-1 focus:ring-teal-400 text-white placeholder-slate-500"
+              className="w-full min-h-[38px] pl-8 pr-7 py-1.5 text-xs bg-white/[0.04] border border-white/[0.08] rounded-xl outline-none focus:ring-1 focus:ring-teal-400 text-white placeholder-slate-500"
             />
             {searchQuery && (
               <button
@@ -916,10 +919,10 @@ export default function Habits() {
             )}
           </div>
 
-          <div className="flex bg-white/[0.04] border border-white/[0.06] p-1 rounded-xl">
+          <div className="flex bg-white/[0.04] border border-white/[0.06] p-1 rounded-xl flex-shrink-0">
             <button
               onClick={() => setViewMode('grid')}
-              className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+              className={`w-9 h-8 flex items-center justify-center rounded-lg transition-all cursor-pointer ${
                 viewMode === 'grid' ? 'bg-[#178274] text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
               title="Grid Card View"
@@ -928,7 +931,7 @@ export default function Habits() {
             </button>
             <button
               onClick={() => setViewMode('grouped')}
-              className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+              className={`w-9 h-8 flex items-center justify-center rounded-lg transition-all cursor-pointer ${
                 viewMode === 'grouped' ? 'bg-[#178274] text-white shadow-xs' : 'text-slate-400 hover:text-white'
               }`}
               title="Table Routine View"
@@ -1049,7 +1052,7 @@ export default function Habits() {
                       whileHover={{ y: -3 }}
                       transition={{ duration: 0.2 }}
                       key={habit.id}
-                      className={`habiz-panel p-5 rounded-2xl transition-colors duration-200 flex flex-col justify-between group min-w-0 overflow-hidden ${
+                      className={`habiz-panel p-4 sm:p-5 rounded-2xl transition-colors duration-200 flex flex-col justify-between group min-w-0 overflow-hidden ${
                         done
                           ? 'border-teal-500/30 bg-gradient-to-b from-teal-950/20 to-transparent'
                           : 'hover:border-white/15'
@@ -1142,7 +1145,7 @@ export default function Habits() {
                           </button>
                           <button
                             onClick={() => navigate('/reminders', { state: { openAdd: true, prefillType: 'habit', prefillId: habit.id } })}
-                            className="p-1.5 text-slate-400 hover:text-teal-300 hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
+                            className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-teal-300 hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
                             title="Set Reminder"
                             aria-label={`Set Reminder for ${habit.habit_name}`}
                           >
@@ -1150,7 +1153,7 @@ export default function Habits() {
                           </button>
                           <button
                             onClick={() => openEdit(habit)}
-                            className="px-2 py-1 text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
+                            className="min-h-[36px] px-2.5 py-1 text-xs text-slate-400 hover:text-white hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
                             title="Edit Habit"
                             aria-label={`Edit ${habit.habit_name}`}
                           >
@@ -1158,7 +1161,7 @@ export default function Habits() {
                           </button>
                           <button
                             onClick={() => handleDelete(habit.id)}
-                            className="px-2 py-1 text-xs text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                            className="min-h-[36px] px-2.5 py-1 text-xs text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                             title="Delete Habit"
                             aria-label={`Delete ${habit.habit_name}`}
                           >
@@ -1229,8 +1232,8 @@ export default function Habits() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Category</label>
               <CustomSelect
                 value={form.category}
@@ -1242,7 +1245,7 @@ export default function Habits() {
                 ))}
               </CustomSelect>
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Routine Time</label>
               <CustomSelect
                 value={form.time_of_day || 'anytime'}
@@ -1257,8 +1260,8 @@ export default function Habits() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Frequency</label>
               <CustomSelect
                 value={form.target_frequency}
@@ -1270,7 +1273,7 @@ export default function Habits() {
                 ))}
               </CustomSelect>
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Focus Timer (Mins)</label>
               <input
                 type="number"
@@ -1279,7 +1282,7 @@ export default function Habits() {
                 value={form.timer_duration || ''}
                 onChange={(e) => setForm({ ...form, timer_duration: e.target.value })}
                 placeholder="e.g. 25"
-                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
+                className="w-full min-h-[42px] px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
           </div>
@@ -1287,14 +1290,14 @@ export default function Habits() {
           {/* Color Palette Selector */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Accent Color</label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
               {PRESET_COLORS.map((c) => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setForm({ ...form, color: c })}
-                  className={`w-7 h-7 rounded-full transition-transform ${
-                    form.color === c ? 'scale-125 ring-2 ring-offset-2 ring-[#3d7a75]' : 'hover:scale-110'
+                  className={`w-8 h-8 rounded-full transition-transform cursor-pointer ${
+                    form.color === c ? 'scale-115 ring-2 ring-offset-2 ring-[#3d7a75]' : 'hover:scale-110'
                   }`}
                   style={{ backgroundColor: c }}
                 />
@@ -1305,11 +1308,11 @@ export default function Habits() {
           {/* Evaluation Type */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Evaluation Type</label>
-            <div className="flex bg-slate-100 dark:bg-slate-800 rounded-xl p-1">
+            <div className="flex flex-wrap sm:flex-nowrap bg-slate-100 dark:bg-slate-800 rounded-xl p-1 gap-1">
               <button
                 type="button"
                 onClick={() => setForm({ ...form, tracking_type: 'boolean' })}
-                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                className={`flex-1 min-w-[130px] py-2 px-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                   form.tracking_type === 'boolean'
                     ? 'bg-white dark:bg-slate-700 shadow-xs text-[#3d7a75] dark:text-[#5fae9e]'
                     : 'text-slate-500 dark:text-slate-400'
@@ -1320,7 +1323,7 @@ export default function Habits() {
               <button
                 type="button"
                 onClick={() => setForm({ ...form, tracking_type: 'quantity' })}
-                className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                className={`flex-1 min-w-[130px] py-2 px-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                   form.tracking_type === 'quantity'
                     ? 'bg-white dark:bg-slate-700 shadow-xs text-[#3d7a75] dark:text-[#5fae9e]'
                     : 'text-slate-500 dark:text-slate-400'
@@ -1332,8 +1335,8 @@ export default function Habits() {
           </div>
 
           {form.tracking_type === 'quantity' && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Target Amount</label>
                 <input
                   type="number"
@@ -1342,17 +1345,17 @@ export default function Habits() {
                   required
                   value={form.target_quantity}
                   onChange={(e) => setForm({ ...form, target_quantity: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
                   placeholder="e.g. 3"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Unit</label>
                 <input
                   required
                   value={form.unit}
                   onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full min-h-[42px] px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
                   placeholder="e.g. liters, pages"
                 />
               </div>
@@ -1363,14 +1366,14 @@ export default function Habits() {
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 rounded-xl transition-colors"
+              className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={formLoading}
-              className="px-5 py-2 text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] rounded-xl transition-all shadow-md shadow-teal-950/40 disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+              className="min-h-[42px] px-5 py-2 text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] rounded-xl transition-all shadow-md shadow-teal-950/40 disabled:opacity-60 flex items-center gap-2 cursor-pointer"
             >
               {formLoading && <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
               {formLoading ? 'Saving...' : editing ? 'Update Habit' : 'Save Habit'}

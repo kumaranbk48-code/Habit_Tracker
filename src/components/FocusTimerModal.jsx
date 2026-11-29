@@ -152,11 +152,11 @@ export default function FocusTimerModal({
         </div>
 
         {/* Mode Toggle & Preset Presets */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex bg-[#f1f3f5] dark:bg-[#14181c] p-1 rounded-xl">
             <button
               onClick={() => { setMode('timer'); setIsRunning(false); }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 mode === 'timer' ? 'bg-white dark:bg-[#1a2129] shadow-sm text-[#3d7a75] dark:text-[#5fae9e]' : 'text-gray-500 dark:text-gray-400'
               }`}
             >
@@ -164,7 +164,7 @@ export default function FocusTimerModal({
             </button>
             <button
               onClick={() => { setMode('stopwatch'); setIsRunning(false); }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                 mode === 'stopwatch' ? 'bg-white dark:bg-[#1a2129] shadow-sm text-[#3d7a75] dark:text-[#5fae9e]' : 'text-gray-500 dark:text-gray-400'
               }`}
             >
@@ -173,12 +173,12 @@ export default function FocusTimerModal({
           </div>
 
           {mode === 'timer' && (
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {[5, 15, 25, 45].map(m => (
                 <button
                   key={m}
                   onClick={() => handleSetDuration(m)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors ${
+                  className={`min-h-[36px] px-3 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
                     durationMinutes === m
                       ? 'bg-[#e2f0ef] dark:bg-[#14302e] border-[#3d7a75]/40 text-[#2c6560] dark:text-[#7cc3bb]'
                       : 'border-[#e2e8ec] dark:border-[#2a343d] text-gray-600 dark:text-gray-400 hover:bg-[#f7f9fa] dark:hover:bg-[#14181c]'
@@ -192,8 +192,8 @@ export default function FocusTimerModal({
         </div>
 
         {/* Circular Timer Visual */}
-        <div className="flex flex-col items-center justify-center py-4">
-          <div className="relative w-56 h-56 flex items-center justify-center">
+        <div className="flex flex-col items-center justify-center py-2 sm:py-4">
+          <div className="relative w-44 h-44 sm:w-56 sm:h-56 flex items-center justify-center">
             <svg className="w-full h-full -rotate-90" viewBox="0 0 120 120">
               <circle cx="60" cy="60" r="50" stroke="currentColor" strokeWidth="6" className="text-gray-100 dark:text-[#14181c]" fill="none" />
               <circle

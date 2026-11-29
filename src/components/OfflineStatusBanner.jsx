@@ -4,6 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useSyncManager } from '../hooks/useSyncManager';
 import { getConnectionDetail } from '../lib/networkStatus';
+import { resolveOfflineBannerKind } from '../lib/offlineBannerState';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export default function OfflineStatusBanner() {
@@ -105,9 +106,19 @@ export default function OfflineStatusBanner() {
   }, [isSyncing, prevSyncing, lastCycleSyncedCount, failedCount, stuckCount, totalQueued]);
 
   const showConnectedBanner = isOnline && checkFeedback?.type === 'success';
+  const bannerKind = resolveOfflineBannerKind({
+    isOnline,
+    isSyncing,
+    totalQueued,
+    failedCount,
+    stuckCount,
+    showSyncedSuccess,
+    showConnectedBanner,
+  });
+  const isActivelyUploading = bannerKind === 'uploading';
 
-  // If online, not syncing, no failed/stuck items, and no status banner active, stay hidden
-  if (isOnline && !isSyncing && failedCount === 0 && stuckCount === 0 && !showSyncedSuccess && !showConnectedBanner) {
+  // If online, not actively uploading queued items, no failed/stuck items, and no status banner active, stay hidden
+  if (bannerKind === 'hidden') {
     return null;
   }
 
@@ -156,7 +167,7 @@ export default function OfflineStatusBanner() {
               </button>
             </div>
           </div>
-        ) : isSyncing ? (
+        ) : isActivelyUploading ? (
           <div className="bg-[#0f2120] border border-teal-500/30 text-teal-200 rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 shadow-sm text-xs">
             <div className="flex items-center gap-2">
               <RefreshCw size={14} className="text-teal-400 animate-spin flex-shrink-0" />

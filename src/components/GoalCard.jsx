@@ -122,20 +122,20 @@ export default function GoalCard({
   return (
     <motion.div
       whileHover={{ y: -3, transition: { duration: 0.18 } }}
-      className="habiz-panel habiz-panel-interactive rounded-3xl p-5 shadow-sm hover:shadow-md transition-shadow duration-200 flex flex-col justify-between group"
+      className="habiz-panel habiz-panel-interactive rounded-3xl p-4 sm:p-5 shadow-sm hover:shadow-md transition-shadow duration-200 flex flex-col justify-between group min-w-0"
     >
       {/* Header Info */}
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex items-center gap-3">
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-sm ${
+      <div className="flex items-start justify-between gap-2 mb-3 min-w-0">
+        <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1">
+          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-sm flex-shrink-0 ${
             isBadHabit
               ? 'bg-[#f7e8e6] text-[#8a3a34] dark:bg-[#3a201d] dark:text-[#e2a8a3]'
               : 'bg-[#e4ecf5] text-[#2f5378] dark:bg-[#182a40] dark:text-[#8fb4d9]'
           }`}>
             <IconComponent size={20} />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 {goalType}
               </span>
@@ -145,16 +145,16 @@ export default function GoalCard({
                 </span>
               )}
             </div>
-            <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight">
+            <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-base leading-tight break-words">
               {goal.goal_name}
             </h3>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
           <button
             onClick={() => navigate('/reminders', { state: { openAdd: true, prefillType: 'goal', prefillId: goal.id } })}
-            className="p-1.5 text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
+            className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
             title="Set Deadline or Check-in Reminder"
           >
             <Bell size={15} />
@@ -162,7 +162,7 @@ export default function GoalCard({
           {onToggleHold && goal.status !== 'Completed' && (
             <button
               onClick={() => onToggleHold(goal.id, goal.status)}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              className={`w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                 goal.status === 'On Hold'
                   ? 'text-teal-400 hover:text-teal-300 hover:bg-teal-500/10'
                   : 'text-slate-400 hover:text-amber-400 hover:bg-amber-500/10'
@@ -174,14 +174,14 @@ export default function GoalCard({
           )}
           <button
             onClick={() => onEdit(goal)}
-            className="p-1.5 text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
+            className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
             title="Edit Goal"
           >
             <Pencil size={15} />
           </button>
           <button
             onClick={() => onDelete(goal.id)}
-            className="p-1.5 text-slate-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] hover:bg-[#fbebeb] dark:hover:bg-[#3a2020] rounded-lg transition-colors cursor-pointer"
+            className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] hover:bg-[#fbebeb] dark:hover:bg-[#3a2020] rounded-lg transition-colors cursor-pointer"
             title="Delete Goal"
           >
             <Trash2 size={15} />
@@ -449,15 +449,15 @@ export default function GoalCard({
               }
             }}
             placeholder="Add a milestone..."
-            className="flex-1 min-w-0 px-3 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-700 dark:text-slate-100"
+            className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-700 dark:text-slate-100"
           />
           <button
             type="button"
             onClick={handleMilestoneAdd}
             disabled={adding || !newTitle.trim()}
-            className="p-1.5 bg-[#e4ecf5] dark:bg-[#182a40] text-[#2f5378] dark:text-[#8fb4d9] hover:bg-[#d9ecea] rounded-lg transition-colors disabled:opacity-40 flex-shrink-0"
+            className="w-9 h-9 flex items-center justify-center bg-[#e4ecf5] dark:bg-[#182a40] text-[#2f5378] dark:text-[#8fb4d9] hover:bg-[#d9ecea] rounded-lg transition-colors disabled:opacity-40 flex-shrink-0 cursor-pointer"
           >
-            <Plus size={14} />
+            <Plus size={15} />
           </button>
         </div>
       </div>

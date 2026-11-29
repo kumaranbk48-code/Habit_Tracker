@@ -19,7 +19,7 @@ export default function HabitGroupTable({
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden mb-5 dark-card">
       {/* Section header */}
-      <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 bg-gray-50/60 dark-header">
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-100 bg-gray-50/60 dark-header">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-[#e4ecf5] dark:bg-[#182a40] flex items-center justify-center flex-shrink-0">
             <Icon size={16} className="text-[#2f5378] dark:text-[#8fb4d9]" />

@@ -335,14 +335,14 @@ export default function Reports() {
         </div>
 
         {/* Right Controls: Interactive Date Range Selector, Period Tabs, PDF Button */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Interactive Date Range Navigator */}
-          <div className="relative" ref={dateMenuRef}>
-            <div className="inline-flex items-center gap-1 bg-white/[0.04] p-1 rounded-2xl border border-white/[0.08] shadow-xs">
+          <div className="relative w-full sm:w-auto" ref={dateMenuRef}>
+            <div className="flex sm:inline-flex items-center justify-between sm:justify-start gap-1 bg-white/[0.04] p-1 rounded-2xl border border-white/[0.08] shadow-xs">
               <button
                 type="button"
                 onClick={handlePrevPeriod}
-                className="p-1.5 hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer"
+                className="w-9 h-9 flex items-center justify-center hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer flex-shrink-0"
                 title={`Previous ${reportType === 'weekly' ? 'Week' : reportType === 'monthly' ? 'Month' : '7 Days'}`}
               >
                 <ChevronLeft size={15} />
@@ -351,19 +351,19 @@ export default function Reports() {
               <button
                 type="button"
                 onClick={() => setDateMenuOpen(prev => !prev)}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl hover:bg-white/10 text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-3 py-1.5 min-h-[36px] rounded-xl hover:bg-white/10 text-xs font-semibold text-slate-200 transition-colors cursor-pointer min-w-0 flex-1 sm:flex-none"
                 title="Click to choose a specific week or month"
               >
-                <Calendar size={13} className="text-teal-400" />
+                <Calendar size={13} className="text-teal-400 flex-shrink-0" />
                 <span className="truncate max-w-[200px] sm:max-w-none">{displayPeriodLabel}</span>
-                <ChevronDown size={13} className={`text-slate-400 transition-transform ${dateMenuOpen ? 'rotate-180' : ''}`} />
+                <ChevronDown size={13} className={`text-slate-400 flex-shrink-0 transition-transform ${dateMenuOpen ? 'rotate-180' : ''}`} />
               </button>
 
               <button
                 type="button"
                 onClick={handleNextPeriod}
                 disabled={isNextDisabled}
-                className="p-1.5 hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
+                className="w-9 h-9 flex items-center justify-center hover:bg-white/10 text-slate-300 rounded-xl transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed flex-shrink-0"
                 title={`Next ${reportType === 'weekly' ? 'Week' : reportType === 'monthly' ? 'Month' : '7 Days'}`}
               >
                 <ChevronRight size={15} />
@@ -378,7 +378,7 @@ export default function Reports() {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 8, scale: 0.97 }}
                   transition={{ duration: 0.15 }}
-                  className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-[#0e1620] border border-white/10 shadow-2xl p-4 z-50 space-y-3"
+                  className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-[min(20rem,calc(100vw-1.5rem))] sm:w-80 rounded-2xl bg-[#0e1620] border border-white/10 shadow-2xl p-4 z-50 space-y-3"
                 >
                   <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
                     <span className="text-xs font-bold text-white uppercase tracking-wider">
@@ -561,7 +561,7 @@ export default function Reports() {
       ) : (
         <div className="space-y-6">
           {/* ── Top Hero: Habit Completion Rate Panel ── */}
-          <div className="habiz-panel p-6 rounded-3xl relative overflow-hidden">
+          <div className="habiz-panel p-4 sm:p-6 rounded-3xl relative overflow-hidden">
             <div className="absolute top-0 right-10 w-80 h-80 bg-teal-500/5 rounded-full blur-3xl pointer-events-none" />
 
             <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-8">
@@ -735,8 +735,8 @@ export default function Reports() {
           {/* ── Habit Performance Bar Chart & Completion Overview ── */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Habit Performance Bar Chart */}
-            <div className="habiz-panel p-6 rounded-3xl">
-              <h2 className="text-sm font-bold text-white tracking-tight mb-4 flex items-center justify-between">
+            <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-w-0">
+              <h2 className="text-sm font-bold text-white tracking-tight mb-4 flex flex-wrap items-center justify-between gap-1">
                 <span>Habit Breakdown</span>
                 <span className="text-xs text-slate-400 font-normal">Check-ins count in period</span>
               </h2>
@@ -773,7 +773,7 @@ export default function Reports() {
             </div>
 
             {/* Completion Pie Overview */}
-            <div className="habiz-panel p-6 rounded-3xl">
+            <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-w-0">
               <h2 className="text-sm font-bold text-white tracking-tight mb-4">
                 Completion Ratio
               </h2>

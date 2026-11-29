@@ -18,7 +18,7 @@ export default function CustomDatePicker({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef(null);
-  const [coords, setCoords] = useState({ top: 0, left: 0 });
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 256, isMobileSheet: false });
 
   // Parse YYYY-MM-DD or default to today
   const parseDate = (dStr) => {
@@ -37,18 +37,31 @@ export default function CustomDatePicker({
     }
   }, [value]);
 
-  // Position calculation
+  // Position calculation (bottom sheet below 480px; clamped flip-aware popup on larger viewports)
   useEffect(() => {
-    if (isOpen && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const popupHeight = 310;
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const openUp = spaceBelow < popupHeight && rect.top > spaceBelow;
-      setCoords({
-        top: openUp ? Math.max(10, rect.top - popupHeight - 6) : rect.bottom + 6,
-        left: Math.max(10, Math.min(rect.left, window.innerWidth - 275)),
-      });
-    }
+    if (!isOpen) return;
+    const updatePosition = () => {
+      if (window.innerWidth < 480) {
+        setCoords({ top: 0, left: 0, width: Math.min(340, window.innerWidth - 24), isMobileSheet: true });
+        return;
+      }
+      if (triggerRef.current) {
+        const rect = triggerRef.current.getBoundingClientRect();
+        const popupHeight = 320;
+        const popupWidth = Math.min(272, window.innerWidth - 24);
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const openUp = spaceBelow < popupHeight && rect.top > spaceBelow;
+        setCoords({
+          top: openUp ? Math.max(12, rect.top - popupHeight - 6) : Math.min(rect.bottom + 6, window.innerHeight - popupHeight - 12),
+          left: Math.max(12, Math.min(rect.left, window.innerWidth - popupWidth - 12)),
+          width: popupWidth,
+          isMobileSheet: false,
+        });
+      }
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => window.removeEventListener('resize', updatePosition);
   }, [isOpen]);
 
   // Click outside to close
@@ -131,7 +144,7 @@ export default function CustomDatePicker({
   };
 
   return (
-    <div className="relative inline-block w-full text-left" id={id}>
+    <div className="relative inline-block w-full min-w-0 text-left" id={id}>
       <input type="hidden" name={name} value={value} required={required} />
 
       {/* Trigger */}
@@ -140,11 +153,11 @@ export default function CustomDatePicker({
         type="button"
         disabled={disabled}
         onClick={() => !disabled && setIsOpen(!isOpen)}
-        className={`w-full flex items-center justify-between text-left cursor-pointer transition-all bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
+        className={`w-full min-h-[42px] flex items-center justify-between text-left cursor-pointer touch-manipulation transition-all bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 ${className} ${
           isOpen ? 'ring-2 ring-[#3d7a75] border-[#3d7a75] dark:ring-[#5fae9e] dark:border-[#5fae9e]' : ''
         }`}
       >
-        <span className="font-medium text-xs">
+        <span className="font-medium text-xs truncate pr-2">
           {value ? formatDisplay(value) : <span className="text-slate-400 dark:text-slate-500">Select Date</span>}
         </span>
         <Calendar
@@ -159,92 +172,112 @@ export default function CustomDatePicker({
       {isOpen &&
         createPortal(
           <div
-            className="fixed z-[9999] custom-date-popup w-64 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-2xl transition-all"
-            style={{
-              top: `${coords.top}px`,
-              left: `${coords.left}px`,
-              animation: 'fadeIn 0.15s ease-out',
+            className={
+              coords.isMobileSheet
+                ? 'fixed inset-0 z-[9999] bg-black/55 backdrop-blur-[2px] flex items-end justify-center p-3'
+                : 'contents'
+            }
+            onClick={(e) => {
+              if (coords.isMobileSheet && e.target === e.currentTarget) setIsOpen(false);
             }}
           >
-          {/* Month / Year Nav */}
-          <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-700/60">
-            <button
-              type="button"
-              onClick={prevMonth}
-              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
+            <div
+              className={`custom-date-popup p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1a2129] shadow-2xl transition-all ${
+                coords.isMobileSheet
+                  ? 'w-full max-w-[360px] pb-[max(0.875rem,env(safe-area-inset-bottom))]'
+                  : 'fixed z-[9999]'
+              }`}
+              style={
+                coords.isMobileSheet
+                  ? { animation: 'fadeIn 0.15s ease-out' }
+                  : {
+                      top: `${coords.top}px`,
+                      left: `${coords.left}px`,
+                      width: `${coords.width}px`,
+                      animation: 'fadeIn 0.15s ease-out',
+                    }
+              }
             >
-              <ChevronLeft size={16} />
-            </button>
-            <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-              {monthNames[month]} {year}
-            </span>
-            <button
-              type="button"
-              onClick={nextMonth}
-              className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-
-          {/* Weekday headers */}
-          <div className="grid grid-cols-7 gap-1 text-center mb-1">
-            {weekDays.map((wd) => (
-              <span key={wd} className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
-                {wd}
-              </span>
-            ))}
-          </div>
-
-          {/* Days Grid */}
-          <div className="grid grid-cols-7 gap-1 text-center">
-            {Array.from({ length: startDay }).map((_, i) => (
-              <div key={`empty-${i}`} className="h-7" />
-            ))}
-            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((dayNum) => {
-              const currentDayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-              const isSelected = value === currentDayStr;
-              const isToday = todayStr === currentDayStr;
-
-              return (
+              {/* Month / Year Nav */}
+              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 dark:border-slate-700/60">
                 <button
-                  key={dayNum}
                   type="button"
-                  onClick={() => handleSelectDay(dayNum)}
-                  className={`h-7 w-7 text-xs rounded-lg flex items-center justify-center font-medium transition-colors cursor-pointer mx-auto ${
-                    isSelected
-                      ? 'bg-[#3d7a75] text-white font-bold'
-                      : isToday
-                      ? 'border border-[#3d7a75] text-[#3d7a75] dark:border-[#5fae9e] dark:text-[#5fae9e] font-semibold hover:bg-[#e2f0ef] dark:hover:bg-[#14302e]'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-[#e2f0ef] hover:text-[#2c6560] dark:hover:bg-[#14302e] dark:hover:text-[#7fd1b9]'
-                  }`}
+                  onClick={prevMonth}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
                 >
-                  {dayNum}
+                  <ChevronLeft size={16} />
                 </button>
-              );
-            })}
-          </div>
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  {monthNames[month]} {year}
+                </span>
+                <button
+                  type="button"
+                  onClick={nextMonth}
+                  className="w-9 h-9 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
 
-          {/* Footer with Today / Close */}
-          <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={setToday}
-              className="text-[11px] font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline cursor-pointer"
-            >
-              Today
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="px-2.5 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-        </div>,
-        document.body
-      )}
+              {/* Weekday headers */}
+              <div className="grid grid-cols-7 gap-1 text-center mb-1">
+                {weekDays.map((wd) => (
+                  <span key={wd} className="text-[10px] font-bold text-slate-400 dark:text-slate-500">
+                    {wd}
+                  </span>
+                ))}
+              </div>
+
+              {/* Days Grid */}
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {Array.from({ length: startDay }).map((_, i) => (
+                  <div key={`empty-${i}`} className="h-8 sm:h-7" />
+                ))}
+                {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((dayNum) => {
+                  const currentDayStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                  const isSelected = value === currentDayStr;
+                  const isToday = todayStr === currentDayStr;
+
+                  return (
+                    <button
+                      key={dayNum}
+                      type="button"
+                      onClick={() => handleSelectDay(dayNum)}
+                      className={`h-8 w-8 sm:h-7 sm:w-7 text-xs rounded-lg flex items-center justify-center font-medium transition-colors cursor-pointer mx-auto ${
+                        isSelected
+                          ? 'bg-[#3d7a75] text-white font-bold'
+                          : isToday
+                          ? 'border border-[#3d7a75] text-[#3d7a75] dark:border-[#5fae9e] dark:text-[#5fae9e] font-semibold hover:bg-[#e2f0ef] dark:hover:bg-[#14302e]'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-[#e2f0ef] hover:text-[#2c6560] dark:hover:bg-[#14302e] dark:hover:text-[#7fd1b9]'
+                      }`}
+                    >
+                      {dayNum}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Footer with Today / Close */}
+              <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-700/60 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={setToday}
+                  className="text-xs font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline py-1.5 px-2 cursor-pointer"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

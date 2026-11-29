@@ -19,7 +19,7 @@ export default function HabizLoader({
   };
 
   const containerPadding = size === 'fullscreen' 
-    ? 'min-h-screen w-full' 
+    ? 'min-h-[100dvh] w-full' 
     : size === 'lg' 
     ? 'min-h-[50vh]' 
     : size === 'md' 

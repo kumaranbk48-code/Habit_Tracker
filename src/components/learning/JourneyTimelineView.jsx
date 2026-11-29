@@ -76,7 +76,7 @@ export default function JourneyTimelineView({
     const isExpanded = expandedTopics[topic.id] !== false; // default expanded
 
     return (
-      <div key={topic.id} className="relative flex items-start gap-4 group">
+      <div key={topic.id} className="relative flex items-start gap-2.5 sm:gap-4 group min-w-0">
         {/* Connecting Vertical Line */}
         {!isLast && (
           <div className="absolute left-4 top-8 bottom-0 w-0.5 bg-gray-200 dark:bg-gray-700 group-hover:bg-[#3d7a75] dark:group-hover:bg-[#5fae9e] transition-colors" />
@@ -101,13 +101,13 @@ export default function JourneyTimelineView({
 
         {/* Topic Card Content */}
         <div
-          className="flex-1 p-4 bg-white dark:bg-gray-800/90 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-sm hover:shadow-md hover:border-[#3d7a75]/40 dark:hover:border-[#5fae9e]/40 transition-all mb-4"
+          className="flex-1 min-w-0 p-3 sm:p-4 bg-white dark:bg-gray-800/90 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-sm hover:shadow-md hover:border-[#3d7a75]/40 dark:hover:border-[#5fae9e]/40 transition-all mb-4"
         >
           {/* Top header with Title, Status, Mark Complete & Delete Topic */}
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
             <div
               onClick={() => onSelectTopic(topic)}
-              className="font-bold text-sm text-gray-900 dark:text-white hover:text-[#3d7a75] dark:hover:text-[#5fae9e] transition-colors cursor-pointer flex-1"
+              className="font-bold text-sm text-gray-900 dark:text-white hover:text-[#3d7a75] dark:hover:text-[#5fae9e] transition-colors cursor-pointer flex-1 min-w-[140px] break-words"
             >
               {topic.title}
             </div>

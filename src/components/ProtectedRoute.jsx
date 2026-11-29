@@ -7,7 +7,7 @@ export default function ProtectedRoute({ children }) {
 
   if (loading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-[#f7f9fa] dark:bg-[#080d12]">
+      <div className="flex flex-col items-center justify-center min-h-[100dvh] bg-[#f7f9fa] dark:bg-[#080d12]">
         <HabizLoader size="fullscreen" text="Loading HabiZ..." />
       </div>
     );

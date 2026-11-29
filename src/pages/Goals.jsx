@@ -12,6 +12,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useConfetti } from '../hooks/useConfetti';
 import HabizLoader from '../components/HabizLoader';
+import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
@@ -631,22 +632,23 @@ export default function Goals() {
           whileHover={{ scale: 1.03 }}
           whileTap={{ scale: 0.96 }}
           onClick={openAdd}
-          className="inline-flex items-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl font-bold text-xs transition-colors shadow-lg shadow-teal-950/40 flex-shrink-0 cursor-pointer"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl font-bold text-xs transition-colors shadow-lg shadow-teal-950/40 flex-shrink-0 cursor-pointer"
         >
           <Plus size={16} /> New Goal
         </motion.button>
       </div>
 
       {/* ── 2. Filter Pills & Search Bar ── */}
-      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
+      <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 min-w-0">
+        <HorizontalPillBar activeKey={activeFilter} className="flex-1 min-w-0" innerClassName="gap-1.5">
           {['All', 'Active', 'Completed', 'On Hold'].map((tab) => {
             const isSelected = activeFilter === tab;
             return (
               <button
                 key={tab}
+                data-active={isSelected}
                 onClick={() => setActiveFilter(tab)}
-                className={`relative px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                className={`snap-start relative px-3.5 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap flex-shrink-0 flex items-center gap-1.5 transition-colors ${
                   isSelected ? 'text-teal-300 font-bold' : 'text-slate-400 hover:text-white'
                 }`}
               >
@@ -673,17 +675,17 @@ export default function Goals() {
               </button>
             );
           })}
-        </div>
+        </HorizontalPillBar>
 
         {/* Search */}
-        <div className="relative min-w-[220px]">
+        <div className="relative w-full md:w-56 md:min-w-[220px] min-w-0">
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search goals..."
-            className="w-full pl-8 pr-8 py-1.5 text-xs bg-black/30 border border-white/[0.08] rounded-xl outline-none focus:border-teal-500/50 text-slate-100 placeholder:text-slate-500"
+            className="w-full min-h-[38px] pl-8 pr-8 py-1.5 text-xs bg-black/30 border border-white/[0.08] rounded-xl outline-none focus:border-teal-500/50 text-slate-100 placeholder:text-slate-500"
           />
           {searchQuery && (
             <button
@@ -699,7 +701,7 @@ export default function Goals() {
       </div>
 
       {/* ── 3. Inspiration Feature Banner (Matching Reference) ── */}
-      <div className="habiz-panel p-6 sm:p-7 rounded-3xl relative overflow-hidden flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+      <div className="habiz-panel p-4 sm:p-7 rounded-3xl relative overflow-hidden flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 sm:gap-6">
         <div
           className="absolute right-0 top-0 bottom-0 w-full sm:w-1/2 opacity-25 pointer-events-none bg-cover bg-right mix-blend-screen"
           style={{ backgroundImage: 'url(/assets/hero-landscape.jpg)' }}
@@ -863,7 +865,7 @@ export default function Goals() {
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
               Goal Tracker Type
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-2">
               {[
                 { type: 'Target', label: 'Target', desc: 'Number by Date (e.g. Save $5k)', icon: Target },
                 { type: 'Project', label: 'Project', desc: 'Actions by Date (Roadmap)', icon: Layers },
@@ -877,14 +879,14 @@ export default function Goals() {
                     key={t.type}
                     type="button"
                     onClick={() => setForm({ ...form, goal_type: t.type })}
-                    className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition-all ${
+                    className={`p-3 rounded-xl border text-left flex items-start gap-2.5 min-w-0 transition-all cursor-pointer ${
                       selected
                         ? 'border-[#3d7a75] bg-[#e2f0ef] dark:bg-[#14302e] text-[#2c6560] dark:text-[#7cc3bb] shadow-xs'
                         : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-slate-300'
                     }`}
                   >
-                    <TIcon size={18} className={selected ? 'text-[#3d7a75] dark:text-[#5fae9e]' : 'text-slate-400'} />
-                    <div>
+                    <TIcon size={18} className={`flex-shrink-0 ${selected ? 'text-[#3d7a75] dark:text-[#5fae9e]' : 'text-slate-400'}`} />
+                    <div className="min-w-0">
                       <p className="text-xs font-bold">{t.label}</p>
                       <p className="text-[10px] text-slate-400 leading-tight mt-0.5">{t.desc}</p>
                     </div>
@@ -900,7 +902,7 @@ export default function Goals() {
               required
               value={form.goal_name}
               onChange={(e) => setForm({ ...form, goal_name: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-800 dark:text-slate-100"
+              className="w-full min-h-[42px] px-3 py-2 text-sm border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-800 dark:text-slate-100"
               placeholder={
                 form.goal_type === 'Project'
                   ? 'e.g. Launch Portfolio Website or Complete Redesign'
@@ -915,8 +917,8 @@ export default function Goals() {
 
           {/* Optional Numeric / Quantity Tracker */}
           <div className="p-3.5 bg-slate-50 dark:bg-slate-700/30 rounded-xl border border-slate-100 dark:border-slate-700 space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Target Quantity & Progress <span className="text-slate-400 font-normal">(Optional)</span>
                 </label>
@@ -939,8 +941,8 @@ export default function Goals() {
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
+            <div className="grid grid-cols-1 min-[400px]:grid-cols-3 gap-2.5 sm:gap-3">
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Start Value</label>
                 <input
                   type="number"
@@ -948,10 +950,10 @@ export default function Goals() {
                   value={form.start_value}
                   onChange={(e) => setForm({ ...form, start_value: e.target.value })}
                   placeholder="0"
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full min-h-[40px] px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Current Value</label>
                 <input
                   type="number"
@@ -959,10 +961,10 @@ export default function Goals() {
                   value={form.current_value}
                   onChange={(e) => setForm({ ...form, current_value: e.target.value })}
                   placeholder="0"
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full min-h-[40px] px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">Target Value</label>
                 <input
                   type="number"
@@ -970,7 +972,7 @@ export default function Goals() {
                   value={form.target_value}
                   onChange={(e) => setForm({ ...form, target_value: e.target.value })}
                   placeholder="e.g. 100"
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
+                  className="w-full min-h-[40px] px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
             </div>
@@ -981,14 +983,14 @@ export default function Goals() {
                 value={form.unit}
                 onChange={(e) => setForm({ ...form, unit: e.target.value })}
                 placeholder="e.g. $, kg, hours, books, sessions, days"
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
+                className="w-full min-h-[40px] px-2.5 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg outline-none focus:ring-2 focus:ring-[#3d7a75] dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
           </div>
 
           {/* Dates */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3">
+            <div className="min-w-0">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Start Date</label>
               <CustomDatePicker
                 required
@@ -997,7 +999,7 @@ export default function Goals() {
                 className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Target Due Date</label>
               <CustomDatePicker
                 required
@@ -1009,8 +1011,8 @@ export default function Goals() {
           </div>
 
           {/* Status & Bad Habit */}
-          <div className="grid grid-cols-2 gap-3 items-center">
-            <div>
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-3 items-center">
+            <div className="min-w-0">
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Status</label>
               <CustomSelect
                 value={form.status}
@@ -1024,8 +1026,8 @@ export default function Goals() {
               </CustomSelect>
             </div>
 
-            <div className="pt-4">
-              <label className="flex items-center gap-2 cursor-pointer">
+            <div className="pt-1 min-[400px]:pt-4">
+              <label className="flex items-center gap-2 cursor-pointer min-h-[38px]">
                 <input
                   type="checkbox"
                   checked={form.bad_habit}
@@ -1043,14 +1045,14 @@ export default function Goals() {
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition-colors"
+              className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={formLoading}
-              className="px-5 py-2 text-xs font-semibold text-white bg-[#3d7a75] hover:bg-[#2f5f5b] rounded-xl transition-colors disabled:opacity-60 flex items-center gap-2 shadow-sm"
+              className="min-h-[42px] px-5 py-2 text-xs font-semibold text-white bg-[#3d7a75] hover:bg-[#2f5f5b] rounded-xl transition-colors disabled:opacity-60 flex items-center gap-2 shadow-sm cursor-pointer"
             >
               {formLoading && <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
               {editing ? 'Update Goal' : 'Create Goal'}

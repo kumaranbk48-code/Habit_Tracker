@@ -115,13 +115,13 @@ export default function HabitTemplatesModal({ open, onClose, onAddHabit, onAddPa
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="Curated Habit Templates & Routines">
-      <div className="space-y-4 py-1">
+    <Modal open={open} onClose={onClose} title="Curated Habit Templates & Routines" maxWidth="max-w-xl">
+      <div className="space-y-4 py-1 min-w-0">
         <p className="text-xs text-gray-500 dark:text-gray-400">
           Add an individual habit directly or import an entire proven daily routine in one tap.
         </p>
 
-        <div className="space-y-4 max-h-[460px] overflow-y-auto pr-1">
+        <div className="space-y-4">
           {TEMPLATE_PACKS.map(pack => {
             const IconComp = pack.icon;
             const isPackLoading = addingKey === `pack:${pack.id}`;
@@ -154,7 +154,7 @@ export default function HabitTemplatesModal({ open, onClose, onAddHabit, onAddPa
                     type="button"
                     disabled={!!addingKey || allPackAdded}
                     onClick={() => handleAddPack(pack)}
-                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shadow-xs transition-all flex-shrink-0 cursor-pointer ${
+                    className={`w-full sm:w-auto min-h-[38px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold shadow-xs transition-all flex-shrink-0 cursor-pointer ${
                       allPackAdded
                         ? 'bg-teal-500/10 text-teal-400 border border-teal-500/25 cursor-default'
                         : 'bg-[#3d7a75] hover:bg-[#2f5f5b] text-white disabled:opacity-50'

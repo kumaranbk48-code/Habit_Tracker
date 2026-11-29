@@ -345,7 +345,7 @@ export default function Profile() {
       )}
 
       {/* ── User Header Card (Theme-matched Emerald / Teal Atmospheric Glassmorphic Card) ── */}
-      <div className="relative rounded-3xl overflow-hidden border border-teal-500/25 bg-gradient-to-br from-[#0a1922] via-[#0d212b] to-[#07131a] p-6 sm:p-8 shadow-2xl">
+      <div className="relative rounded-3xl overflow-hidden border border-teal-500/25 bg-gradient-to-br from-[#0a1922] via-[#0d212b] to-[#07131a] p-4 sm:p-8 shadow-2xl">
         {/* Subtle landscape artwork blend on right, matching Goals & Learning banners */}
         <div
           className="absolute right-0 top-0 bottom-0 w-full sm:w-1/2 opacity-20 pointer-events-none bg-cover bg-right mix-blend-screen"
@@ -526,7 +526,7 @@ export default function Profile() {
       {/* ── Two Column Balanced Layout (Perfect 50/50 Equal-Height Alignment) ── */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
         {/* Left Card: Account & Actions */}
-        <div className="habiz-panel rounded-3xl p-6 sm:p-7 flex flex-col justify-between h-full border border-white/[0.08] shadow-xl">
+        <div className="habiz-panel rounded-3xl p-4 sm:p-7 flex flex-col justify-between h-full border border-white/[0.08] shadow-xl">
           <div>
             <div className="flex items-center gap-3 mb-5 pb-4 border-b border-white/[0.06]">
               <div className="w-10 h-10 rounded-2xl bg-teal-500/15 border border-teal-500/25 text-teal-300 flex items-center justify-center flex-shrink-0">
@@ -611,7 +611,7 @@ export default function Profile() {
         </div>
 
         {/* Right Card: Daily Mindfulness Inspiration */}
-        <div className="habiz-panel rounded-3xl overflow-hidden relative flex flex-col justify-between h-full min-h-[300px] p-6 sm:p-7 border border-white/[0.08] shadow-xl group">
+        <div className="habiz-panel rounded-3xl overflow-hidden relative flex flex-col justify-between h-full min-h-[260px] sm:min-h-[300px] p-5 sm:p-7 border border-white/[0.08] shadow-xl group">
           {/* Scenic Nature Image Background */}
           <img
             src="/assets/nature-card.jpg"
@@ -692,7 +692,7 @@ export default function Profile() {
 
           <div className="space-y-2.5">
             {alarmPermStatus.fsiNeeded && (
-              <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex items-center justify-between gap-3">
+              <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/20 text-teal-400 flex items-center justify-center flex-shrink-0">
                     <BellRing size={18} />
@@ -711,7 +711,7 @@ export default function Profile() {
                       await requestFullScreenIntentPermission();
                       await refreshAlarmPermissions();
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer flex-shrink-0"
+                    className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer flex-shrink-0"
                   >
                     <span>Open settings</span>
                     <ExternalLink size={12} />
@@ -720,7 +720,7 @@ export default function Profile() {
               </div>
             )}
 
-            <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex items-center justify-between gap-3">
+            <div className="p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/20 text-teal-400 flex items-center justify-center flex-shrink-0">
                   <Layers size={18} />
@@ -739,7 +739,7 @@ export default function Profile() {
                     await openOverlaySettings();
                     await refreshAlarmPermissions();
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer flex-shrink-0"
+                  className="w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer flex-shrink-0"
                 >
                   <span>Open settings</span>
                   <ExternalLink size={12} />

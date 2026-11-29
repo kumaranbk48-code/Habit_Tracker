@@ -13,21 +13,44 @@ import {
   getQueueStats,
   resetStuckActions,
   resetNetworkStuckActions,
-} from './offlineDb';
-import { getOnlineStatus, verifyServerReachability } from './networkStatus';
-import refreshSessionOnce from './refreshSessionOnce';
+} from './offlineDb.js';
+import { getOnlineStatus, verifyServerReachability } from './networkStatus.js';
+import refreshSessionOnce from './refreshSessionOnce.js';
 
 export const MAX_RETRY_ATTEMPTS = 5;
+export const FETCH_TIMEOUT_MS = 20000;
+export const SYNC_STALE_LOCK_MS = 60000;
 
 let isSyncRunning = false;
+let syncStartedAt = 0;
 let lastSyncTimestamp = null;
 const syncListeners = new Set();
 
-async function markRetryOrStuck(action, errorMessage, userId, errorCategory = 'server') {
+export function __resetSyncStateForTests() {
+  isSyncRunning = false;
+  syncStartedAt = 0;
+  lastSyncTimestamp = null;
+}
+
+export function getIsSyncRunning() {
+  return isSyncRunning;
+}
+
+async function fetchWithTimeout(url, options, { fetchImpl = fetch, timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetchImpl(url, controller ? { ...options, signal: controller.signal } : options);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function markRetryOrStuck(action, errorMessage, userId, errorCategory = 'server', updateStatusFn = updateActionStatus) {
   const nextRetries = (action.retries || 0) + 1;
   if (nextRetries >= MAX_RETRY_ATTEMPTS) {
     console.error(`[SyncManager] Action ${action.id} reached max retries (${MAX_RETRY_ATTEMPTS}); marking as stuck.`);
-    await updateActionStatus(action.id, 'stuck', `${errorMessage} (max ${MAX_RETRY_ATTEMPTS} retries reached)`, {
+    await updateStatusFn(action.id, 'stuck', `${errorMessage} (max ${MAX_RETRY_ATTEMPTS} retries reached)`, {
       incrementRetry: true,
       errorCategory,
     });
@@ -40,7 +63,7 @@ async function markRetryOrStuck(action, errorMessage, userId, errorCategory = 's
     }
     return 'stuck';
   }
-  await updateActionStatus(action.id, 'pending', errorMessage, {
+  await updateStatusFn(action.id, 'pending', errorMessage, {
     incrementRetry: true,
     errorCategory,
   });
@@ -50,7 +73,7 @@ async function markRetryOrStuck(action, errorMessage, userId, errorCategory = 's
 /**
  * Executes a single queued action against the backend API.
  */
-async function processAction(action, accessToken) {
+async function processAction(action, accessToken, opts = {}) {
   const headers = {
     'Content-Type': 'application/json',
     'Authorization': `Bearer ${accessToken}`,
@@ -73,16 +96,15 @@ async function processAction(action, accessToken) {
       body.action = payload.action;
       if (payload.amount !== undefined) body.amount = payload.amount;
     }
-    const res = await fetch('/api/tracking', {
+    return await fetchWithTimeout('/api/tracking', {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'UPDATE_GOAL') {
-    const res = await fetch('/api/goals', {
+    return await fetchWithTimeout('/api/goals', {
       method: 'PUT',
       headers,
       body: JSON.stringify({
@@ -90,71 +112,64 @@ async function processAction(action, accessToken) {
         ...(payload.current_value !== undefined ? { current_value: payload.current_value } : {}),
         status: payload.status,
       }),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'UPDATE_MILESTONE') {
-    const res = await fetch('/api/milestones', {
+    return await fetchWithTimeout('/api/milestones', {
       method: 'PUT',
       headers,
       body: JSON.stringify({
         id: payload.id || payload.milestone_id,
         completed: Boolean(payload.completed),
       }),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'UPDATE_TOPIC') {
-    const res = await fetch('/api/learning?action=update_topic', {
+    return await fetchWithTimeout('/api/learning?action=update_topic', {
       method: 'PUT',
       headers,
       body: JSON.stringify({
         id: payload.id || payload.topic_id,
         status: payload.status || 'Completed',
       }),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'UPDATE_JOURNEY') {
-    const res = await fetch('/api/learning?action=update_journey', {
+    return await fetchWithTimeout('/api/learning?action=update_journey', {
       method: 'PUT',
       headers,
       body: JSON.stringify({
         id: payload.id || payload.journey_id,
         status: payload.status || 'Completed',
       }),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'UPDATE_REMINDER') {
-    const res = await fetch('/api/reminders', {
+    return await fetchWithTimeout('/api/reminders', {
       method: 'PUT',
       headers,
       body: JSON.stringify(payload),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'CREATE_REMINDER') {
-    const res = await fetch('/api/reminders', {
+    return await fetchWithTimeout('/api/reminders', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-    });
-    return res;
+    }, opts);
   }
 
   if (actionType === 'TOGGLE_TASK') {
-    const res = await fetch('/api/learning?action=toggle_task', {
+    return await fetchWithTimeout('/api/learning?action=toggle_task', {
       method: 'PUT',
       headers,
       body: JSON.stringify(payload),
-    });
-    return res;
+    }, opts);
   }
 
   // Unknown action fallback
@@ -168,16 +183,28 @@ async function processAction(action, accessToken) {
  * Triggers synchronization of all pending actions for the active session.
  * @param {string} userId
  * @param {string} accessToken
+ * @param {object} [deps] - optional overrides for unit testing
  * @returns {Promise<{ success: boolean, syncedCount: number, errorCount: number }>}
  */
-export async function syncOfflineQueue(userId, accessToken) {
+export async function syncOfflineQueue(userId, accessToken, deps = {}) {
+  const getPendingActionsFn = deps.getPendingActions || getPendingActions;
+  const getQueueStatsFn = deps.getQueueStats || getQueueStats;
+  const updateActionStatusFn = deps.updateActionStatus || updateActionStatus;
+  const deleteActionFn = deps.deleteAction || deleteAction;
+  const getOnlineStatusFn = deps.getOnlineStatus || getOnlineStatus;
+  const verifyServerReachabilityFn = deps.verifyServerReachability || verifyServerReachability;
+  const refreshSessionOnceFn = deps.refreshSessionOnce || refreshSessionOnce;
+  const fetchImpl = deps.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
+  const staleLockMs = deps.staleLockMs ?? SYNC_STALE_LOCK_MS;
+
   if (!userId || !accessToken) {
     return { success: false, syncedCount: 0, errorCount: 0 };
   }
 
   // Ensure network is genuinely reachable before attempting sync
-  if (!getOnlineStatus()) {
-    const reachable = await verifyServerReachability(6000);
+  if (!getOnlineStatusFn()) {
+    const reachable = await verifyServerReachabilityFn(6000);
     if (!reachable) {
       console.log('[SyncManager] Cannot sync: offline.');
       return { success: false, syncedCount: 0, errorCount: 0 };
@@ -185,48 +212,55 @@ export async function syncOfflineQueue(userId, accessToken) {
   }
 
   if (isSyncRunning) {
-    console.log('[SyncManager] Sync already in flight. Skipping duplicate trigger.');
-    return { success: true, syncedCount: 0, errorCount: 0 };
+    if (syncStartedAt > 0 && (Date.now() - syncStartedAt) > staleLockMs) {
+      console.warn('[SyncManager] Stale sync lock detected (>60s); resetting lock and continuing.');
+      isSyncRunning = false;
+      syncStartedAt = 0;
+    } else {
+      console.log('[SyncManager] Sync already in flight. Skipping duplicate trigger.');
+      return { success: true, syncedCount: 0, errorCount: 0 };
+    }
   }
 
   // Acquire lock FIRST before reading the queue so concurrent calls never duplicate uploads
   isSyncRunning = true;
+  syncStartedAt = Date.now();
 
-  let hasWork = false;
   let syncedCount = 0;
   let errorCount = 0;
   let currentToken = accessToken;
 
   try {
-    const pendingActions = await getPendingActions(userId);
+    const pendingActions = await getPendingActionsFn(userId);
     if (!pendingActions || pendingActions.length === 0) {
       isSyncRunning = false;
+      syncStartedAt = 0;
+      await notifySyncListeners(userId, { lastCycleSyncedCount: 0 }, getQueueStatsFn);
       return { success: true, syncedCount: 0, errorCount: 0 };
     }
 
-    hasWork = true;
-    notifySyncListeners(userId);
+    await notifySyncListeners(userId, {}, getQueueStatsFn);
 
     console.log(`[SyncManager] Replaying ${pendingActions.length} pending offline actions...`);
 
     for (const action of pendingActions) {
-      await updateActionStatus(action.id, 'syncing');
+      await updateActionStatusFn(action.id, 'syncing');
 
       try {
-        let response = await processAction(action, currentToken);
+        let response = await processAction(action, currentToken, { fetchImpl, timeoutMs });
 
         // 401 Unauthorized: token expired -> attempt session refresh and retry once
         if (response.status === 401) {
           console.warn('[SyncManager] Received 401. Attempting session refresh...');
-          const { session: refreshedSession, error: refreshError } = await refreshSessionOnce();
+          const { session: refreshedSession, error: refreshError } = await refreshSessionOnceFn();
           if (refreshedSession?.access_token) {
             currentToken = refreshedSession.access_token;
-            response = await processAction(action, currentToken);
+            response = await processAction(action, currentToken, { fetchImpl, timeoutMs });
 
             // If retry after refresh still returns 401, keep pending (never mark failed, do not consume retries)
             if (response.status === 401) {
               console.warn('[SyncManager] Action still 401 after token refresh. Keeping pending.');
-              await updateActionStatus(action.id, 'pending', 'Auth unauthorized after refresh', {
+              await updateActionStatusFn(action.id, 'pending', 'Auth unauthorized after refresh', {
                 incrementRetry: false,
                 errorCategory: 'auth',
               });
@@ -235,7 +269,7 @@ export async function syncOfflineQueue(userId, accessToken) {
             }
           } else {
             console.warn('[SyncManager] Session refresh failed:', refreshError);
-            await updateActionStatus(action.id, 'pending', 'Session expired, waiting for login', {
+            await updateActionStatusFn(action.id, 'pending', 'Session expired, waiting for login', {
               incrementRetry: false,
               errorCategory: 'auth',
             });
@@ -246,7 +280,7 @@ export async function syncOfflineQueue(userId, accessToken) {
 
         if (response.ok) {
           // 2xx Success: server accepted the transaction
-          await deleteAction(action.id);
+          await deleteActionFn(action.id);
           syncedCount++;
 
           // Emit domain events for UI components to refresh
@@ -282,7 +316,7 @@ export async function syncOfflineQueue(userId, accessToken) {
         } else if (response.status === 429 || response.status === 408) {
           // 429 Rate limited or 408 Request Timeout: retry with backoff/cap before marking stuck
           console.warn(`[SyncManager] Transient rate limit or timeout (${response.status}). Retrying later.`);
-          await markRetryOrStuck(action, `HTTP ${response.status}`, userId, 'server');
+          await markRetryOrStuck(action, `HTTP ${response.status}`, userId, 'server', updateActionStatusFn);
           errorCount++;
           break; // Stop further requests to avoid hammering or waiting
         } else if (response.status >= 400 && response.status < 500) {
@@ -290,7 +324,7 @@ export async function syncOfflineQueue(userId, accessToken) {
           const errData = await response.json().catch(() => ({}));
           const errMsg = errData.error || `Server rejected with ${response.status}`;
           console.warn(`[SyncManager] Action ${action.id} failed validation:`, errMsg);
-          await updateActionStatus(action.id, 'failed', errMsg, {
+          await updateActionStatusFn(action.id, 'failed', errMsg, {
             incrementRetry: false,
             errorCategory: 'validation',
           });
@@ -298,30 +332,35 @@ export async function syncOfflineQueue(userId, accessToken) {
         } else {
           // 5xx Server Error: retry with cap before marking stuck
           console.warn(`[SyncManager] Server error ${response.status}. Retrying later.`);
-          await markRetryOrStuck(action, `HTTP ${response.status}`, userId, 'server');
+          await markRetryOrStuck(action, `HTTP ${response.status}`, userId, 'server', updateActionStatusFn);
           errorCount++;
           break; // Stop further requests if server is unhealthy
         }
       } catch (networkErr) {
-        // Network dropped mid-sync: preserve work WITHOUT consuming server-error retries
-        console.warn('[SyncManager] Network dropped during action sync:', networkErr);
-        await updateActionStatus(action.id, 'pending', 'Network disconnected', {
-          incrementRetry: false,
-          errorCategory: 'network',
-        });
+        if (networkErr?.name === 'AbortError') {
+          console.warn('[SyncManager] Fetch timed out during action sync; marking retryable.');
+          await markRetryOrStuck(action, 'Request timed out', userId, 'network', updateActionStatusFn);
+        } else {
+          // Network dropped mid-sync: preserve work WITHOUT consuming server-error retries
+          console.warn('[SyncManager] Network dropped during action sync:', networkErr);
+          await updateActionStatusFn(action.id, 'pending', 'Network disconnected', {
+            incrementRetry: false,
+            errorCategory: 'network',
+          });
+        }
         errorCount++;
         break;
       }
     }
 
     lastSyncTimestamp = new Date();
+  } catch (err) {
+    console.warn('[SyncManager] Sync cycle aborted unexpectedly:', err);
+    errorCount++;
   } finally {
-    if (hasWork) {
-      isSyncRunning = false;
-      notifySyncListeners(userId, { lastCycleSyncedCount: syncedCount });
-    } else {
-      isSyncRunning = false;
-    }
+    isSyncRunning = false;
+    syncStartedAt = 0;
+    await notifySyncListeners(userId, { lastCycleSyncedCount: syncedCount }, getQueueStatsFn);
   }
 
   return { success: errorCount === 0, syncedCount, errorCount };
@@ -335,10 +374,16 @@ export async function retryStuckSyncQueue(userId, accessToken) {
   return await syncOfflineQueue(userId, accessToken);
 }
 
-async function notifySyncListeners(userId, extraDetail = {}) {
-  const stats = await getQueueStats(userId);
+async function notifySyncListeners(userId, extraDetail = {}, getQueueStatsFn = getQueueStats) {
+  let stats = { pending: 0, syncing: 0, failed: 0, stuck: 0, total: 0 };
+  try {
+    stats = (await getQueueStatsFn(userId)) || stats;
+  } catch (e) {
+    console.warn('[SyncManager] Failed reading queue stats for notification:', e);
+  }
+  const currentIsSyncing = Boolean(isSyncRunning);
   const detail = {
-    isSyncing: isSyncRunning,
+    isSyncing: currentIsSyncing,
     pendingCount: stats.pending,
     syncingCount: stats.syncing,
     failedCount: stats.failed,

@@ -24,6 +24,11 @@ import {
   resolveEditedTargetId,
   sortTargetsActiveFirst,
 } from '../lib/reminderPickerUtils';
+import {
+  getReminderPrimaryTime,
+  getReminderRoutineWindow,
+  getRoutineWindow,
+} from '../lib/reminderWindow';
 import { hasSeenAlarmPermissionPrompt } from '../lib/alarmPermissionPrompt';
 import {
   Plus, Pencil, Trash2, Bell, BellOff, BellRing, AlertCircle, ShieldCheck,
@@ -34,6 +39,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import HabizLoader from '../components/HabizLoader';
+import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData } from '../lib/offlineDb';
 import {
   isNative,
@@ -46,14 +52,6 @@ import {
 } from '../lib/nativeNotifications';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-function getRoutineWindow(timeStr) {
-  if (!timeStr) return 'Morning';
-  const [hh] = timeStr.split(':').map(Number);
-  if (hh >= 5 && hh < 12) return 'Morning';
-  if (hh >= 12 && hh < 17) return 'Afternoon';
-  return 'Evening';
-}
 
 function format12Hour(time24) {
   if (!time24) return '';
@@ -189,7 +187,7 @@ export default function Reminders() {
     reminder_time: '08:00',
     alerts: ['08:00'],
     custom_text: '',
-    routine_window: 'Morning',
+    routine_window: getRoutineWindow('08:00'),
     days_of_week: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
     notification_status: 'Active',
     is_alarm: false,
@@ -377,7 +375,7 @@ export default function Reminders() {
       reminder_time: initialTime,
       alerts: [initialTime],
       custom_text: '',
-      routine_window: 'Morning',
+      routine_window: getRoutineWindow(initialTime),
       days_of_week: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
       notification_status: 'Active',
       is_alarm: preferredType === 'habit',
@@ -447,7 +445,11 @@ export default function Reminders() {
       reminder_time: mainTime,
       alerts: parsedAlerts,
       custom_text: reminder.custom_text || '',
-      routine_window: reminder.routine_window || getRoutineWindow(mainTime),
+      routine_window: getReminderRoutineWindow({
+        reminder_mode: reminder.reminder_mode,
+        reminder_time: mainTime,
+        alerts: parsedAlerts,
+      }),
       days_of_week: Array.isArray(reminder.days_of_week) && reminder.days_of_week.length > 0 ? reminder.days_of_week : WEEKDAYS,
       notification_status: reminder.notification_status || 'Active',
       is_alarm: Boolean(reminder.is_alarm || reminder.reminder_mode === 'alarm'),
@@ -607,9 +609,19 @@ export default function Reminders() {
     } : null;
     let optimisticEntry = null;
     try {
-      const cleanAlerts = (Array.isArray(form.alerts) && form.alerts.length > 0 ? form.alerts : [form.reminder_time]).map(getTimeValue);
-      const cleanMainTime = getTimeValue(form.reminder_time) || cleanAlerts[0] || '08:00';
-      const cleanRoutine = form.routine_window || getRoutineWindow(cleanMainTime);
+      const rawAlerts = (Array.isArray(form.alerts) && form.alerts.length > 0 ? form.alerts : [form.reminder_time])
+        .map(getTimeValue)
+        .filter(Boolean);
+      const cleanMainTime = getTimeValue(form.reminder_time) || rawAlerts[0] || '08:00';
+      const cleanAlerts = effectiveMode === 'deadline_proximity'
+        ? [cleanMainTime]
+        : (rawAlerts.length > 0 ? rawAlerts : [cleanMainTime]);
+      const primaryTime = getReminderPrimaryTime({
+        reminder_mode: effectiveMode,
+        reminder_time: cleanMainTime,
+        alerts: cleanAlerts,
+      });
+      const cleanRoutine = getRoutineWindow(primaryTime);
       const customDateVal = (effectiveMode === 'deadline_proximity' && form.use_custom_date && form.remind_on_date)
         ? form.remind_on_date
         : null;
@@ -847,21 +859,46 @@ export default function Reminders() {
   };
 
   const addAlertSlot = () => {
-    setForm({ ...form, alerts: [...form.alerts, '12:00'] });
+    const next = [...form.alerts, '12:00'];
+    const primary = getReminderPrimaryTime({
+      reminder_mode: form.reminder_mode,
+      alerts: next,
+      reminder_time: form.reminder_time || next[0] || '08:00',
+    });
+    setForm({ ...form, alerts: next, routine_window: getRoutineWindow(primary) });
   };
 
   const removeAlertSlot = (index) => {
     if (form.alerts.length <= 1) return;
     const next = form.alerts.filter((_, i) => i !== index);
-    setForm({ ...form, alerts: next });
+    const primary = getReminderPrimaryTime({
+      reminder_mode: form.reminder_mode,
+      alerts: next,
+      reminder_time: next[0] || '08:00',
+    });
+    setForm({
+      ...form,
+      alerts: next,
+      reminder_time: next[0] || '08:00',
+      routine_window: getRoutineWindow(primary),
+    });
   };
 
   const updateAlertTime = (index, value) => {
     const timeStr = getTimeValue(value);
     const next = [...form.alerts];
     next[index] = timeStr;
-    const routine = getRoutineWindow(next[0] || '08:00');
-    setForm({ ...form, alerts: next, reminder_time: next[0] || '08:00', routine_window: routine });
+    const primary = getReminderPrimaryTime({
+      reminder_mode: form.reminder_mode,
+      alerts: next,
+      reminder_time: next[0] || '08:00',
+    });
+    setForm({
+      ...form,
+      alerts: next,
+      reminder_time: next[0] || '08:00',
+      routine_window: getRoutineWindow(primary),
+    });
   };
 
   const toggleDayOfWeek = (day) => {
@@ -892,9 +929,8 @@ export default function Reminders() {
     if (categoryFilter === 'goal' && type !== 'goal') return false;
     if (categoryFilter === 'learning' && type !== 'learning_journey' && type !== 'learning_topic') return false;
 
-    // Routine filter
-    const alerts = Array.isArray(rem.alerts) && rem.alerts.length > 0 ? rem.alerts : [rem.reminder_time];
-    const windowCat = rem.routine_window || getRoutineWindow(alerts[0]);
+    // Routine filter (strictly time-derived so tab and badge stay aligned)
+    const windowCat = getReminderRoutineWindow(rem);
 
     if (activeTab === 'All') return true;
     if (activeTab === 'Due Now') return windowCat === currentWindow && rem.notification_status === 'Active';
@@ -921,7 +957,7 @@ export default function Reminders() {
           whileHover={{ scale: 1.03 }}
           whileTap={{ scale: 0.97 }}
           onClick={() => openAdd('habit')}
-          className="inline-flex items-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl font-bold text-xs transition-colors shadow-lg shadow-teal-950/40 flex-shrink-0 cursor-pointer"
+          className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 bg-[#178274] hover:bg-[#136c60] text-white px-4 py-2.5 rounded-xl font-bold text-xs transition-colors shadow-lg shadow-teal-950/40 flex-shrink-0 cursor-pointer"
         >
           <Plus size={16} /> New Reminder
         </motion.button>
@@ -993,21 +1029,26 @@ export default function Reminders() {
       </div>
 
       {/* Routine Filter Sub-Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none p-1 rounded-2xl border border-white/[0.06] bg-black/30 relative">
+      <HorizontalPillBar
+        activeKey={activeTab}
+        className="p-1 rounded-2xl border border-white/[0.06] bg-black/30"
+        innerClassName="gap-1.5"
+      >
         {[
           { id: 'All', label: 'All Routines', icon: Clock },
           { id: 'Due Now', label: `Due Now (${currentWindow})`, icon: Sparkles },
           { id: 'Morning', label: 'Morning (5AM - 12PM)', icon: Sun },
           { id: 'Afternoon', label: 'Afternoon (12PM - 5PM)', icon: Sunset },
-          { id: 'Evening', label: 'Evening (5PM - 11PM)', icon: Moon },
+          { id: 'Evening', label: 'Evening (5PM - 5AM)', icon: Moon },
         ].map((tab) => {
           const TabIcon = tab.icon;
           const active = activeTab === tab.id;
           return (
             <button
               key={tab.id}
+              data-active={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`relative flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`snap-start relative flex items-center gap-2 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap flex-shrink-0 cursor-pointer ${
                 active
                   ? 'text-white'
                   : 'text-slate-400 hover:text-slate-200'
@@ -1025,7 +1066,7 @@ export default function Reminders() {
             </button>
           );
         })}
-      </div>
+      </HorizontalPillBar>
 
       {fetchError && (
         <div className="flex items-center gap-3 p-4 bg-red-50 border border-red-100 rounded-2xl">
@@ -1110,7 +1151,7 @@ export default function Reminders() {
               const alertsList = Array.isArray(rem.alerts) && rem.alerts.length > 0
                 ? rem.alerts
                 : [rem.reminder_time || '08:00'];
-              const routine = rem.routine_window || getRoutineWindow(alertsList[0]);
+              const routine = getReminderRoutineWindow(rem);
               const days = Array.isArray(rem.days_of_week) ? rem.days_of_week : WEEKDAYS;
               const isDeadlineMode = rem.reminder_mode === 'deadline_proximity';
 
@@ -1193,9 +1234,9 @@ export default function Reminders() {
                     {isHabit ? <CheckCircle2 size={20} /> : isGoal ? <Target size={20} /> : <GraduationCap size={20} />}
                   </div>
 
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className={`font-bold text-sm sm:text-base tracking-tight truncate ${
+                      <h3 className={`font-bold text-sm sm:text-base tracking-tight break-words ${
                         isDone ? 'text-slate-300 line-through decoration-slate-500/60' : 'text-white'
                       }`}>
                         {itemName}
@@ -1282,7 +1323,7 @@ export default function Reminders() {
                     {!isDone && (
                       <button
                         onClick={() => openEdit(rem)}
-                        className="p-1.5 text-slate-400 hover:text-teal-300 hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
+                        className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-teal-300 hover:bg-white/[0.05] rounded-lg transition-colors cursor-pointer"
                         title="Edit Reminder"
                       >
                         <Pencil size={14} />
@@ -1290,7 +1331,7 @@ export default function Reminders() {
                     )}
                     <button
                       onClick={() => handleDelete(rem.id)}
-                      className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                      className="w-9 h-9 flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
                       title="Delete Reminder"
                     >
                       <Trash2 size={14} />
@@ -1639,7 +1680,13 @@ export default function Reminders() {
                   value={form.reminder_time}
                   onChange={(val) => {
                     setFormError('');
-                    setForm({ ...form, reminder_time: getTimeValue(val) });
+                    const nextTime = getTimeValue(val);
+                    setForm({
+                      ...form,
+                      reminder_time: nextTime,
+                      alerts: [nextTime],
+                      routine_window: getRoutineWindow(nextTime),
+                    });
                   }}
                 />
               </div>
@@ -1661,10 +1708,10 @@ export default function Reminders() {
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
                   {form.alerts.map((timeVal, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <div className="flex-1">
+                    <div key={idx} className="flex items-center gap-2 min-w-0">
+                      <div className="flex-1 min-w-0">
                         <CustomTimePicker
                           value={timeVal}
                           onChange={(val) => updateAlertTime(idx, val)}
@@ -1674,7 +1721,7 @@ export default function Reminders() {
                         <button
                           type="button"
                           onClick={() => removeAlertSlot(idx)}
-                          className="p-2 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          className="w-10 h-10 flex items-center justify-center flex-shrink-0 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                           title="Remove alert"
                         >
                           <Trash2 size={15} />
@@ -1687,7 +1734,7 @@ export default function Reminders() {
 
               {/* Days of Week */}
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Repeat Days</label>
                   <div className="flex items-center gap-2 text-[11px]">
                     <button type="button" onClick={() => setWeekdayPreset('Everyday')} className="text-[#3d7a75] dark:text-[#5fae9e] hover:underline font-semibold">Everyday</button>
@@ -1706,7 +1753,7 @@ export default function Reminders() {
                         key={day}
                         type="button"
                         onClick={() => toggleDayOfWeek(day)}
-                        className={`py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        className={`min-h-[38px] py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer ${
                           selected
                             ? 'bg-[#3d7a75] text-white'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
