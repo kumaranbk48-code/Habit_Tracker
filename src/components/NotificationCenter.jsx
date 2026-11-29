@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { getReminderRoutineWindow } from '../lib/reminderWindow';
 import {
   Bell, Check, X, Target, GraduationCap, Flame, AlertTriangle,
   Clock, ArrowRight, Sparkles, CheckCircle2, ChevronRight
@@ -365,7 +366,7 @@ export default function NotificationCenter() {
                                 {itemName}
                               </span>
                             </div>
-                            <span className="text-[10px] text-gray-400 capitalize">{r.routine_window}</span>
+                            <span className="text-[10px] text-gray-400 capitalize">{getReminderRoutineWindow(r)}</span>
                           </div>
                         );
                       })}
