@@ -1,8 +1,15 @@
 import { createContext, useContext, useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import supabase from '../lib/supabase';
 import { clearUserCache } from '../lib/offlineDb';
 import SignOutConfirmDialog from '../components/SignOutConfirmDialog';
 import refreshSessionOnce from '../lib/refreshSessionOnce';
+
+const NATIVE_OAUTH_CALLBACK_PREFIX = 'com.habiz.app://auth/callback';
+const handledOAuthUrls = new Set();
+const handledOAuthCodes = new Set();
 
 const getApiBaseUrl = () => {
   const url = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL;
@@ -105,7 +112,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [dialogState, setDialogState] = useState({ isOpen: false, triggerElement: null });
 
-  const purgeUserStorage = (currentUserId, { preserveQueue = true } = {}) => {
+  const purgeUserStorage = (currentUserId, { preserveQueue = true, preservePkce = false } = {}) => {
     try {
       if (currentUserId) {
         clearUserCache(currentUserId, { preserveQueue }).catch(() => {});
@@ -120,6 +127,7 @@ export function AuthProvider({ children }) {
       }
       for (let i = localStorage.length - 1; i >= 0; i--) {
         const key = localStorage.key(i);
+        if (preservePkce && key?.endsWith('-code-verifier')) continue;
         if (key && (
           key.includes('sb-') ||
           key.includes('supabase') ||
@@ -192,14 +200,88 @@ export function AuthProvider({ children }) {
       setSession(session);
       setUser(session?.user ?? null);
       if (!session) {
-        // Session expired/lost: preserve pending offline queue items
-        purgeUserStorage(user?.id, { preserveQueue: true });
+        // Session expired/lost: preserve pending offline queue items and any in-flight PKCE verifier
+        purgeUserStorage(user?.id, { preserveQueue: true, preservePkce: true });
       }
     });
 
+    let disposed = false;
+    let appUrlListener = null;
+
+    const handleAuthDeepLink = async (rawUrl) => {
+      if (typeof rawUrl !== 'string' || !rawUrl.startsWith(NATIVE_OAUTH_CALLBACK_PREFIX)) {
+        return;
+      }
+
+      try {
+        await Browser.close();
+      } catch {
+        // Throws if no custom tab / browser is currently open
+      }
+
+      if (handledOAuthUrls.has(rawUrl)) {
+        return;
+      }
+
+      try {
+        const parsed = new URL(rawUrl);
+        const oauthError = parsed.searchParams.get('error');
+        const oauthErrorDescription = parsed.searchParams.get('error_description');
+        if (oauthError || oauthErrorDescription) {
+          console.error('[Auth] OAuth callback error:', oauthError, oauthErrorDescription);
+          return;
+        }
+
+        const code = parsed.searchParams.get('code');
+        if (!code || handledOAuthCodes.has(code)) {
+          handledOAuthUrls.add(rawUrl);
+          return;
+        }
+        handledOAuthUrls.add(rawUrl);
+        handledOAuthCodes.add(code);
+
+        const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+        if (exchangeError) {
+          console.error('[Auth] exchangeCodeForSession failed:', exchangeError.message);
+        }
+      } catch (err) {
+        console.error('[Auth] Failed to handle OAuth callback URL:', err);
+      }
+    };
+
+    if (Capacitor.isNativePlatform()) {
+      App.addListener('appUrlOpen', async ({ url }) => {
+        await handleAuthDeepLink(url);
+      })
+        .then((handle) => {
+          if (disposed) {
+            handle?.remove?.().catch(() => {});
+          } else {
+            appUrlListener = handle;
+          }
+        })
+        .catch((err) => {
+          console.warn('[Auth] Failed to attach appUrlOpen listener:', err);
+        });
+
+      App.getLaunchUrl()
+        .then((result) => {
+          if (!disposed && result?.url) {
+            return handleAuthDeepLink(result.url);
+          }
+        })
+        .catch((err) => {
+          console.warn('[Auth] Failed to check initial launch URL:', err);
+        });
+    }
+
     return () => {
+      disposed = true;
       clearTimeout(slowAuthTimer);
       subscription.unsubscribe();
+      if (appUrlListener) {
+        appUrlListener.remove().catch(() => {});
+      }
     };
   }, []);
 

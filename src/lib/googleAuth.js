@@ -1,20 +1,39 @@
 import { Capacitor } from '@capacitor/core';
-import supabase from './supabase';
+import { Browser } from '@capacitor/browser';
+import supabase from './supabase.js';
 
 /**
  * Sign in with Google using Supabase's built-in OAuth flow.
- * This replaces the previous DesignArena proxy-based approach
- * which routed auth through designarena.ai and leaked credentials.
+ * On native Android (Capacitor), opens the system browser using PKCE and
+ * redirects back to com.habiz.app://auth/callback.
+ * On web, redirects in-tab back to window.location.origin.
  */
-export async function signInWithGoogle() {
-  if (Capacitor.isNativePlatform()) {
-    const err = new Error(
-      'Google sign-in is unavailable inside the Android app WebView (requires system-browser OAuth + deep-link redirect setup). Please sign in with your email and password.'
-    );
-    return { data: null, error: err };
+export async function signInWithGoogle({ capacitor = Capacitor, browser = Browser, auth = supabase.auth } = {}) {
+  if (capacitor.isNativePlatform()) {
+    const { data, error } = await auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: 'com.habiz.app://auth/callback',
+        skipBrowserRedirect: true,
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      console.error('[google-auth] Native signInWithOAuth failed:', error.message);
+      return { data: null, error };
+    }
+    if (!data?.url) {
+      const missingErr = new Error('Google sign-in did not return an authorization URL.');
+      console.error('[google-auth] Native signInWithOAuth missing url');
+      return { data: null, error: missingErr };
+    }
+    await browser.open({ url: data.url });
+    return { data, error: null };
   }
 
-  const { data, error } = await supabase.auth.signInWithOAuth({
+  const { data, error } = await auth.signInWithOAuth({
     provider: 'google',
     options: {
       redirectTo: window.location.origin,
