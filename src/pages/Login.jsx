@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import supabase from '../lib/supabase';
-import { signInWithGoogle } from '../lib/googleAuth';
+import { signInWithGoogle, formatGoogleAuthError } from '../lib/googleAuth';
 import { useAuth } from '../contexts/AuthContext';
 import { Mail, Lock, UserPlus, LogIn, Eye, EyeOff, Sparkles, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -24,7 +24,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, oauthError, clearOauthError } = useAuth();
   const scrollRef = useRef(null);
   const [viewportBoxHeight, setViewportBoxHeight] = useState(null);
 
@@ -63,8 +63,9 @@ export default function Login() {
     const hash = window.location.hash ? new URLSearchParams(window.location.hash.substring(1)) : null;
 
     const errorDesc = params.get('error_description') || hash?.get('error_description');
-    if (errorDesc) {
-      setError(errorDesc.replace(/\+/g, ' '));
+    const urlOauthError = params.get('error') || hash?.get('error');
+    if (errorDesc || urlOauthError) {
+      setError(formatGoogleAuthError(urlOauthError, errorDesc));
     }
 
     if (params.get('mode') === 'recovery' || hash?.get('type') === 'recovery') {
@@ -94,6 +95,13 @@ export default function Login() {
       navigate('/', { replace: true });
     }
   }, [user, authLoading, navigate, isRecovery]);
+
+  useEffect(() => {
+    if (oauthError) {
+      setError(oauthError);
+      setGoogleLoading(false);
+    }
+  }, [oauthError]);
 
   const validateInputs = () => {
     const cleanEmail = email.trim();
@@ -229,11 +237,17 @@ export default function Login() {
   const handleGoogle = async () => {
     setGoogleLoading(true);
     setError('');
-    const { error } = await signInWithGoogle();
-    if (error) {
-      setError(error.message);
+    clearOauthError?.();
+    try {
+      const { error } = await signInWithGoogle();
+      if (error) {
+        setError(formatGoogleAuthError(error));
+      }
+    } catch (err) {
+      setError(formatGoogleAuthError(err));
+    } finally {
+      setGoogleLoading(false);
     }
-    setGoogleLoading(false);
   };
 
   const switchMode = () => {
@@ -241,6 +255,7 @@ export default function Login() {
     setIsForgotPassword(false);
     setIsRecovery(false);
     setError('');
+    clearOauthError?.();
     setInfo('');
     setPassword('');
     setConfirmPassword('');

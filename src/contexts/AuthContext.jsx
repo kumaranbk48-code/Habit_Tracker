@@ -1,8 +1,9 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import supabase from '../lib/supabase';
+import { formatGoogleAuthError } from '../lib/googleAuth';
 import { clearUserCache } from '../lib/offlineDb';
 import SignOutConfirmDialog from '../components/SignOutConfirmDialog';
 import refreshSessionOnce from '../lib/refreshSessionOnce';
@@ -101,6 +102,8 @@ const AuthContext = createContext({
   user: null,
   session: null,
   loading: true,
+  oauthError: '',
+  clearOauthError: () => {},
   signOut: () => {},
   requestSignOut: () => {},
   signOutDirect: async () => {},
@@ -110,7 +113,9 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [oauthError, setOauthError] = useState('');
   const [dialogState, setDialogState] = useState({ isOpen: false, triggerElement: null });
+  const clearOauthError = useCallback(() => setOauthError(''), []);
 
   const purgeUserStorage = (currentUserId, { preserveQueue = true, preservePkce = false } = {}) => {
     try {
@@ -199,7 +204,9 @@ export function AuthProvider({ children }) {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
-      if (!session) {
+      if (session) {
+        setOauthError('');
+      } else {
         // Session expired/lost: preserve pending offline queue items and any in-flight PKCE verifier
         purgeUserStorage(user?.id, { preserveQueue: true, preservePkce: true });
       }
@@ -225,27 +232,39 @@ export function AuthProvider({ children }) {
 
       try {
         const parsed = new URL(rawUrl);
-        const oauthError = parsed.searchParams.get('error');
-        const oauthErrorDescription = parsed.searchParams.get('error_description');
-        if (oauthError || oauthErrorDescription) {
-          console.error('[Auth] OAuth callback error:', oauthError, oauthErrorDescription);
+        const rawOauthError = parsed.searchParams.get('error');
+        const rawOauthErrorDescription = parsed.searchParams.get('error_description');
+        if (rawOauthError || rawOauthErrorDescription) {
+          const formatted = formatGoogleAuthError(rawOauthError, rawOauthErrorDescription);
+          console.error('[Auth] OAuth callback error:', rawOauthError, rawOauthErrorDescription);
+          if (!disposed) setOauthError(formatted);
           return;
         }
 
         const code = parsed.searchParams.get('code');
-        if (!code || handledOAuthCodes.has(code)) {
+        if (!code) {
+          handledOAuthUrls.add(rawUrl);
+          if (!disposed) {
+            setOauthError('Google sign-in did not return an authorization code. Please try again.');
+          }
+          return;
+        }
+        if (handledOAuthCodes.has(code)) {
           handledOAuthUrls.add(rawUrl);
           return;
         }
         handledOAuthUrls.add(rawUrl);
         handledOAuthCodes.add(code);
+        if (!disposed) setOauthError('');
 
         const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
         if (exchangeError) {
           console.error('[Auth] exchangeCodeForSession failed:', exchangeError.message);
+          if (!disposed) setOauthError(formatGoogleAuthError(exchangeError));
         }
       } catch (err) {
         console.error('[Auth] Failed to handle OAuth callback URL:', err);
+        if (!disposed) setOauthError(formatGoogleAuthError(err));
       }
     };
 
@@ -291,6 +310,8 @@ export function AuthProvider({ children }) {
         user,
         session,
         loading,
+        oauthError,
+        clearOauthError,
         signOut: requestSignOut,
         requestSignOut,
         signOutDirect,

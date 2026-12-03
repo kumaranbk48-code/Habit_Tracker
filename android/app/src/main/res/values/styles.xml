@@ -17,8 +17,11 @@
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
-        <item name="android:windowSplashScreenBackground">#0b131a</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_stat_name</item>
+        <item name="android:background">#080d12</item>
+        <item name="android:windowSplashScreenBackground">#080d12</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="windowSplashScreenBackground">#080d12</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>
