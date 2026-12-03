@@ -55,7 +55,7 @@ function BadgeTile({ badge, unlocked, isNew }) {
         )}
       </div>
 
-      <span className={`text-[11px] font-bold mt-2 leading-tight max-w-[70px] truncate ${
+      <span className={`text-[10px] font-bold mt-2 leading-tight w-full text-center break-words ${
         unlocked ? 'text-white group-hover:text-teal-300' : 'text-slate-500'
       }`}>
         {badge.name}

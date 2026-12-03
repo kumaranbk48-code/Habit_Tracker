@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getAvatarInitials } from '../src/lib/avatarUtils.js';
 
 const ROOT = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -49,9 +50,13 @@ test('A4: full-screen containers migrate from min-h-screen to min-h-[100dvh] and
   assert.match(overlaySrc, /getBoundingClientRect\(\)\.top/);
 });
 
-test('B10: Login.jsx aligns top-first on mobile viewports with compact card and >=44px touch controls', () => {
+test('B10: Login.jsx centers vertically via my-auto in bounded scroll panel and keeps top below safe area on keyboard', () => {
   const loginSrc = read('src/pages/Login.jsx');
-  assert.match(loginSrc, /items-start[\s\S]*lg:items-center/);
+  assert.equal(/flex-1[^\n]*items-start/.test(loginSrc), false, 'Login form container should not pin top with items-start');
+  assert.match(loginSrc, /my-auto/);
+  assert.match(loginSrc, /flex-col[\s\S]*overflow-y-auto/);
+  assert.match(loginSrc, /visualViewport/);
+  assert.equal(/paddingTop:\s*['"]var\(--sat\)/.test(loginSrc) || /\bpt-\[var\(--sat\)\]/.test(loginSrc), false, 'Login should not add duplicate safe-area padding');
   assert.match(loginSrc, /p-5 sm:p-8/);
   assert.match(loginSrc, /min-h-\[44px\]/);
 });
@@ -90,4 +95,34 @@ test('B0 & B11: Modal mobile sheet, HorizontalPillBar, CustomPickers, SeasonMana
 
   const reportsSrc = read('src/pages/Reports.jsx');
   assert.match(reportsSrc, /calc\(100vw-1\.5rem\)/);
+  assert.match(reportsSrc, /hasHabitBreakdownData/);
+  assert.match(reportsSrc, /hasCompletionRatioData/);
+  assert.match(reportsSrc, /No completions this week yet/);
+});
+
+test('Phone display fixes: getAvatarInitials, UserAvatar fallback, BadgeGrid wrap, and HorizontalPillBar fade clearing', () => {
+  assert.equal(getAvatarInitials('Bharath'), 'B');
+  assert.equal(getAvatarInitials('Bharath Kumar'), 'BK');
+  assert.equal(getAvatarInitials('  Bharath   Kumar   Reddy '), 'BR');
+  assert.equal(getAvatarInitials('', 'U'), 'U');
+  assert.equal(getAvatarInitials(null, 'B'), 'B');
+
+  const userAvatarSrc = read('src/components/UserAvatar.jsx');
+  assert.match(userAvatarSrc, /onError=\{.*setImgError\(true\)/);
+  assert.match(userAvatarSrc, /alt=""/);
+  assert.match(userAvatarSrc, /getAvatarInitials/);
+
+  for (const rel of ['src/components/TopBar.jsx', 'src/pages/Profile.jsx', 'src/components/Sidebar.jsx']) {
+    const src = read(rel);
+    assert.match(src, /<UserAvatar\b/, `${rel} must use UserAvatar for safe initials & fallback`);
+  }
+
+  const badgeGridSrc = read('src/components/BadgeGrid.jsx');
+  assert.equal(/\btruncate\b/.test(badgeGridSrc), false, 'BadgeGrid should wrap instead of single-line truncating');
+  assert.equal(/max-w-\[70px\]/.test(badgeGridSrc), false, 'BadgeGrid should allow full tile width wrap');
+  assert.match(badgeGridSrc, /text-\[10px\][\s\S]*break-words/);
+
+  const pillBarSrc = read('src/components/HorizontalPillBar.jsx');
+  assert.match(pillBarSrc, /MutationObserver/);
+  assert.match(pillBarSrc, /maxScroll\s*<=\s*2[\s\S]*setFadeRight\(false\)/);
 });

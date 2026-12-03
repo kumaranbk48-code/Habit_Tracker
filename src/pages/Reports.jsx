@@ -275,6 +275,8 @@ export default function Reports() {
   const activeHabitsCount = data?.habits?.filter(h => h.status !== 'paused').length ?? 0;
   const completionRate = data?.completionRate ?? 0;
   const totalCompletions = data?.totalCompletions ?? 0;
+  const hasHabitBreakdownData = (data?.habitStats || []).some((h) => Number(h?.count) > 0);
+  const hasCompletionRatioData = Boolean(data?.totalPossible > 0 && totalCompletions > 0);
 
   // Pie chart data
   const pieData = data ? [
@@ -740,7 +742,7 @@ export default function Reports() {
                 <span>Habit Breakdown</span>
                 <span className="text-xs text-slate-400 font-normal">Check-ins count in period</span>
               </h2>
-              {(data?.habitStats || []).length > 0 ? (
+              {hasHabitBreakdownData ? (
                 <div className="h-60">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={data.habitStats} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
@@ -766,8 +768,8 @@ export default function Reports() {
                   </ResponsiveContainer>
                 </div>
               ) : (
-                <div className="h-60 flex items-center justify-center text-slate-400 text-xs">
-                  No habit data recorded for this period
+                <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
+                  No completions this week yet
                 </div>
               )}
             </div>
@@ -777,7 +779,7 @@ export default function Reports() {
               <h2 className="text-sm font-bold text-white tracking-tight mb-4">
                 Completion Ratio
               </h2>
-              {data?.totalPossible > 0 ? (
+              {hasCompletionRatioData ? (
                 <div className="h-60">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -811,8 +813,8 @@ export default function Reports() {
                   </ResponsiveContainer>
                 </div>
               ) : (
-                <div className="h-60 flex items-center justify-center text-slate-400 text-xs">
-                  No completion data recorded for this period
+                <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
+                  No completions this week yet
                 </div>
               )}
             </div>

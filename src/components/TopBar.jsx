@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { Calendar as CalendarIcon, Search, Menu, Command } from 'lucide-react';
 import NotificationCenter from './NotificationCenter';
 import GlobalSearchModal from './GlobalSearchModal';
+import UserAvatar from './UserAvatar';
 
 export default function TopBar({ onOpenMobileMenu }) {
   const { user } = useAuth();
@@ -12,7 +13,6 @@ export default function TopBar({ onOpenMobileMenu }) {
   const [searchQuery, setSearchQuery] = useState('');
 
   const displayName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
-  const initial = displayName.charAt(0).toUpperCase() || 'B';
   const avatar = user?.user_metadata?.avatar_url;
 
   const now = new Date();
@@ -90,11 +90,7 @@ export default function TopBar({ onOpenMobileMenu }) {
             title={displayName}
             className="w-9 h-9 rounded-full bg-gradient-to-br from-teal-500 to-[#1d534f] text-white flex items-center justify-center font-bold text-xs ring-2 ring-white/[0.08] hover:ring-teal-400/50 transition-all flex-shrink-0 cursor-pointer overflow-hidden shadow-sm"
           >
-            {avatar ? (
-              <img src={avatar} alt={displayName} className="w-full h-full object-cover" />
-            ) : (
-              <span>{initial}</span>
-            )}
+            <UserAvatar src={avatar} name={displayName} fallbackInitial="B" />
           </button>
         </div>
       </header>

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import supabase from '../lib/supabase';
@@ -25,6 +25,37 @@ export default function Login() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
+  const scrollRef = useRef(null);
+  const [viewportBoxHeight, setViewportBoxHeight] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return undefined;
+    const vv = window.visualViewport;
+    const updateViewportHeight = () => {
+      const keyboardOpen = window.innerHeight - vv.height > 80;
+      if (!keyboardOpen) {
+        setViewportBoxHeight(null);
+        return;
+      }
+      const styles = window.getComputedStyle(document.body);
+      const padTop = parseFloat(styles.paddingTop) || 0;
+      const padBottom = parseFloat(styles.paddingBottom) || 0;
+      setViewportBoxHeight(`${Math.max(220, Math.floor(vv.height - padTop - padBottom))}px`);
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+
+    updateViewportHeight();
+    vv.addEventListener('resize', updateViewportHeight);
+    vv.addEventListener('scroll', updateViewportHeight);
+    window.addEventListener('resize', updateViewportHeight);
+    return () => {
+      vv.removeEventListener('resize', updateViewportHeight);
+      vv.removeEventListener('scroll', updateViewportHeight);
+      window.removeEventListener('resize', updateViewportHeight);
+    };
+  }, []);
 
   useEffect(() => {
     // Check if URL contains recovery indicators or auth error descriptions
@@ -223,14 +254,31 @@ export default function Login() {
     if (el && typeof window !== 'undefined' && window.innerWidth < 1024) {
       setTimeout(() => {
         try {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+          const container = scrollRef.current;
+          if (!container) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            return;
+          }
+          const elRect = el.getBoundingClientRect();
+          const cRect = container.getBoundingClientRect();
+          if (elRect.bottom > cRect.bottom - 16) {
+            container.scrollBy({ top: elRect.bottom - cRect.bottom + 20, behavior: 'smooth' });
+          } else if (elRect.top < cRect.top + 16) {
+            container.scrollBy({ top: elRect.top - cRect.top - 16, behavior: 'smooth' });
+          }
         } catch {}
       }, 220);
     }
   };
 
   return (
-    <div className="min-h-[100dvh] flex bg-gradient-to-br from-[#14181c] via-[#1c2734] to-[#1f3a3a] overflow-x-clip">
+    <div
+      style={viewportBoxHeight ? { height: viewportBoxHeight, minHeight: viewportBoxHeight } : undefined}
+      className="h-[calc(100dvh-var(--sat)-var(--sab))] min-h-0 lg:min-h-[100dvh] flex bg-gradient-to-br from-[#14181c] via-[#1c2734] to-[#1f3a3a] overflow-x-clip overflow-hidden"
+    >
       {/* Left decorative panel — hidden on mobile */}
       <div className="hidden lg:flex flex-col justify-between w-1/2 p-12 relative overflow-hidden">
         {/* Background blobs */}
@@ -293,8 +341,11 @@ export default function Login() {
       </div>
 
       {/* Right form panel */}
-      <div className="flex-1 flex items-start justify-center px-4 pt-6 pb-8 sm:pt-10 lg:items-center lg:p-12 overflow-y-auto scroll-pb-16">
-        <div className="w-full max-w-md">
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 flex flex-col px-4 py-6 sm:py-8 lg:p-12 overflow-y-auto scroll-pb-16"
+      >
+        <div className="w-full max-w-md mx-auto my-auto">
           {/* Card */}
           <motion.div
             initial={{ opacity: 0, y: 22, scale: 0.98 }}

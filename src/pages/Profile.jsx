@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import BadgeGrid from '../components/BadgeGrid';
 import Modal from '../components/Modal';
+import UserAvatar from '../components/UserAvatar';
 import { motion } from 'framer-motion';
 import { calculateXP, checkNewBadges } from '../hooks/useGamification';
 import {
@@ -297,7 +298,6 @@ export default function Profile() {
 
   const displayName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
   const avatar = user?.user_metadata?.avatar_url;
-  const initials = displayName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'U';
   const xp = calculateXP(dashStats);
   const streak = dashStats?.currentStreak || 0;
   const longestStreak = dashStats?.longestStreak || 0;
@@ -380,12 +380,8 @@ export default function Profile() {
           <div className="flex items-center gap-5 min-w-0">
             <div className="relative flex-shrink-0">
               <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full p-1 bg-gradient-to-tr from-[#178274] via-[#2dd4bf] to-emerald-400 shadow-[0_0_24px_rgba(45,212,191,0.3)]">
-                <div className="w-full h-full rounded-full overflow-hidden bg-[#0c1820] flex items-center justify-center text-3xl sm:text-4xl font-black text-white">
-                  {avatar ? (
-                    <img src={avatar} alt={displayName} className="w-full h-full object-cover" />
-                  ) : (
-                    <span>{initials}</span>
-                  )}
+                <div className="w-full h-full rounded-full overflow-hidden bg-[#0c1820] flex items-center justify-center text-2xl sm:text-3xl font-black text-white">
+                  <UserAvatar src={avatar} name={displayName} fallbackInitial="U" />
                 </div>
               </div>
             </div>

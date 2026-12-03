@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { calculateXP } from '../hooks/useGamification';
+import UserAvatar from './UserAvatar';
 
 const NAV = [
   { to: '/',          label: 'Dashboard',    icon: LayoutDashboard },
@@ -62,7 +63,6 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
     || user?.email?.split('@')[0] || 'Bharathkumaran';
   const email = user?.email || 'kumarankbk48@gmail.com';
   const avatar = user?.user_metadata?.avatar_url;
-  const initial = displayName.charAt(0).toUpperCase() || 'B';
   const streak = dashStats?.currentStreak || 0;
 
   const NavItem = ({ item }) => (
@@ -145,11 +145,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
             onClick={() => { onCloseMobile?.(); navigate('/profile'); }}
             className="w-8 h-8 rounded-full bg-gradient-to-br from-teal-500 to-[#1d534f] text-white flex items-center justify-center font-bold text-xs ring-1 ring-white/10 flex-shrink-0 cursor-pointer overflow-hidden"
           >
-            {avatar ? (
-              <img src={avatar} alt={displayName} className="w-full h-full object-cover" />
-            ) : (
-              <span>{initial}</span>
-            )}
+            <UserAvatar src={avatar} name={displayName} fallbackInitial="B" />
           </div>
           <div
             onClick={() => { onCloseMobile?.(); navigate('/profile'); }}
