@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Flame, Sparkles } from 'lucide-react';
 
@@ -65,6 +65,17 @@ function getMonthsData(today) {
 
 export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
   const [tooltip, setTooltip] = useState(null);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const handlePointerDown = (e) => {
+      if (!e.target?.closest?.('.heatmap-cell')) {
+        setTooltip(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, []);
 
   const monthsData = useMemo(() => {
     const today = new Date();
@@ -147,6 +158,15 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                       const level = getLevel(completed, effectiveTotal);
                       const pct = effectiveTotal > 0 ? Math.round((completed / effectiveTotal) * 100) : 0;
                       const colorClass = getCellColorClass(level);
+                      const selectCell = (el) => {
+                        setTooltip({
+                          date,
+                          completed,
+                          total: effectiveTotal,
+                          pct,
+                          rect: el.getBoundingClientRect(),
+                        });
+                      };
 
                       return (
                         <div
@@ -157,25 +177,15 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                             height: 11,
                             borderRadius: 2.5,
                           }}
-                          onClick={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setTooltip((prev) =>
-                              prev?.date === date
-                                ? null
-                                : { date, completed, total: effectiveTotal, pct, rect }
-                            );
+                          onClick={(e) => selectCell(e.currentTarget)}
+                          onPointerEnter={(e) => {
+                            if (e.pointerType !== 'mouse') return;
+                            selectCell(e.currentTarget);
                           }}
-                          onMouseEnter={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setTooltip({
-                              date,
-                              completed,
-                              total: effectiveTotal,
-                              pct,
-                              rect,
-                            });
+                          onPointerLeave={(e) => {
+                            if (e.pointerType !== 'mouse') return;
+                            setTooltip(null);
                           }}
-                          onMouseLeave={() => setTooltip(null)}
                         />
                       );
                     })}
