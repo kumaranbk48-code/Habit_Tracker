@@ -226,3 +226,26 @@ export function shouldCallHabitTrackingForTakeoverAction(item, action) {
   }
   return action === 'mark_done' || action === 'increment';
 }
+
+/**
+ * Drops queued alarms whose reminderId no longer exists in the latest confirmed server reminder list.
+ * Never drops alarms unless `isFreshServerFetch` is true (to protect offline/failed fetches).
+ */
+export function filterValidAlarmQueueItems(queue = [], validReminders = [], { isFreshServerFetch = false } = {}) {
+  if (!Array.isArray(queue)) return [];
+  if (!isFreshServerFetch || !Array.isArray(validReminders)) {
+    return { kept: [...queue], removed: [] };
+  }
+  const validIdSet = new Set(validReminders.map((r) => r?.id).filter(Boolean).map(String));
+  const kept = [];
+  const removed = [];
+  for (const item of queue) {
+    const rid = item?.reminderId || item?.reminder?.id;
+    if (rid && !validIdSet.has(String(rid))) {
+      removed.push(item);
+    } else {
+      kept.push(item);
+    }
+  }
+  return { kept, removed };
+}

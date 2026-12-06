@@ -999,6 +999,59 @@ export default async function handler(req, res) {
         parentJourneyId = existingItem?.journey_id || null;
       }
 
+      if (type === 'topic') {
+        const { error: tRemErr } = await supabase
+          .from('reminders')
+          .delete()
+          .eq('topic_id', id)
+          .eq('user_id', userId);
+        if (tRemErr) {
+          console.error('[/api/learning] DELETE topic reminders error:', tRemErr);
+          return res.status(500).json({ error: 'Failed to clean up topic reminders' });
+        }
+      } else if (type === 'journey') {
+        const { data: jTopics } = await supabase
+          .from('learning_topics')
+          .select('id')
+          .eq('journey_id', id)
+          .eq('user_id', userId);
+        const topicIds = (jTopics || []).map((t) => t.id).filter(Boolean);
+        if (topicIds.length > 0) {
+          const { error: jtRemErr } = await supabase
+            .from('reminders')
+            .delete()
+            .in('topic_id', topicIds)
+            .eq('user_id', userId);
+          if (jtRemErr) {
+            console.error('[/api/learning] DELETE journey topic reminders error:', jtRemErr);
+            return res.status(500).json({ error: 'Failed to clean up journey topic reminders' });
+          }
+        }
+        const { error: jRemErr } = await supabase
+          .from('reminders')
+          .delete()
+          .eq('journey_id', id)
+          .eq('user_id', userId);
+        if (jRemErr) {
+          console.error('[/api/learning] DELETE journey reminders error:', jRemErr);
+          return res.status(500).json({ error: 'Failed to clean up journey reminders' });
+        }
+      } else if (type === 'phase') {
+        const { data: pTopics } = await supabase
+          .from('learning_topics')
+          .select('id')
+          .eq('phase_id', id)
+          .eq('user_id', userId);
+        const topicIds = (pTopics || []).map((t) => t.id).filter(Boolean);
+        if (topicIds.length > 0) {
+          await supabase
+            .from('reminders')
+            .delete()
+            .in('topic_id', topicIds)
+            .eq('user_id', userId);
+        }
+      }
+
       const { data: deleted, error } = await supabase
         .from(targetTable)
         .delete()

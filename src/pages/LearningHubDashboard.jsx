@@ -13,10 +13,13 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import HabizLoader from '../components/HabizLoader';
 import HorizontalPillBar from '../components/HorizontalPillBar';
-import { saveCachedData, getCachedData } from '../lib/offlineDb';
+import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { LEARNING_FILTER_CATEGORIES, matchesLearningCategory } from '../constants/learningCategories';
 import { computeJourneyProgress } from '../lib/completionProgress';
+import { Capacitor } from '@capacitor/core';
+import { getOnlineStatus } from '../lib/networkStatus';
+import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 
 export default function LearningHubDashboard() {
   const { session, user } = useAuth();
@@ -206,14 +209,36 @@ export default function LearningHubDashboard() {
   const handleDeleteJourney = async (e, journeyId) => {
     e.stopPropagation();
     if (!session || !confirm('Are you sure you want to delete this learning journey and all its topics?')) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setFetchError('You are offline. Connect to the internet to delete a learning journey.');
+      return;
+    }
+
     const deletedJourney = (data.journeys || []).find(j => j.id === journeyId);
     const originalIndex = (data.journeys || []).findIndex(j => j.id === journeyId);
+    let topicIds = Array.isArray(deletedJourney?.topics) ? deletedJourney.topics.map((t) => t.id) : [];
+    if (topicIds.length === 0 && user?.id) {
+      const cachedDetail = await getCachedData(user.id, 'learning_journey', journeyId).catch(() => null);
+      if (Array.isArray(cachedDetail?.topics)) {
+        topicIds = cachedDetail.topics.map((t) => t.id);
+      }
+    }
 
+    const nextJourneys = (data?.journeys || []).filter((j) => j.id !== journeyId);
     // Optimistic UI update: immediately remove from local journeys state
     setData(prev => ({
       ...prev,
       journeys: (prev?.journeys || []).filter(j => j.id !== journeyId)
     }));
+
+    // Kill alarms & snoozes for this journey and all its topics BEFORE DELETE request
+    await cancelRemindersForEntity({
+      targetType: 'learning_journey',
+      entityId: journeyId,
+      topicIds,
+      session,
+    });
 
     const restoreJourney = (currentJourneys) => {
       if (!deletedJourney) return currentJourneys;
@@ -237,21 +262,36 @@ export default function LearningHubDashboard() {
         body: JSON.stringify({ id: journeyId, type: 'journey' })
       });
       if (res.ok) {
+        if (user?.id) {
+          saveCachedData(user.id, 'learning_hub', { ...data, journeys: nextJourneys });
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'learning' } }));
         fetchDashboardData(true);
       } else {
         setData(prev => ({
           ...prev,
           journeys: restoreJourney(prev?.journeys || [])
         }));
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         const err = await res.json().catch(() => ({}));
         setFetchError(err.error || 'Failed to delete journey');
       }
     } catch (err) {
       console.error('Failed to delete journey:', err);
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_JOURNEY', { id: journeyId, type: 'journey' });
+        if (queuedId) {
+          await saveCachedData(user.id, 'learning_hub', { ...data, journeys: nextJourneys });
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          return;
+        }
+      }
       setData(prev => ({
         ...prev,
         journeys: restoreJourney(prev?.journeys || [])
       }));
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       setFetchError('Network error — failed to delete journey');
     }
   };

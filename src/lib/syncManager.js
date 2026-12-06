@@ -172,6 +172,46 @@ async function processAction(action, accessToken, opts = {}) {
     }, opts);
   }
 
+  if (actionType === 'DELETE_HABIT') {
+    return await fetchWithTimeout('/api/habits', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ id: payload.id }),
+    }, opts);
+  }
+
+  if (actionType === 'DELETE_GOAL') {
+    return await fetchWithTimeout('/api/goals', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ id: payload.id }),
+    }, opts);
+  }
+
+  if (actionType === 'DELETE_MILESTONE') {
+    return await fetchWithTimeout('/api/milestones', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ id: payload.id }),
+    }, opts);
+  }
+
+  if (actionType === 'DELETE_JOURNEY') {
+    return await fetchWithTimeout('/api/learning', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ id: payload.id, type: 'journey' }),
+    }, opts);
+  }
+
+  if (actionType === 'DELETE_TOPIC') {
+    return await fetchWithTimeout('/api/learning', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ id: payload.id, type: 'topic' }),
+    }, opts);
+  }
+
   // Unknown action fallback
   return new Response(JSON.stringify({ error: `Unknown action type: ${actionType}` }), {
     status: 400,
@@ -334,6 +374,11 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
               }
               window.dispatchEvent(
                 new CustomEvent('habittracker-stats-updated', { detail: { source: 'offline-sync-goal' } })
+              );
+              window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+            } else if (action.actionType?.startsWith('DELETE_')) {
+              window.dispatchEvent(
+                new CustomEvent('habittracker-stats-updated', { detail: { source: 'offline-sync-delete' } })
               );
               window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
             }

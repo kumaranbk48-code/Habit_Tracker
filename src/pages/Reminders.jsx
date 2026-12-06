@@ -49,7 +49,9 @@ import {
   requestExactAlarmPermission,
   getAlarmPermissionStatus,
   getNextFireTime,
+  NativeAlarmScheduler,
 } from '../lib/nativeNotifications';
+import { unacknowledgeReminderForDate } from '../lib/goalReminderActions';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -826,14 +828,17 @@ export default function Reminders() {
   const handleConfirmDelete = async (id) => {
     setDeletingReminder(true);
     const deletedReminder = reminders.find((r) => r.id === id);
+    const nextReminders = reminders.filter((r) => r.id !== id);
 
     // Instant optimistic deletion
-    setReminders((prev) => prev.filter((r) => r.id !== id));
+    setReminders(nextReminders);
 
-    // Immediately remove from Android AlarmManager
+    // Immediately remove alarms AND snoozes from Android AlarmManager & clear local ack keys
     if (isNative) {
-      cancelNativeReminder(id).catch(() => {});
+      await cancelNativeReminder(id).catch(() => {});
+      await NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: String(id) }).catch(() => {});
     }
+    unacknowledgeReminderForDate(id);
 
     try {
       const res = await fetch('/api/reminders', {
@@ -842,16 +847,23 @@ export default function Reminders() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
+        if (session?.user?.id) {
+          saveCachedData(session.user.id, 'reminders', nextReminders);
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-entity-deleted', { detail: { reminderIds: [String(id)] } }));
         setToast({ message: 'Reminder deleted', type: 'success' });
         setPendingDeleteReminder(null);
         fetchData();
       } else {
         setReminders((current) => (deletedReminder && !current.some((r) => r.id === id) ? [...current, deletedReminder] : current));
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Failed to delete.', type: 'error' });
       }
     } catch {
       setReminders((current) => (deletedReminder && !current.some((r) => r.id === id) ? [...current, deletedReminder] : current));
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       setToast({ message: 'Network error.', type: 'error' });
     } finally {
       setDeletingReminder(false);

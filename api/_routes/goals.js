@@ -290,6 +290,35 @@ export default async function handler(req, res) {
       const { id } = req.body ?? {};
       if (!id) return res.status(400).json({ error: 'id is required for delete' });
 
+      const { data: msRows } = await supabase
+        .from('goal_milestones')
+        .select('id')
+        .eq('goal_id', id)
+        .eq('user_id', user_id);
+      const msIds = (msRows || []).map((m) => m.id).filter(Boolean);
+
+      if (msIds.length > 0) {
+        const { error: msRemErr } = await supabase
+          .from('reminders')
+          .delete()
+          .in('milestone_id', msIds)
+          .eq('user_id', user_id);
+        if (msRemErr && !/milestone_id/i.test(msRemErr.message || '')) {
+          console.error('[/api/goals] DELETE milestone reminders cleanup error:', msRemErr);
+          return res.status(500).json({ error: 'Failed to clean up goal milestone reminders' });
+        }
+      }
+
+      const { error: goalRemErr } = await supabase
+        .from('reminders')
+        .delete()
+        .eq('goal_id', id)
+        .eq('user_id', user_id);
+      if (goalRemErr) {
+        console.error('[/api/goals] DELETE reminders cleanup error:', goalRemErr);
+        return res.status(500).json({ error: 'Failed to clean up goal reminders' });
+      }
+
       const { error } = await supabase
         .from('goals')
         .delete()

@@ -727,7 +727,7 @@ object NativeAlarmScheduler {
     }
 
     /**
-     * Cancel all alarms associated with a specific reminderId.
+     * Cancel all alarms associated with a specific reminderId (including any snoozed alarms for it).
      */
     fun cancelByReminderId(context: Context, reminderId: String): Int {
         if (reminderId.isEmpty()) return 0
@@ -744,8 +744,71 @@ object NativeAlarmScheduler {
             }
         }
 
-        Log.i(TAG, "[CANCEL] Cancelled $cancelledCount alarm(s) for reminderId='$reminderId'")
+        // Also purge any active snoozes linked by either reminderId or entity fallback
+        cancelledCount += cancelSnoozeForEntity(context, "", reminderId)
+
+        Log.i(TAG, "[CANCEL] Cancelled $cancelledCount alarm(s) & snooze(s) for reminderId='$reminderId'")
         return cancelledCount
+    }
+
+    /**
+     * Remove persisted snooze alarms whose reminderId is no longer present in the fresh server reminders list.
+     */
+    fun pruneSnoozesNotIn(
+        context: Context,
+        validReminderIds: Set<String>,
+        validEntityIds: Set<String> = emptySet()
+    ): Int {
+        synchronized(prefsLock) {
+            val snoozes = getPersistedSnoozeAlarms(context)
+            if (snoozes.length() == 0) return 0
+
+            val entries = mutableListOf<AlarmStorageEntry>()
+            val objById = mutableMapOf<Int, JSONObject>()
+            for (i in 0 until snoozes.length()) {
+                val item = snoozes.getJSONObject(i)
+                val id = item.optInt("id", 0)
+                if (id == 0) continue
+                objById[id] = item
+                entries.add(
+                    AlarmStorageEntry(
+                        id = id,
+                        reminderId = item.optString("reminderId", ""),
+                        habitId = item.optString("habitId", ""),
+                        isSnooze = true
+                    )
+                )
+            }
+
+            val partitioned = PendingAlarmLogic.pruneSnoozesNotIn(entries, validReminderIds, validEntityIds)
+            if (partitioned.removedIds.isEmpty()) return 0
+
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            for (id in partitioned.removedIds) {
+                val broadcastIntent = Intent(context, AlarmReceiver::class.java).apply {
+                    action = AlarmReceiver.ACTION_ALARM_TRIGGER
+                    data = Uri.parse("habiz://alarm/$id")
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    id,
+                    broadcastIntent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (pi != null) {
+                    alarmManager.cancel(pi)
+                    pi.cancel()
+                }
+            }
+
+            val remainingArr = JSONArray()
+            for (keptEntry in partitioned.kept) {
+                objById[keptEntry.id]?.let { remainingArr.put(it) }
+            }
+            getPrefs(context).edit().putString(KEY_SNOOZE_ALARMS, remainingArr.toString()).apply()
+            Log.i(TAG, "[PRUNE_SNOOZE] Pruned ${partitioned.removedIds.size} orphaned snooze alarm(s)")
+            return partitioned.removedIds.size
+        }
     }
 
     /**

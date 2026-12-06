@@ -15,6 +15,7 @@ import HabizLoader from '../components/HabizLoader';
 import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { updateCachedGoalDone, updateCachedMilestoneDone } from '../lib/goalReminderActions';
+import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 
@@ -238,6 +239,40 @@ export default function Goals() {
 
   const handleDelete = async (id) => {
     if (!confirm('Delete this goal?')) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const deletedGoal = goals.find((g) => g.id === id);
+    const goalMilestoneIds = milestones.filter((m) => m.goal_id === id).map((m) => m.id);
+    const nextGoals = goals.filter((g) => g.id !== id);
+    const nextMilestones = milestones.filter((m) => m.goal_id !== id);
+    setGoals(nextGoals);
+    setMilestones(nextMilestones);
+
+    await cancelRemindersForEntity({
+      targetType: 'goal',
+      entityId: id,
+      milestoneIds: goalMilestoneIds,
+      session,
+    });
+
+    const restoreGoal = () => {
+      if (deletedGoal) {
+        setGoals((prev) => (prev.some((g) => g.id === id) ? prev : [...prev, deletedGoal]));
+      }
+      setMilestones((prev) => {
+        const missing = milestones.filter((m) => m.goal_id === id && !prev.some((p) => p.id === m.id));
+        return missing.length ? [...prev, ...missing] : prev;
+      });
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+    };
+
     try {
       const res = await fetch('/api/goals', {
         method: 'DELETE',
@@ -250,13 +285,31 @@ export default function Goals() {
           delete localMeta[id];
           saveLocalGoalsMeta(localMeta, user?.id);
         }
+        if (user?.id) {
+          saveCachedData(user.id, 'goals', nextGoals);
+          saveCachedData(user.id, 'milestones', nextMilestones);
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Goal deleted', type: 'success' });
         fetchGoals();
       } else {
+        restoreGoal();
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Failed to delete goal.', type: 'error' });
       }
     } catch {
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_GOAL', { id });
+        if (queuedId) {
+          await saveCachedData(user.id, 'goals', nextGoals);
+          await saveCachedData(user.id, 'milestones', nextMilestones);
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          setToast({ message: 'Goal deleted offline. Will sync when reconnected.', type: 'info' });
+          return;
+        }
+      }
+      restoreGoal();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     }
   };
@@ -642,9 +695,28 @@ export default function Goals() {
   };
 
   const handleDeleteMilestone = async (id) => {
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
     const deletedMilestone = milestones.find((m) => m.id === id);
+    const nextMilestones = milestones.filter((m) => m.id !== id);
     // Optimistic UI update for immediate removal
-    setMilestones(prev => prev.filter(m => m.id !== id));
+    setMilestones(nextMilestones);
+
+    // Kill milestone reminder alarms & snoozes BEFORE sending DELETE
+    await cancelRemindersForEntity({ targetType: 'milestone', entityId: id, session });
+
+    const restoreMilestone = () => {
+      setMilestones((current) => (deletedMilestone && !current.some((m) => m.id === id) ? [...current, deletedMilestone] : current));
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+    };
+
     try {
       const res = await fetch('/api/milestones', {
         method: 'DELETE',
@@ -652,15 +724,29 @@ export default function Goals() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
+        if (user?.id) {
+          saveCachedData(user.id, 'milestones', nextMilestones);
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Milestone deleted', type: 'success' });
         fetchGoals();
       } else {
-        setMilestones(current => (deletedMilestone && !current.some(m => m.id === id) ? [...current, deletedMilestone] : current));
+        restoreMilestone();
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Failed to delete milestone.', type: 'error' });
       }
     } catch {
-      setMilestones(current => (deletedMilestone && !current.some(m => m.id === id) ? [...current, deletedMilestone] : current));
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_MILESTONE', { id });
+        if (queuedId) {
+          await saveCachedData(user.id, 'milestones', nextMilestones);
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          setToast({ message: 'Milestone deleted offline. Will sync when reconnected.', type: 'info' });
+          return;
+        }
+      }
+      restoreMilestone();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     }
   };

@@ -27,7 +27,7 @@ import {
   markCatchUpShownToday,
 } from '../lib/goalReminderActions';
 import { getOnlineStatus } from '../lib/networkStatus';
-import { getCachedData } from '../lib/offlineDb';
+import { getCachedData, saveCachedData } from '../lib/offlineDb';
 
 function getTimeValue(val) {
   if (!val) return '';
@@ -199,16 +199,28 @@ export function useReminderScheduler() {
       ]);
 
       let activeRemindersList = remindersRef.current || [];
+      let remFetchSucceeded = false;
 
       if (remRes.ok) {
         const data = await remRes.json();
         if (Array.isArray(data)) {
+          remFetchSucceeded = true;
+          if (session?.user?.id) {
+            saveCachedData(session.user.id, 'reminders', data);
+          }
           const activeOnly = data.filter((r) => {
             const s = (r.notification_status || 'active').toLowerCase();
             return s === 'active';
           });
           remindersRef.current = activeOnly;
           activeRemindersList = activeOnly;
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('habittracker-reminders-synced', {
+                detail: { reminders: activeOnly, isFreshServerFetch: true },
+              })
+            );
+          }
 
           const completedLearning = new Set();
           const completedMsFromReminders = new Set();
@@ -308,7 +320,8 @@ export function useReminderScheduler() {
             today,
           },
           false,
-          reason
+          reason,
+          { isFreshServerFetch: remFetchSucceeded }
         );
       }
 
@@ -316,14 +329,19 @@ export function useReminderScheduler() {
       runDeadlineCatchUps(activeRemindersList, new Date());
     } catch (err) {
       console.warn('[ReminderScheduler] Failed to refresh scheduler data:', err);
-      // When offline, populate completions from local cached IndexedDB
+      // When offline, populate completions & cached reminders from local IndexedDB
       if (session?.user?.id) {
         try {
-          const [cachedTrack, cachedMilestones, cachedGoals] = await Promise.all([
+          const [cachedRems, cachedTrack, cachedMilestones, cachedGoals] = await Promise.all([
+            getCachedData(session.user.id, 'reminders'),
             getCachedData(session.user.id, 'tracking', today),
             getCachedData(session.user.id, 'milestones'),
             getCachedData(session.user.id, 'goals'),
           ]);
+          if (Array.isArray(cachedRems)) {
+            const activeCached = cachedRems.filter((r) => (r.notification_status || 'active').toLowerCase() === 'active');
+            remindersRef.current = activeCached;
+          }
           if (Array.isArray(cachedTrack)) {
             for (const row of cachedTrack) {
               if (row?.status === true && row?.habit_id) {

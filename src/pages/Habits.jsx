@@ -23,6 +23,7 @@ import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offl
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
+import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 
 const PRESET_COLORS = ['#3d7a75', '#6b8e6a', '#c99a52', '#b3574f', '#7570ab', '#b6708f', '#4a95a3', '#6b7785'];
 
@@ -340,9 +341,30 @@ export default function Habits() {
 
   const handleDelete = async (id) => {
     if (!confirm('Delete this habit?')) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
     const deletedHabit = habits.find((h) => h.id === id);
+    const nextHabits = habits.filter((h) => h.id !== id);
     // Optimistic removal for immediate UI feedback
     setHabits((prev) => prev.filter((h) => h.id !== id));
+
+    // Kill alarms, snoozes & cached reminders BEFORE sending DELETE
+    await cancelRemindersForEntity({ targetType: 'habit', entityId: id, session });
+
+    const restoreHabit = () => {
+      if (deletedHabit) {
+        setHabits((current) => (current.some((h) => h.id === id) ? current : [...current, deletedHabit]));
+      }
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+    };
+
     try {
       const res = await fetch('/api/habits', {
         method: 'DELETE',
@@ -350,19 +372,29 @@ export default function Habits() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
+        if (user?.id) {
+          saveCachedData(user.id, 'habits', nextHabits);
+        }
         setToast({ message: 'Habit deleted', type: 'success' });
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
         fetchData();
       } else {
-        if (deletedHabit) {
-          setHabits((current) => (current.some((h) => h.id === id) ? current : [...current, deletedHabit]));
-        }
+        restoreHabit();
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Failed to delete.', type: 'error' });
       }
     } catch {
-      if (deletedHabit) {
-        setHabits((current) => (current.some((h) => h.id === id) ? current : [...current, deletedHabit]));
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_HABIT', { id });
+        if (queuedId) {
+          await saveCachedData(user.id, 'habits', nextHabits);
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          setToast({ message: 'Habit deleted offline. Will sync when reconnected.', type: 'info' });
+          return;
+        }
       }
+      restoreHabit();
       setToast({ message: 'Network error.', type: 'error' });
     }
   };

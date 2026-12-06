@@ -15,8 +15,9 @@ import {
   resumeAudioContext,
   isAudioContextSuspended
 } from '../utils/alarmSound';
-import { isNative, NativeAlarmScheduler, stopNativeAlarm } from '../lib/nativeNotifications';
+import { isNative, NativeAlarmScheduler, stopNativeAlarm, cancelNativeReminder } from '../lib/nativeNotifications';
 import {
+  filterValidAlarmQueueItems,
   getAlarmDeepLink,
   makeAlarmQueueKey,
   normalizeIncomingAlarmItem,
@@ -73,6 +74,7 @@ export default function AlarmTakeoverModal() {
   const [nonHabitError, setNonHabitError] = useState(null);
   const [nonHabitSummary, setNonHabitSummary] = useState(null);
   const snoozeTimersRef = useRef([]);
+  const validReminderIdsRef = useRef(null);
 
   const activeAlarm = alarmQueue[0] || null;
 
@@ -161,11 +163,19 @@ export default function AlarmTakeoverModal() {
     setCompletedAnim(false);
   }, [activeAlarm?.queueKey, activeAlarm?.id]);
 
-  // Listen for alarm-fired events dispatched by useReminderScheduler
+  // Listen for alarm-fired, entity-deleted, and reminder-sync events
   useEffect(() => {
     const handleAlarmFired = (e) => {
       const { reminder, habit, streak, isTest, targetType, entityId, hasMilestones } = e.detail || {};
       if (!reminder) return;
+
+      // Fire-time defense: drop orphan alarm if latest confirmed server list no longer has this reminderId
+      if (!isTest && validReminderIdsRef.current !== null && reminder.id) {
+        if (!validReminderIdsRef.current.has(String(reminder.id))) {
+          cancelNativeReminder(reminder.id).catch(() => {});
+          return;
+        }
+      }
 
       const isAlarm = Boolean(
         reminder.is_alarm === true ||
@@ -246,14 +256,60 @@ export default function AlarmTakeoverModal() {
       stopNativeAlarm();
     };
 
+    const handleEntityDeleted = (e) => {
+      const { entityId, childIds = [], reminderIds = [] } = e.detail || {};
+      const deadEntitySet = new Set([entityId, ...childIds].filter(Boolean).map(String));
+      const deadRemSet = new Set((reminderIds || []).filter(Boolean).map(String));
+      if (validReminderIdsRef.current) {
+        for (const rId of deadRemSet) validReminderIdsRef.current.delete(rId);
+      }
+      setAlarmQueue((prev) => {
+        const next = prev.filter((item) => {
+          const itemEid = String(item?.entityId || item?.id || '');
+          const itemRid = String(item?.reminderId || item?.reminder?.id || '');
+          if (itemEid && deadEntitySet.has(itemEid)) return false;
+          if (itemRid && deadRemSet.has(itemRid)) return false;
+          return true;
+        });
+        if (next.length === 0 && prev.length > 0) {
+          stopAlarmSound();
+          stopNativeAlarm();
+        }
+        return next;
+      });
+    };
+
+    const handleRemindersSynced = (e) => {
+      const { reminders = [], isFreshServerFetch = false } = e.detail || {};
+      if (!isFreshServerFetch || !Array.isArray(reminders)) return;
+      validReminderIdsRef.current = new Set(reminders.map((r) => r?.id).filter(Boolean).map(String));
+      setAlarmQueue((prev) => {
+        if (prev.length === 0) return prev;
+        const { kept, removed } = filterValidAlarmQueueItems(prev, reminders, { isFreshServerFetch: true });
+        for (const orphan of removed) {
+          const rid = orphan?.reminderId || orphan?.reminder?.id;
+          if (rid) cancelNativeReminder(rid).catch(() => {});
+        }
+        if (kept.length === 0 && prev.length > 0) {
+          stopAlarmSound();
+          stopNativeAlarm();
+        }
+        return kept;
+      });
+    };
+
     window.addEventListener('habittracker-alarm-fired', handleAlarmFired);
     window.addEventListener('habittracker-alarm-dismissed', handleAlarmDismissed);
     window.addEventListener('habittracker-alarm-snoozed', handleAlarmDismissed);
+    window.addEventListener('habittracker-entity-deleted', handleEntityDeleted);
+    window.addEventListener('habittracker-reminders-synced', handleRemindersSynced);
 
     return () => {
       window.removeEventListener('habittracker-alarm-fired', handleAlarmFired);
       window.removeEventListener('habittracker-alarm-dismissed', handleAlarmDismissed);
       window.removeEventListener('habittracker-alarm-snoozed', handleAlarmDismissed);
+      window.removeEventListener('habittracker-entity-deleted', handleEntityDeleted);
+      window.removeEventListener('habittracker-reminders-synced', handleRemindersSynced);
     };
   }, []);
 

@@ -168,6 +168,17 @@ export default async function handler(req, res) {
       const { id } = req.body ?? {};
       if (!id) return res.status(400).json({ error: 'id is required for delete' });
 
+      const { error: remErr } = await supabase
+        .from('reminders')
+        .delete()
+        .eq('habit_id', id)
+        .eq('user_id', user_id);
+
+      if (remErr) {
+        console.error('[/api/habits] DELETE reminders cleanup error:', remErr);
+        return res.status(500).json({ error: 'Failed to clean up habit reminders' });
+      }
+
       const { error } = await supabase
         .from('habits')
         .delete()

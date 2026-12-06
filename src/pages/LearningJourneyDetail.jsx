@@ -19,6 +19,7 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { computeTopicProgress, computeJourneyProgress } from '../lib/completionProgress';
 import { updateCachedLearningTopicDone, updateCachedTaskToggled } from '../lib/goalReminderActions';
+import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
@@ -451,23 +452,48 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleDeleteTopic = async (topicId) => {
+  const handleDeleteTopic = async (topicId, skipNativeConfirm = false) => {
     if (!session || !id) return;
-    if (!confirm('Are you sure you want to delete this topic and all its subtasks?')) return;
-    const deletedTopic = journeyData?.topics?.find(t => t.id === topicId);
+    if (!skipNativeConfirm && !confirm('Are you sure you want to delete this topic and all its subtasks?')) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
 
-    // Optimistic topic deletion
+    const deletedTopic = journeyData?.topics?.find(t => t.id === topicId);
+    const prevJourneyData = journeyData;
+    const nextTopics = (journeyData?.topics || []).filter((t) => t.id !== topicId);
+    const jProg = computeJourneyProgress(journeyData?.journey, nextTopics);
+
+    // Optimistic topic deletion & live journey % recalculation
     setJourneyData(prev => {
       if (!prev) return prev;
       return {
         ...prev,
-        topics: (prev.topics || []).filter(t => t.id !== topicId)
+        topics: nextTopics,
+        journey: { ...prev.journey, status: jProg.status, completion_progress: jProg.pct },
       };
     });
     if (selectedTopic?.id === topicId) {
       setTopicModalOpen(false);
       setSelectedTopic(null);
     }
+
+    // Kill topic alarms & snoozes BEFORE sending DELETE
+    await cancelRemindersForEntity({ targetType: 'learning_topic', entityId: topicId, session });
+
+    const restoreTopic = () => {
+      setJourneyData((prev) => {
+        if (!prev || !deletedTopic) return prevJourneyData || prev;
+        if (prev.topics?.some((t) => t.id === topicId)) return prev;
+        return prevJourneyData || { ...prev, topics: [...(prev.topics || []), deletedTopic] };
+      });
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+    };
 
     try {
       const res = await fetch('/api/learning', {
@@ -479,33 +505,65 @@ export default function LearningJourneyDetail() {
         body: JSON.stringify({ id: topicId, type: 'topic' })
       });
       if (res.ok) {
+        if (user?.id && journeyData) {
+          saveCachedData(user.id, 'learning_journey', {
+            ...journeyData,
+            topics: nextTopics,
+            journey: { ...journeyData.journey, status: jProg.status, completion_progress: jProg.pct },
+          }, id);
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'learning' } }));
         fetchJourneyDetail(true);
       } else {
-        setJourneyData(prev => {
-          if (!prev || !deletedTopic) return prev;
-          return {
-            ...prev,
-            topics: prev.topics?.some(t => t.id === topicId) ? prev.topics : [...(prev.topics || []), deletedTopic]
-          };
-        });
+        restoreTopic();
+        const errJson = await res.json().catch(() => ({}));
+        setToast({ message: errJson.error || 'Failed to delete topic.', type: 'error' });
       }
     } catch (err) {
       console.error('Failed to delete topic:', err);
-      setJourneyData(prev => {
-        if (!prev || !deletedTopic) return prev;
-        return {
-          ...prev,
-          topics: prev.topics?.some(t => t.id === topicId) ? prev.topics : [...(prev.topics || []), deletedTopic]
-        };
-      });
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_TOPIC', { id: topicId, type: 'topic' });
+        if (queuedId) {
+          if (journeyData) {
+            await saveCachedData(user.id, 'learning_journey', {
+              ...journeyData,
+              topics: nextTopics,
+              journey: { ...journeyData.journey, status: jProg.status, completion_progress: jProg.pct },
+            }, id);
+          }
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          setToast({ message: 'Topic deleted offline. Will sync when reconnected.', type: 'info' });
+          return;
+        }
+      }
+      restoreTopic();
+      setToast({ message: 'Network error — failed to delete topic.', type: 'error' });
     }
   };
 
   const handleDeleteJourney = async () => {
     if (!session || !id) return;
     if (!confirm('Are you sure you want to delete this entire learning journey? This cannot be undone.')) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const topicIds = (journeyData?.topics || []).map((t) => t.id).filter(Boolean);
+    await cancelRemindersForEntity({
+      targetType: 'learning_journey',
+      entityId: id,
+      topicIds,
+      session,
+    });
+
     try {
-      await fetch('/api/learning', {
+      const res = await fetch('/api/learning', {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -513,9 +571,43 @@ export default function LearningJourneyDetail() {
         },
         body: JSON.stringify({ id, type: 'journey' })
       });
-      navigate('/learning');
+      if (res.ok) {
+        if (user?.id) {
+          const cachedHub = await getCachedData(user.id, 'learning_hub').catch(() => null);
+          if (cachedHub?.journeys) {
+            await saveCachedData(user.id, 'learning_hub', {
+              ...cachedHub,
+              journeys: cachedHub.journeys.filter((j) => j.id !== id),
+            });
+          }
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'learning' } }));
+        navigate('/learning');
+      } else {
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        const errJson = await res.json().catch(() => ({}));
+        setToast({ message: errJson.error || 'Failed to delete journey.', type: 'error' });
+      }
     } catch (err) {
       console.error('Failed to delete journey:', err);
+      if (isNative && user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_JOURNEY', { id, type: 'journey' });
+        if (queuedId) {
+          const cachedHub = await getCachedData(user.id, 'learning_hub').catch(() => null);
+          if (cachedHub?.journeys) {
+            await saveCachedData(user.id, 'learning_hub', {
+              ...cachedHub,
+              journeys: cachedHub.journeys.filter((j) => j.id !== id),
+            });
+          }
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          navigate('/learning');
+          return;
+        }
+      }
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+      setToast({ message: 'Network error — failed to delete journey.', type: 'error' });
     }
   };
 

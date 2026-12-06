@@ -731,10 +731,11 @@ export async function cancelNativeReminder(reminderId) {
   if (!isNative || !reminderId) return;
   const remIdStr = String(reminderId);
   try {
-    // 1. Cancel in NativeAlarmScheduler (dedicated setAlarmClock alarms)
+    // 1. Cancel in NativeAlarmScheduler (dedicated setAlarmClock alarms & snoozes)
     await NativeAlarmScheduler.cancel({ reminderId: remIdStr }).catch((err) => {
       console.warn('[NativeNotifications] NativeAlarmScheduler.cancel error:', err);
     });
+    await NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: remIdStr }).catch(() => {});
 
     // 2. Cancel in LocalNotifications (passive reminders or legacy alarms)
     const pending = await LocalNotifications.getPending();
@@ -846,9 +847,15 @@ export async function syncNativeReminders(
   reminders,
   completionData = {},
   force = false,
-  reason = 'unknown'
+  reason = 'unknown',
+  options = {}
 ) {
-  if (!isNative || !Array.isArray(reminders)) return;
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  const schedulerImpl = options?.scheduler || NativeAlarmScheduler;
+  const localNotifsImpl = options?.localNotifications || LocalNotifications;
+  const isFreshServerFetch = Boolean(options?.isFreshServerFetch);
+
+  if (!nativeActive || !Array.isArray(reminders)) return;
 
   const completedHabitIds = completionData instanceof Set
     ? completionData
@@ -859,29 +866,31 @@ export async function syncNativeReminders(
   const goalMilestonesMap = completionData?.goalMilestonesMap || null;
   const today = completionData?.today || formatLocalYmd();
 
-  if (isSyncingNative) {
-    console.log(`[NativeSync] Native synchronization already in flight. Queuing follow-up sync (reason: '${reason}')`);
-    queuedSyncCall = { reminders, completionData, force, reason };
-    return;
-  }
-
-  isSyncingNative = true;
-  try {
-    await initNativeNotifications();
-
-    // 1. Sync completions to native SharedPreferences for offline Check A & Check B
-    await syncNativeCompletions(
-      Array.from(completedHabitIds),
-      Array.from(completedGoalIds),
-      Array.from(completedLearningIds),
-      today
-    );
-
-    const perm = await checkNativePermission();
-    if (perm !== 'granted') {
-      console.log(`[NativeSync] Notification permission not granted, skipping schedule (reason: '${reason}')`);
+    if (isSyncingNative) {
+      console.log(`[NativeSync] Native synchronization already in flight. Queuing follow-up sync (reason: '${reason}')`);
+      queuedSyncCall = { reminders, completionData, force, reason, options };
       return;
     }
+
+    isSyncingNative = true;
+    try {
+      if (!options?.skipInit) {
+        await initNativeNotifications();
+
+        // 1. Sync completions to native SharedPreferences for offline Check A & Check B
+        await syncNativeCompletions(
+          Array.from(completedHabitIds),
+          Array.from(completedGoalIds),
+          Array.from(completedLearningIds),
+          today
+        );
+
+        const perm = await checkNativePermission();
+        if (perm !== 'granted') {
+          console.log(`[NativeSync] Notification permission not granted, skipping schedule (reason: '${reason}')`);
+          return;
+        }
+      }
 
     const nativeAlarms = [];
     const passiveNotifs = [];
@@ -943,25 +952,35 @@ export async function syncNativeReminders(
     console.log(`[NativeSync] Diff check: changed=${hasChanged}, activeAlarms=${boundedAlarms.length}, reason='${reason}'`);
 
     if (hasChanged) {
-      lastSyncedFingerprint = fingerprint;
       // Atomically replace recurring native alarms (schedules new alarms before cancelling stale ones)
       // Native scheduler preserves all active snooze alarms in a separate partition (G-06)
-      await NativeAlarmScheduler.replaceAll({ alarms: boundedAlarms });
+      await schedulerImpl.replaceAll({ alarms: boundedAlarms });
+      lastSyncedFingerprint = fingerprint;
       console.log(`[NativeSync] Atomically synced ${boundedAlarms.length} high-priority recurring alarm(s) with AlarmManager.setAlarmClock() (reason: '${reason}').`);
     } else {
       console.log(`[NativeSync] Skipping schedule sync: all ${boundedAlarms.length} native alarms already match schedule (reason: '${reason}').`);
     }
 
+    // Prune orphaned snoozes ONLY when reminders came from a successful fresh server fetch (never cached/failed)
+    if (isFreshServerFetch) {
+      const validReminderIds = reminders.map((r) => r?.id).filter(Boolean).map(String);
+      const validEntityIds = reminders.map((r) => getAlarmEntityId(r)).filter(Boolean).map(String);
+      await schedulerImpl.pruneSnoozesNotIn?.({
+        reminderIds: validReminderIds,
+        entityIds: validEntityIds,
+      }).catch(() => {});
+    }
+
     // Cancel and reschedule passive notifications with LocalNotifications only if schedule changed
     if (hasChanged) {
-      const pending = await LocalNotifications.getPending();
+      const pending = await localNotifsImpl.getPending();
       if (pending.notifications?.length > 0) {
-        await LocalNotifications.cancel({ notifications: pending.notifications });
+        await localNotifsImpl.cancel({ notifications: pending.notifications });
       }
 
       if (passiveNotifs.length > 0) {
         const boundedList = passiveNotifs.slice(0, 100);
-        await LocalNotifications.schedule({ notifications: boundedList });
+        await localNotifsImpl.schedule({ notifications: boundedList });
         console.log(`[NativeSync] Synced ${boundedList.length} passive reminder(s) with LocalNotifications.`);
       }
     }
@@ -973,7 +992,7 @@ export async function syncNativeReminders(
       const nextCall = queuedSyncCall;
       queuedSyncCall = null;
       console.log(`[NativeSync] Executing queued follow-up sync (reason: '${nextCall.reason}')`);
-      syncNativeReminders(nextCall.reminders, nextCall.completionData, nextCall.force, nextCall.reason);
+      syncNativeReminders(nextCall.reminders, nextCall.completionData, nextCall.force, nextCall.reason, nextCall.options || {});
     }
   }
 }

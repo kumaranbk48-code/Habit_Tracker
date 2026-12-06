@@ -4,6 +4,18 @@ package com.habiz.app.alarm
  * Pure-Kotlin data model and helpers for durable native alarm action logging.
  * Kept free of Android framework dependencies so JVM unit tests verify all invariants directly.
  */
+data class AlarmStorageEntry(
+    val id: Int,
+    val reminderId: String,
+    val habitId: String,
+    val isSnooze: Boolean = false
+)
+
+data class PartitionResult(
+    val kept: List<AlarmStorageEntry>,
+    val removedIds: List<Int>
+)
+
 data class PendingAlarmAction(
     val id: String,
     val type: String, // "complete" | "snooze"
@@ -212,5 +224,44 @@ object PendingAlarmLogic {
             }
         }
         return result
+    }
+
+    fun partitionByReminderId(
+        alarms: List<AlarmStorageEntry>,
+        reminderId: String
+    ): PartitionResult {
+        if (reminderId.isEmpty()) return PartitionResult(kept = alarms, removedIds = emptyList())
+        val kept = mutableListOf<AlarmStorageEntry>()
+        val removedIds = mutableListOf<Int>()
+        for (entry in alarms) {
+            if (entry.reminderId == reminderId || entry.habitId == reminderId) {
+                removedIds.add(entry.id)
+            } else {
+                kept.add(entry)
+            }
+        }
+        return PartitionResult(kept = kept, removedIds = removedIds)
+    }
+
+    fun pruneSnoozesNotIn(
+        snoozes: List<AlarmStorageEntry>,
+        validReminderIds: Set<String>,
+        validEntityIds: Set<String> = emptySet()
+    ): PartitionResult {
+        val kept = mutableListOf<AlarmStorageEntry>()
+        val removedIds = mutableListOf<Int>()
+        for (entry in snoozes) {
+            val matchesValid = when {
+                entry.reminderId.isNotEmpty() -> validReminderIds.contains(entry.reminderId)
+                entry.habitId.isNotEmpty() -> validEntityIds.contains(entry.habitId) || validReminderIds.contains(entry.habitId)
+                else -> false
+            }
+            if (matchesValid) {
+                kept.add(entry)
+            } else {
+                removedIds.add(entry.id)
+            }
+        }
+        return PartitionResult(kept = kept, removedIds = removedIds)
     }
 }

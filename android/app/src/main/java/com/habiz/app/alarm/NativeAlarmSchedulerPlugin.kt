@@ -205,6 +205,50 @@ class NativeAlarmSchedulerPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun cancelSnoozeForEntity(call: PluginCall) {
+        try {
+            val entityId = call.getString("entityId") ?: ""
+            val reminderId = call.getString("reminderId") ?: ""
+            val cancelledCount = NativeAlarmScheduler.cancelSnoozeForEntity(context, entityId, reminderId)
+            val ret = JSObject()
+            ret.put("cancelledCount", cancelledCount)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "[PLUGIN_ERROR] cancelSnoozeForEntity failed: ${e.message}", e)
+            call.reject("Failed to cancel snooze alarms: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun pruneSnoozesNotIn(call: PluginCall) {
+        try {
+            val remArr = call.getArray("reminderIds")
+            val validReminderIds = mutableSetOf<String>()
+            if (remArr != null) {
+                for (i in 0 until remArr.length()) {
+                    val rid = remArr.optString(i, "")
+                    if (rid.isNotEmpty()) validReminderIds.add(rid)
+                }
+            }
+            val entityArr = call.getArray("entityIds")
+            val validEntityIds = mutableSetOf<String>()
+            if (entityArr != null) {
+                for (i in 0 until entityArr.length()) {
+                    val eid = entityArr.optString(i, "")
+                    if (eid.isNotEmpty()) validEntityIds.add(eid)
+                }
+            }
+            val prunedCount = NativeAlarmScheduler.pruneSnoozesNotIn(context, validReminderIds, validEntityIds)
+            val ret = JSObject()
+            ret.put("prunedCount", prunedCount)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "[PLUGIN_ERROR] pruneSnoozesNotIn failed: ${e.message}", e)
+            call.reject("Failed to prune snooze alarms: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
     fun replaceAll(call: PluginCall) {
         try {
             val alarmsArray = call.getArray("alarms")

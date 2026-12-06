@@ -138,6 +138,15 @@ export default async function handler(req, res) {
         .from('goal_milestones').select('goal_id').eq('id', id).eq('user_id', user_id).maybeSingle();
       if (!existing) return res.status(404).json({ error: 'Milestone not found or access denied' });
 
+      const { error: remDelErr } = await supabase
+        .from('reminders')
+        .delete()
+        .eq('milestone_id', id)
+        .eq('user_id', user_id);
+      if (remDelErr && !/milestone_id.*does not exist|column.*milestone_id/i.test(remDelErr.message || '')) {
+        throw remDelErr;
+      }
+
       const { error } = await supabase.from('goal_milestones').delete().eq('id', id).eq('user_id', user_id);
       if (error) throw error;
 

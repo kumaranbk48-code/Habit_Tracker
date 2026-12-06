@@ -272,4 +272,43 @@ class PendingAlarmLogicTest {
         assertEquals("entry-16", entries.first())
         assertEquals("entry-75", entries.last())
     }
+
+    @Test
+    fun testCancelByReminderIdPartitionsRecurringAndSnoozeEntries() {
+        val entries = listOf(
+            AlarmStorageEntry(id = 1, reminderId = "rem-1", habitId = "h1", isSnooze = false),
+            AlarmStorageEntry(id = 2, reminderId = "rem-1", habitId = "h1", isSnooze = true),
+            AlarmStorageEntry(id = 3, reminderId = "rem-2", habitId = "h2", isSnooze = true)
+        )
+        val result = PendingAlarmLogic.partitionByReminderId(entries, "rem-1")
+        assertEquals(listOf(1, 2), result.removedIds)
+        assertEquals(1, result.kept.size)
+        assertEquals("rem-2", result.kept[0].reminderId)
+    }
+
+    @Test
+    fun testPruneSnoozesNotInDropsDeletedAndPreservesActive() {
+        val snoozes = listOf(
+            AlarmStorageEntry(id = 10, reminderId = "rem-active", habitId = "h1", isSnooze = true),
+            AlarmStorageEntry(id = 11, reminderId = "rem-deleted", habitId = "h-deleted", isSnooze = true),
+            AlarmStorageEntry(id = 12, reminderId = "", habitId = "h1", isSnooze = true),
+            AlarmStorageEntry(id = 13, reminderId = "", habitId = "h-deleted", isSnooze = true)
+        )
+        val result = PendingAlarmLogic.pruneSnoozesNotIn(
+            snoozes = snoozes,
+            validReminderIds = setOf("rem-active"),
+            validEntityIds = setOf("h1")
+        )
+        assertEquals(listOf(11, 13), result.removedIds)
+        assertEquals(listOf(10, 12), result.kept.map { it.id })
+
+        // Empty valid list when user deletes their last reminder prunes everything
+        val emptyResult = PendingAlarmLogic.pruneSnoozesNotIn(
+            snoozes = snoozes,
+            validReminderIds = emptySet(),
+            validEntityIds = emptySet()
+        )
+        assertEquals(listOf(10, 11, 12, 13), emptyResult.removedIds)
+        assertTrue(emptyResult.kept.isEmpty())
+    }
 }
