@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import Modal from './Modal';
+import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { getOnlineStatus } from '../lib/networkStatus';
 import {
   Calendar, Check, Plus, Pause, Play, Award, Sparkles, AlertCircle,
   Clock, ArrowRight, History, CheckCircle2, Trash2, Edit3, ShieldCheck
@@ -188,8 +190,18 @@ export default function SeasonManagerModal({
         }
       }
 
+      const pausedOnSeasonSave = (allHabits || []).filter((h) => !selectedHabitIds.includes(h.id));
+      for (const ph of pausedOnSeasonSave) {
+        await cancelRemindersForEntity({
+          targetType: 'habit',
+          entityId: ph.id,
+          session,
+          removeFromCache: false,
+        });
+      }
       await fetchAllSeasons();
       if (onSeasonUpdated) await onSeasonUpdated();
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       setTab('active');
       setIsEditingExisting(false);
       setEditingSeasonId(null);
@@ -203,6 +215,10 @@ export default function SeasonManagerModal({
   // Toggle single habit active/paused directly in active season
   const handleToggleHabitLive = async (habitId, currentStatus) => {
     if (!session) return;
+    if (!getOnlineStatus()) {
+      setErrorMsg('You are offline. Connect to the internet to pause or resume habits.');
+      return;
+    }
     const newStatus = currentStatus === 'active' ? 'paused' : 'active';
     setLoading(true);
     try {
@@ -220,7 +236,16 @@ export default function SeasonManagerModal({
       });
 
       if (res.ok) {
+        if (newStatus === 'paused') {
+          await cancelRemindersForEntity({
+            targetType: 'habit',
+            entityId: habitId,
+            session,
+            removeFromCache: false,
+          });
+        }
         if (onSeasonUpdated) onSeasonUpdated();
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       } else {
         const err = await res.json().catch(() => ({}));
         setErrorMsg(err.error || 'Failed to toggle habit status');
@@ -258,6 +283,7 @@ export default function SeasonManagerModal({
       if (res.ok) {
         await fetchAllSeasons();
         if (onSeasonUpdated) onSeasonUpdated();
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         setTab('past');
         if (onOpenReview) {
           onOpenReview(s.id);
@@ -301,6 +327,7 @@ export default function SeasonManagerModal({
 
       await fetchAllSeasons();
       if (onSeasonUpdated) onSeasonUpdated();
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
 
       if (activeSeason && activeSeason.id === seasonId) {
         setTab('create');
@@ -342,6 +369,7 @@ export default function SeasonManagerModal({
 
       await fetchAllSeasons();
       if (onSeasonUpdated) await onSeasonUpdated();
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       setTab('active');
     } catch (err) {
       setErrorMsg(err.message || 'Failed to reactivate season. Please try again.');

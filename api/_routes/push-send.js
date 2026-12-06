@@ -75,6 +75,14 @@ export function isPushReminderTargetCompleted(reminder) {
   return false;
 }
 
+export function isPushReminderHabitPaused(reminder) {
+  if (!reminder) return false;
+  const type = String(reminder.target_type || 'habit').toLowerCase();
+  const targetsHabit = type === 'habit' || Boolean(reminder.habit_id);
+  if (!targetsHabit) return false;
+  return String(reminder.habits?.status || '').toLowerCase() === 'paused';
+}
+
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
 
@@ -95,7 +103,7 @@ export default async function handler(req, res) {
         .select(withMilestones
           ? `
             *,
-            habits(id, habit_name),
+            habits(id, habit_name, status),
             goals(id, goal_name, target_date, status),
             goal_milestones:milestone_id(id, title, completed, goal_id),
             learning_journeys:journey_id(id, title, target_date, status),
@@ -103,7 +111,7 @@ export default async function handler(req, res) {
           `
           : `
             *,
-            habits(id, habit_name),
+            habits(id, habit_name, status),
             goals(id, goal_name, target_date, status),
             learning_journeys:journey_id(id, title, target_date, status),
             learning_topics:topic_id(id, title, target_date, status)
@@ -186,6 +194,8 @@ export default async function handler(req, res) {
 
       // Skip already completed goals, milestones, learning topics, or learning journeys
       if (isPushReminderTargetCompleted(reminder)) continue;
+      // Skip reminders for paused habits (rows stay preserved until resumed)
+      if (isPushReminderHabitPaused(reminder)) continue;
 
       const subTz = userSubs[0]?.timezone || req.headers['x-timezone'] || 'UTC';
       const userNow = getUserNowContext(now, subTz);

@@ -185,6 +185,19 @@ export function isReminderTargetCompleted(reminder, completionSets = {}) {
 }
 
 /**
+ * Returns true when the reminder targets a habit whose status is 'paused'.
+ * Keeps reminder rows in the database while silencing all scheduling, push, and in-app alarms.
+ */
+export function isReminderHabitPaused(reminder) {
+  if (!reminder) return false;
+  const type = String(reminder.target_type || 'habit').toLowerCase();
+  const targetsHabit = type === 'habit' || Boolean(reminder.habit_id || reminder.habitId);
+  if (!targetsHabit) return false;
+  const habitStatus = reminder.habits?.status ?? reminder.habit_status ?? '';
+  return String(habitStatus).toLowerCase() === 'paused';
+}
+
+/**
  * Determines action button behavior for a reminder notification / prompt:
  * - 'complete_habit': Habit reminder/alarm
  * - 'complete_milestone': Goal reminder tied to a specific milestone

@@ -6,6 +6,7 @@ import {
   buildReminderDisplayCopy,
   getDeadlineFireDateYMD,
   getReminderActionMode,
+  isReminderHabitPaused,
   isReminderTargetCompleted,
   parseLocalYMD,
 } from './goalReminderUtils.js';
@@ -185,6 +186,9 @@ export function shouldSkipInAppAlarmFire(reminder, params = {}) {
   } = params;
 
   const triggerKey = `${reminder.id}_${todayYMD}_${currentTime}`;
+  if (isReminderHabitPaused(reminder)) {
+    return { skip: true, reason: 'habit_paused' };
+  }
   if (firedKeys?.has(triggerKey)) {
     return { skip: true, reason: 'already_fired_or_handled_minute' };
   }
@@ -533,6 +537,11 @@ export function buildNotificationsForReminder(reminder, targetName = '', options
   const isAlarmEvent = isAlarmSupportedTargetType(type) && rawIsAlarm;
   const isDeadlineMode = reminder.reminder_mode === 'deadline_proximity';
 
+  // Skip reminders belonging to paused habits
+  if (isReminderHabitPaused(reminder)) {
+    return [];
+  }
+
   // Skip completed goals, milestones, learning topics, or learning journeys
   if (isReminderTargetCompleted(reminder, options)) {
     return [];
@@ -780,9 +789,9 @@ export async function scheduleSingleNativeReminder(reminder, targetName = '') {
       await cancelNativeReminder(reminderId);
     }
 
-    // If deactivated, do not schedule
-    if (status !== 'active') {
-      return { success: true, count: 0, status: 'inactive' };
+    // If deactivated or habit paused, keep cancelled and do not schedule
+    if (status !== 'active' || isReminderHabitPaused(reminder)) {
+      return { success: true, count: 0, status: isReminderHabitPaused(reminder) ? 'paused' : 'inactive' };
     }
 
     // 2. Build notifications
@@ -894,10 +903,19 @@ export async function syncNativeReminders(
 
     const nativeAlarms = [];
     const passiveNotifs = [];
+    const scheduledReminders = [];
 
     for (const reminder of reminders) {
       const status = (reminder.notification_status || 'active').toLowerCase();
       if (status !== 'active') continue;
+      if (isReminderHabitPaused(reminder)) {
+        const remId = reminder.id ? String(reminder.id) : '';
+        const entId = getAlarmEntityId(reminder);
+        if (remId) await cancelNativeReminder(remId).catch(() => {});
+        await schedulerImpl.cancelSnoozeForEntity?.({ entityId: entId, reminderId: remId }).catch(() => {});
+        continue;
+      }
+      scheduledReminders.push(reminder);
 
       const rawIsAlarm = Boolean(
         reminder.is_alarm === true ||
@@ -961,10 +979,10 @@ export async function syncNativeReminders(
       console.log(`[NativeSync] Skipping schedule sync: all ${boundedAlarms.length} native alarms already match schedule (reason: '${reason}').`);
     }
 
-    // Prune orphaned snoozes ONLY when reminders came from a successful fresh server fetch (never cached/failed)
+    // Prune orphaned or paused-habit snoozes ONLY when reminders came from a successful fresh server fetch
     if (isFreshServerFetch) {
-      const validReminderIds = reminders.map((r) => r?.id).filter(Boolean).map(String);
-      const validEntityIds = reminders.map((r) => getAlarmEntityId(r)).filter(Boolean).map(String);
+      const validReminderIds = scheduledReminders.map((r) => r?.id).filter(Boolean).map(String);
+      const validEntityIds = scheduledReminders.map((r) => getAlarmEntityId(r)).filter(Boolean).map(String);
       await schedulerImpl.pruneSnoozesNotIn?.({
         reminderIds: validReminderIds,
         entityIds: validEntityIds,

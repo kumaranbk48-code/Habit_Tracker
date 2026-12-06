@@ -54,6 +54,7 @@ export default function Habits() {
   const [toast, setToast] = useState(null);
   const [formLoading, setFormLoading] = useState(false);
   const fetchSeqRef = useRef(0);
+  const prevHabitStatusRef = useRef(null);
   const [poppingHabit, setPoppingHabit] = useState(null);
   const [perfectDay, setPerfectDay] = useState(false);
 
@@ -120,6 +121,19 @@ export default function Habits() {
 
       const h = Array.isArray(habitsData) ? habitsData : [];
       const t = Array.isArray(trackingData) ? trackingData : [];
+      const statusMap = new Map(h.map((item) => [item.id, item.status || 'active']));
+      const prevMap = prevHabitStatusRef.current;
+      let anyStatusChanged = false;
+      if (prevMap instanceof Map) {
+        for (const [hid, st] of statusMap.entries()) {
+          if (prevMap.has(hid) && prevMap.get(hid) !== st) {
+            anyStatusChanged = true;
+            break;
+          }
+        }
+      }
+      prevHabitStatusRef.current = statusMap;
+
       setHabits(h);
       setTracking(t);
       setActiveSeason(seasonsData?.activeSeason || null);
@@ -128,6 +142,18 @@ export default function Habits() {
         saveCachedData(user.id, 'habits', h);
         saveCachedData(user.id, 'tracking', t, today);
         if (seasonsData) saveCachedData(user.id, 'seasons', seasonsData);
+        if (anyStatusChanged) {
+          const cachedRems = await getCachedData(user.id, 'reminders').catch(() => null);
+          if (Array.isArray(cachedRems)) {
+            const patched = cachedRems.map((r) =>
+              r?.habit_id && statusMap.has(r.habit_id)
+                ? { ...r, habits: { ...(r.habits || {}), status: statusMap.get(r.habit_id) } }
+                : r
+            );
+            saveCachedData(user.id, 'reminders', patched).catch(() => {});
+          }
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        }
       }
 
       const activeHabitsCount = h.filter(item => item.status !== 'paused').length;
@@ -171,6 +197,14 @@ export default function Habits() {
   }, [session, user?.id, today]);
 
   const handleTogglePause = async (habit) => {
+    if (!getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to pause or resume habits.',
+        type: 'error',
+      });
+      return;
+    }
+
     const newStatus = habit.status === 'paused' ? 'active' : 'paused';
     try {
       const res = await fetch('/api/seasons', {
@@ -186,12 +220,37 @@ export default function Habits() {
         }),
       });
       if (res.ok) {
+        const nextHabits = habits.map((h) => (h.id === habit.id ? { ...h, status: newStatus } : h));
         setHabits((prev) => prev.map((h) => h.id === habit.id ? { ...h, status: newStatus } : h));
+        if (prevHabitStatusRef.current instanceof Map) {
+          prevHabitStatusRef.current.set(habit.id, newStatus);
+        }
+        if (user?.id) {
+          saveCachedData(user.id, 'habits', nextHabits);
+          const cachedRems = await getCachedData(user.id, 'reminders').catch(() => null);
+          if (Array.isArray(cachedRems)) {
+            const patched = cachedRems.map((r) =>
+              r?.habit_id === habit.id
+                ? { ...r, habits: { ...(r.habits || {}), status: newStatus } }
+                : r
+            );
+            await saveCachedData(user.id, 'reminders', patched).catch(() => {});
+          }
+        }
+        if (newStatus === 'paused') {
+          await cancelRemindersForEntity({
+            targetType: 'habit',
+            entityId: habit.id,
+            session,
+            removeFromCache: false,
+          });
+        }
         setToast({
           message: newStatus === 'paused' ? `Paused "${habit.habit_name}" (streaks protected).` : `Resumed "${habit.habit_name}".`,
           type: 'success',
         });
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         fetchData();
       } else {
         const errJson = await res.json().catch(() => ({}));
@@ -235,6 +294,7 @@ export default function Habits() {
       });
       if (res.ok) {
         setSeasonReviewOpen(false);
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         fetchData();
       } else {
         const errJson = await res.json().catch(() => ({}));
@@ -1490,7 +1550,10 @@ export default function Habits() {
         activeSeason={activeSeason}
         allHabits={habits}
         session={session}
-        onSeasonUpdated={fetchData}
+        onSeasonUpdated={async () => {
+          await fetchData();
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        }}
         onOpenReview={handleOpenSeasonReview}
       />
 

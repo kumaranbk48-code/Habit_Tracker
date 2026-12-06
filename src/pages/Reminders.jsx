@@ -12,6 +12,7 @@ import {
   formatDDMonYYYY,
   getDeadlineFireDateYMD,
   isReminderDeadlineInvalidated,
+  isReminderHabitPaused,
   isReminderTargetCompleted,
   validateReminderDeadline,
 } from '../lib/goalReminderUtils';
@@ -945,7 +946,7 @@ export default function Reminders() {
     const windowCat = getReminderRoutineWindow(rem);
 
     if (activeTab === 'All') return true;
-    if (activeTab === 'Due Now') return windowCat === currentWindow && rem.notification_status === 'Active';
+    if (activeTab === 'Due Now') return windowCat === currentWindow && rem.notification_status === 'Active' && !isReminderHabitPaused(rem);
     if (activeTab === 'Morning') return windowCat === 'Morning';
     if (activeTab === 'Afternoon') return windowCat === 'Afternoon';
     if (activeTab === 'Evening') return windowCat === 'Evening';
@@ -1149,8 +1150,9 @@ export default function Reminders() {
                 completedMilestoneIds,
                 completedLearningIds,
               });
+              const isHabitPaused = isReminderHabitPaused(rem);
               const isDone = rem.notification_status === 'Done' || isCompletedTarget;
-              const isActive = !isDone && rem.notification_status === 'Active';
+              const isActive = !isDone && !isHabitPaused && rem.notification_status === 'Active';
 
               const entityTargetDate = isGoal
                 ? (matchedGoal?.target_date || rem.goals?.target_date || null)
@@ -1256,6 +1258,11 @@ export default function Reminders() {
                       {isDone && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                           <Check size={10} /> Done
+                        </span>
+                      )}
+                      {isHabitPaused && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          Habit paused
                         </span>
                       )}
                       {rem.is_alarm && (

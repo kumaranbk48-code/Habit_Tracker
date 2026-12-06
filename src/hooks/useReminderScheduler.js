@@ -17,6 +17,7 @@ import {
   formatLocalYMD,
   getDeadlineFireDateYMD,
   getReminderActionMode,
+  isReminderHabitPaused,
   isReminderTargetCompleted,
 } from '../lib/goalReminderUtils';
 import {
@@ -74,6 +75,7 @@ export function useReminderScheduler() {
   }, []);
 
   const completedHabitsRef = useRef(new Set());
+  const pausedHabitsRef = useRef(new Set());
   const completedGoalsRef = useRef(new Set());
   const completedMilestonesRef = useRef(new Set());
   const completedLearningRef = useRef(new Set());
@@ -92,6 +94,7 @@ export function useReminderScheduler() {
 
     for (const rem of activeReminders) {
       if ((rem.notification_status || 'Active').toLowerCase() !== 'active') continue;
+      if (isReminderHabitPaused(rem)) continue;
       if (rem.reminder_mode !== 'deadline_proximity') continue;
       const type = (rem.target_type || 'habit').toLowerCase();
       if (type === 'habit') continue;
@@ -224,7 +227,11 @@ export function useReminderScheduler() {
 
           const completedLearning = new Set();
           const completedMsFromReminders = new Set();
+          const pausedHabitIds = new Set();
           for (const r of activeOnly) {
+            if (isReminderHabitPaused(r) && r.habit_id) {
+              pausedHabitIds.add(r.habit_id);
+            }
             if (r.learning_journeys?.status === 'Completed' && r.journey_id) {
               completedLearning.add(r.journey_id);
             }
@@ -235,6 +242,7 @@ export function useReminderScheduler() {
               completedMsFromReminders.add(r.milestone_id);
             }
           }
+          pausedHabitsRef.current = pausedHabitIds;
           completedLearningRef.current = completedLearning;
           for (const msId of completedMsFromReminders) {
             completedMilestonesRef.current.add(msId);
@@ -296,9 +304,9 @@ export function useReminderScheduler() {
       if (repingRes.ok) {
         const repings = await repingRes.json();
         if (Array.isArray(repings)) {
-          // Keep active repings for habits that haven't been completed yet
+          // Keep active repings for habits that haven't been completed or paused yet
           repingEventsRef.current = repings.filter(
-            (ev) => ev.next_reping_at && !completedHabitsRef.current.has(ev.habit_id)
+            (ev) => ev.next_reping_at && !completedHabitsRef.current.has(ev.habit_id) && !pausedHabitsRef.current.has(ev.habit_id)
           );
         }
       }
@@ -341,6 +349,9 @@ export function useReminderScheduler() {
           if (Array.isArray(cachedRems)) {
             const activeCached = cachedRems.filter((r) => (r.notification_status || 'active').toLowerCase() === 'active');
             remindersRef.current = activeCached;
+            pausedHabitsRef.current = new Set(
+              activeCached.filter(isReminderHabitPaused).map((r) => r.habit_id).filter(Boolean)
+            );
           }
           if (Array.isArray(cachedTrack)) {
             for (const row of cachedTrack) {
@@ -1022,6 +1033,9 @@ export function useReminderScheduler() {
       for (const ev of repings) {
         if (!ev.next_reping_at) continue;
         if (completedHabitsRef.current.has(ev.habit_id)) continue;
+        if (pausedHabitsRef.current.has(ev.habit_id)) continue;
+        const matchedReminder = remindersRef.current?.find((r) => r.habit_id === ev.habit_id || r.id === ev.reminder_id);
+        if (matchedReminder && isReminderHabitPaused(matchedReminder)) continue;
         if (nativeState.handledHabitDates.has(`${ev.habit_id}:${todayYMD}`)) continue;
         const snoozeTs = nativeState.recentSnoozes.get(ev.habit_id);
         if (typeof snoozeTs === 'number' && (now.getTime() - snoozeTs) < 10 * 60 * 1000) continue;
@@ -1033,7 +1047,6 @@ export function useReminderScheduler() {
           firedRef.current.add(repingKey);
           markFiredAlarmKey(repingKey);
 
-          const matchedReminder = remindersRef.current?.find((r) => r.habit_id === ev.habit_id);
           const habitData = matchedReminder?.habits || {
             id: ev.habit_id,
             habit_name: ev.habit_name || matchedReminder?.habit_name || 'Habit',

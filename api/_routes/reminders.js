@@ -134,7 +134,7 @@ export function computeReminderPrimaryTime({ reminder_mode, reminder_time, alert
 
 const REMINDER_SELECT = `
   *,
-  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit),
+  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit, status),
   goals(id, goal_name, target_date, status),
   goal_milestones:milestone_id(id, title, completed, goal_id),
   learning_journeys:journey_id(id, title, target_date, status),
@@ -143,7 +143,7 @@ const REMINDER_SELECT = `
 
 const REMINDER_SELECT_NO_MILESTONE = `
   *,
-  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit),
+  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit, status),
   goals(id, goal_name, target_date, status),
   learning_journeys:journey_id(id, title, target_date, status),
   learning_topics:topic_id(id, title, target_date, status, journey_id)
@@ -263,7 +263,7 @@ export default async function handler(req, res) {
           try {
             const legacyQuery = await supabase
               .from('reminders')
-              .select('*, habits(id, habit_name, color, icon, tracking_type, target_quantity, unit)')
+              .select('*, habits(id, habit_name, color, icon, tracking_type, target_quantity, unit, status)')
               .eq('user_id', user_id)
               .order('reminder_time', { ascending: true });
 
@@ -552,7 +552,7 @@ export default async function handler(req, res) {
         const retryRes = await supabase
           .from('reminders')
           .insert(payload)
-          .select('*, habits(id, habit_name, color, icon)')
+          .select('*, habits(id, habit_name, color, icon, status)')
           .single();
         if (!retryRes.error) {
           data = retryRes.data;
@@ -793,7 +793,7 @@ export default async function handler(req, res) {
           .update(updatePayload)
           .eq('id', id)
           .eq('user_id', user_id)
-          .select('*, habits(id, habit_name, color, icon)')
+          .select('*, habits(id, habit_name, color, icon, status)')
           .single();
         if (!retryRes.error) {
           data = retryRes.data;

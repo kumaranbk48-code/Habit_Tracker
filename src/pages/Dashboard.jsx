@@ -600,6 +600,7 @@ export default function Dashboard() {
         setHabitsList(prev => prev.map(h => h.id === habit.id ? { ...h, status: 'active' } : h));
         setToast({ message: `Resumed "${habit.habit_name}".`, type: 'success' });
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       } else {
         const errJson = await res.json().catch(() => ({}));
         setToast({ message: errJson.error || 'Failed to resume habit.', type: 'error' });
@@ -631,6 +632,7 @@ export default function Dashboard() {
       setHabitsList(prev => prev.map(h => ({ ...h, status: 'active' })));
       setToast({ message: `Resumed all ${pausedHabitsList.length} habits into daily routine!`, type: 'success' });
       window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
     } catch {
       setToast({ message: 'Failed to resume habits.', type: 'error' });
     }
@@ -691,6 +693,7 @@ export default function Dashboard() {
       });
       if (res.ok) {
         setSeasonReviewOpen(false);
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         fetchAll();
       } else {
         const errJson = await res.json().catch(() => ({}));
@@ -1631,7 +1634,10 @@ export default function Dashboard() {
         activeSeason={activeSeason}
         allHabits={habitsList}
         session={session}
-        onSeasonUpdated={fetchAll}
+        onSeasonUpdated={async () => {
+          await fetchAll();
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        }}
         onOpenReview={handleOpenSeasonReview}
         initialCreateData={prefilledSeasonData}
       />

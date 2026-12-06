@@ -25,7 +25,7 @@ import {
   shouldCallHabitTrackingForTakeoverAction,
   upsertAlarmQueueItem,
 } from '../lib/alarmQueueUtils';
-import { getReminderActionMode } from '../lib/goalReminderUtils';
+import { getReminderActionMode, isReminderHabitPaused } from '../lib/goalReminderUtils';
 import {
   acknowledgeReminderForDate,
   executeReminderDone,
@@ -168,6 +168,12 @@ export default function AlarmTakeoverModal() {
     const handleAlarmFired = (e) => {
       const { reminder, habit, streak, isTest, targetType, entityId, hasMilestones } = e.detail || {};
       if (!reminder) return;
+
+      // Skip firing if this reminder targets a paused habit
+      if (!isTest && (isReminderHabitPaused(reminder) || String(habit?.status || '').toLowerCase() === 'paused')) {
+        if (reminder.id) cancelNativeReminder(reminder.id).catch(() => {});
+        return;
+      }
 
       // Fire-time defense: drop orphan alarm if latest confirmed server list no longer has this reminderId
       if (!isTest && validReminderIdsRef.current !== null && reminder.id) {
