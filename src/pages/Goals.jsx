@@ -14,6 +14,7 @@ import { useConfetti } from '../hooks/useConfetti';
 import HabizLoader from '../components/HabizLoader';
 import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
+import { updateCachedGoalDone, updateCachedMilestoneDone } from '../lib/goalReminderActions';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 
@@ -366,9 +367,25 @@ export default function Goals() {
     const targetGoal = goals.find((g) => g.id === id);
     if (!targetGoal) return;
     const newStatus = undo ? 'In Progress' : 'Completed';
+    const hasQuantityTarget = !undo && targetGoal.target_value !== null && targetGoal.target_value !== undefined && Number(targetGoal.target_value) > 0;
+    const optimisticCurrentValue = hasQuantityTarget ? targetGoal.target_value : targetGoal.current_value;
+    const prevMilestones = milestones;
+    const goalMilestoneIds = milestones.filter((m) => m.goal_id === id && !m.completed).map((m) => m.id);
 
-    // Instant optimistic update
-    setGoals((prev) => prev.map((g) => g.id === id ? { ...g, status: newStatus } : g));
+    // Instant optimistic update (parent goal + child milestones + quantity target)
+    const nextGoals = goals.map((g) => (g.id === id ? { ...g, status: newStatus, current_value: optimisticCurrentValue } : g));
+    const nextMilestones = !undo
+      ? milestones.map((m) => (m.goal_id === id ? { ...m, completed: true } : m))
+      : milestones;
+    setGoals(nextGoals);
+    if (!undo) {
+      setMilestones(nextMilestones);
+    }
+
+    const rollbackOptimistic = () => {
+      setGoals((prev) => prev.map((g) => (g.id === id ? { ...g, status: targetGoal.status, current_value: targetGoal.current_value } : g)));
+      if (!undo) setMilestones(prevMilestones);
+    };
 
     try {
       const res = await fetch('/api/goals', {
@@ -383,6 +400,20 @@ export default function Goals() {
         }),
       });
       if (res.ok) {
+        const updatedGoal = await res.json().catch(() => null);
+        const syncedGoals = goals.map((g) =>
+          g.id === id
+            ? {
+                ...g,
+                status: updatedGoal?.status || newStatus,
+                ...(updatedGoal?.current_value !== undefined
+                  ? { current_value: updatedGoal.current_value }
+                  : { current_value: optimisticCurrentValue }),
+              }
+            : g
+        );
+        setGoals(syncedGoals);
+
         if (!undo) {
           fireMilestone();
           setToast({ message: 'Goal Completed! 🎉 Great work!', type: 'success' });
@@ -392,25 +423,26 @@ export default function Goals() {
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         if (!undo) {
           window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
-            detail: { targetType: 'goal', entityId: id }
+            detail: { targetType: 'goal', entityId: id, cascadedEntityIds: updatedGoal?.cascaded_milestone_ids || goalMilestoneIds }
           }));
         } else {
           window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
             detail: { targetType: 'goal', entityId: id }
           }));
         }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         if (user?.id) {
-          saveCachedData(user.id, 'goals', goals.map((g) => g.id === id ? { ...g, status: newStatus } : g));
+          saveCachedData(user.id, 'goals', syncedGoals);
+          if (!undo) saveCachedData(user.id, 'milestones', nextMilestones);
         }
       } else {
-        // Rollback on server rejection
-        setGoals((prev) => prev.map((g) => g.id === id ? { ...g, status: targetGoal.status } : g));
+        rollbackOptimistic();
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Failed to update goal.', type: 'error' });
       }
     } catch {
       if (!isNative) {
-        setGoals((prev) => prev.map((g) => g.id === id ? { ...g, status: targetGoal.status } : g));
+        rollbackOptimistic();
         setToast({
           message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
           type: 'error',
@@ -419,7 +451,6 @@ export default function Goals() {
       }
 
       let queuedId = null;
-      const updatedGoals = goals.map((g) => g.id === id ? { ...g, status: newStatus } : g);
       if (user?.id) {
         queuedId = await enqueueOfflineAction(user.id, 'UPDATE_GOAL', {
           id,
@@ -427,7 +458,7 @@ export default function Goals() {
           status: newStatus,
         });
         if (queuedId) {
-          await saveCachedData(user.id, 'goals', updatedGoals);
+          await updateCachedGoalDone(user.id, id, newStatus);
         }
       }
 
@@ -435,15 +466,16 @@ export default function Goals() {
         setToast({ message: 'Saved offline. Changes will sync when reconnected.', type: 'info' });
         if (!undo) {
           window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
-            detail: { targetType: 'goal', entityId: id }
+            detail: { targetType: 'goal', entityId: id, cascadedEntityIds: goalMilestoneIds }
           }));
         } else {
           window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
             detail: { targetType: 'goal', entityId: id }
           }));
         }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       } else {
-        setGoals((prev) => prev.map((g) => g.id === id ? { ...g, status: targetGoal.status } : g));
+        rollbackOptimistic();
         setToast({ message: 'Could not save offline changes.', type: 'error' });
       }
     }
@@ -501,15 +533,38 @@ export default function Goals() {
   };
 
   const handleToggleMilestone = async (id, completed, goal_id) => {
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const originalGoal = goals.find((g) => g.id === goal_id);
     const goalMilestones = milestones.filter((m) => m.goal_id === goal_id);
     const willBeDone = goalMilestones.filter((m) => (m.id === id ? completed : m.completed)).length;
     const willComplete = completed && goalMilestones.length > 0 && willBeDone === goalMilestones.length;
+    const derivedStatus = goalMilestones.length > 0
+      ? (willBeDone === goalMilestones.length ? 'Completed' : (willBeDone > 0 ? 'In Progress' : (originalGoal?.status === 'On Hold' ? 'On Hold' : 'Pending')))
+      : originalGoal?.status;
 
-    // Instant optimistic update for milestones
-    setMilestones((prev) => prev.map((m) => m.id === id ? { ...m, completed } : m));
-    if (willComplete) {
-      setGoals((prev) => prev.map((g) => g.id === goal_id ? { ...g, status: 'Completed' } : g));
-    }
+    const nextMilestones = milestones.map((m) => (m.id === id ? { ...m, completed } : m));
+    const nextGoals = derivedStatus
+      ? goals.map((g) => (g.id === goal_id ? { ...g, status: derivedStatus } : g))
+      : goals;
+
+    // Instant optimistic update for milestones + parent goal status
+    setMilestones(nextMilestones);
+    if (derivedStatus) setGoals(nextGoals);
+
+    const rollbackMilestone = () => {
+      setMilestones((prev) => prev.map((m) => (m.id === id ? { ...m, completed: !completed } : m)));
+      if (originalGoal) {
+        setGoals((prev) => prev.map((g) => (g.id === goal_id ? { ...g, status: originalGoal.status } : g)));
+      }
+    };
 
     try {
       const res = await fetch('/api/milestones', {
@@ -518,42 +573,71 @@ export default function Goals() {
         body: JSON.stringify({ id, completed }),
       });
       if (res.ok) {
+        const resJson = await res.json().catch(() => ({}));
+        const finalStatus = resJson?.goal_status || derivedStatus;
+        const syncedGoals = finalStatus
+          ? goals.map((g) => (g.id === goal_id ? { ...g, status: finalStatus } : g))
+          : goals;
+        if (finalStatus) setGoals(syncedGoals);
+
         if (willComplete) {
           fireMilestone();
           setToast({ message: 'Goal completed! 🎉 All milestones done.', type: 'success' });
         }
+        if (user?.id) {
+          saveCachedData(user.id, 'milestones', nextMilestones);
+          saveCachedData(user.id, 'goals', syncedGoals);
+        }
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         if (completed) {
           window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
-            detail: { targetType: 'goal', entityId: id }
+            detail: { targetType: 'goal', entityId: id, ...(finalStatus === 'Completed' ? { goalId: goal_id } : {}) }
           }));
         } else {
           window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
-            detail: { targetType: 'goal', entityId: id }
+            detail: { targetType: 'goal', entityId: id, ...(originalGoal?.status === 'Completed' || finalStatus !== 'Completed' ? { goalId: goal_id } : {}) }
           }));
         }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       } else {
-        // Rollback
-        setMilestones((prev) => prev.map((m) => m.id === id ? { ...m, completed: !completed } : m));
-        if (willComplete) {
-          const originalGoal = goals.find((g) => g.id === goal_id);
-          if (originalGoal) {
-            setGoals((prev) => prev.map((g) => g.id === goal_id ? { ...g, status: originalGoal.status } : g));
-          }
-        }
+        rollbackMilestone();
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Failed to update milestone.', type: 'error' });
       }
     } catch {
-      // Rollback
-      setMilestones((prev) => prev.map((m) => m.id === id ? { ...m, completed: !completed } : m));
-      if (willComplete) {
-        const originalGoal = goals.find((g) => g.id === goal_id);
-        if (originalGoal) {
-          setGoals((prev) => prev.map((g) => g.id === goal_id ? { ...g, status: originalGoal.status } : g));
+      if (!isNative) {
+        rollbackMilestone();
+        setToast({ message: 'Network error — check your connection.', type: 'error' });
+        return;
+      }
+
+      let queuedId = null;
+      if (user?.id) {
+        queuedId = await enqueueOfflineAction(user.id, 'UPDATE_MILESTONE', {
+          id,
+          goal_id,
+          completed: Boolean(completed),
+        });
+        if (queuedId) {
+          await updateCachedMilestoneDone(user.id, id, completed, goal_id);
         }
       }
-      setToast({ message: 'Network error — check your connection.', type: 'error' });
+      if (queuedId) {
+        setToast({ message: 'Saved offline. Changes will sync when reconnected.', type: 'info' });
+        if (completed) {
+          window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
+            detail: { targetType: 'goal', entityId: id, ...(willComplete ? { goalId: goal_id } : {}) }
+          }));
+        } else {
+          window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
+            detail: { targetType: 'goal', entityId: id, ...(originalGoal?.status === 'Completed' ? { goalId: goal_id } : {}) }
+          }));
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+      } else {
+        rollbackMilestone();
+        setToast({ message: 'Could not save offline changes.', type: 'error' });
+      }
     }
   };
 

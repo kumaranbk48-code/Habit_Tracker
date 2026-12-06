@@ -2,23 +2,53 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 
-// Recomputes a goal's status from its milestones. Only runs when milestones
-// exist — a goal with zero milestones keeps its status fully manual, exactly
-// as it worked before this feature existed.
+// Recomputes a goal's status and % from its milestones. When milestones exist,
+// % and status strictly follow ticked / total milestones; a zero-milestone goal
+// keeps its manual status.
 async function recomputeGoalStatus(goal_id, user_id) {
-  const { data: milestones } = await supabase
+  const { data: milestones, error: fetchErr } = await supabase
     .from('goal_milestones')
     .select('completed')
     .eq('goal_id', goal_id)
     .eq('user_id', user_id);
 
-  if (!milestones || milestones.length === 0) return;
+  if (fetchErr) throw fetchErr;
+
+  if (!milestones || milestones.length === 0) {
+    const { data: goal } = await supabase
+      .from('goals')
+      .select('status')
+      .eq('id', goal_id)
+      .eq('user_id', user_id)
+      .maybeSingle();
+    const fallbackStatus = goal?.status || 'Pending';
+    return {
+      goal_status: fallbackStatus,
+      goal_pct: fallbackStatus === 'Completed' ? 100 : fallbackStatus === 'In Progress' ? 50 : 0,
+      milestones_done: 0,
+      milestones_total: 0,
+    };
+  }
 
   const total = milestones.length;
-  const done  = milestones.filter(m => m.completed).length;
+  const done = milestones.filter(m => m.completed).length;
   const status = done === total ? 'Completed' : done > 0 ? 'In Progress' : 'Pending';
+  const pct = Math.round((done / total) * 100);
 
-  await supabase.from('goals').update({ status }).eq('id', goal_id).eq('user_id', user_id);
+  const { error: updateErr } = await supabase
+    .from('goals')
+    .update({ status })
+    .eq('id', goal_id)
+    .eq('user_id', user_id);
+
+  if (updateErr) throw updateErr;
+
+  return {
+    goal_status: status,
+    goal_pct: pct,
+    milestones_done: done,
+    milestones_total: total,
+  };
 }
 
 export default async function handler(req, res) {
@@ -66,8 +96,8 @@ export default async function handler(req, res) {
         .single();
       if (error) throw error;
 
-      await recomputeGoalStatus(goal_id, user_id);
-      return res.status(201).json(data);
+      const goalSummary = await recomputeGoalStatus(goal_id, user_id);
+      return res.status(201).json({ ...data, ...goalSummary });
     }
 
     if (req.method === 'PUT') {
@@ -96,8 +126,8 @@ export default async function handler(req, res) {
       if (error) throw error;
       if (!data) return res.status(404).json({ error: 'Milestone not found or access denied' });
 
-      await recomputeGoalStatus(data.goal_id, user_id);
-      return res.status(200).json(data);
+      const goalSummary = await recomputeGoalStatus(data.goal_id, user_id);
+      return res.status(200).json({ ...data, ...goalSummary });
     }
 
     if (req.method === 'DELETE') {
@@ -111,8 +141,8 @@ export default async function handler(req, res) {
       const { error } = await supabase.from('goal_milestones').delete().eq('id', id).eq('user_id', user_id);
       if (error) throw error;
 
-      await recomputeGoalStatus(existing.goal_id, user_id);
-      return res.status(200).json({ ok: true });
+      const goalSummary = await recomputeGoalStatus(existing.goal_id, user_id);
+      return res.status(200).json({ ok: true, ...goalSummary });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });

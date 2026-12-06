@@ -392,7 +392,7 @@ export function useReminderScheduler() {
     };
 
     const handleEntityCompleted = (e) => {
-      const { targetType, entityId, date, reminderId } = e.detail || {};
+      const { targetType, entityId, cascadedEntityIds, goalId, journeyId, date, reminderId } = e.detail || {};
       const type = (targetType || 'habit').toLowerCase();
       if (entityId) {
         if (type === 'habit') {
@@ -400,8 +400,28 @@ export function useReminderScheduler() {
         } else if (type === 'goal') {
           completedGoalsRef.current.add(entityId);
           completedMilestonesRef.current.add(entityId);
+          if (goalId) {
+            completedGoalsRef.current.add(goalId);
+            recordNativeCompletion('goal', goalId, date, reminderId);
+          }
+          if (Array.isArray(cascadedEntityIds)) {
+            for (const cid of cascadedEntityIds) {
+              completedMilestonesRef.current.add(cid);
+              recordNativeCompletion('goal', cid, date, reminderId);
+            }
+          }
         } else if (type === 'learning_journey' || type === 'learning_topic' || type === 'learning') {
           completedLearningRef.current.add(entityId);
+          if (journeyId && e.detail?.journeyCompleted) {
+            completedLearningRef.current.add(journeyId);
+            recordNativeCompletion('learning_journey', journeyId, date, reminderId);
+          }
+          if (Array.isArray(cascadedEntityIds)) {
+            for (const cid of cascadedEntityIds) {
+              completedLearningRef.current.add(cid);
+              recordNativeCompletion('learning_topic', cid, date, reminderId);
+            }
+          }
         }
         recordNativeCompletion(type, entityId, date, reminderId);
       }
@@ -409,7 +429,7 @@ export function useReminderScheduler() {
     };
 
     const handleEntityUncompleted = (e) => {
-      const { targetType, entityId, date } = e.detail || {};
+      const { targetType, entityId, goalId, journeyId, restoredEntityIds, date } = e.detail || {};
       const type = (targetType || 'habit').toLowerCase();
       if (entityId) {
         if (type === 'habit') {
@@ -417,8 +437,28 @@ export function useReminderScheduler() {
         } else if (type === 'goal') {
           completedGoalsRef.current.delete(entityId);
           completedMilestonesRef.current.delete(entityId);
+          if (goalId) {
+            completedGoalsRef.current.delete(goalId);
+            recordNativeUncompletion('goal', goalId, date);
+          }
+          if (Array.isArray(restoredEntityIds)) {
+            for (const rid of restoredEntityIds) {
+              completedMilestonesRef.current.delete(rid);
+              recordNativeUncompletion('goal', rid, date);
+            }
+          }
         } else if (type === 'learning_journey' || type === 'learning_topic' || type === 'learning') {
           completedLearningRef.current.delete(entityId);
+          if (journeyId) {
+            completedLearningRef.current.delete(journeyId);
+            recordNativeUncompletion('learning_journey', journeyId, date);
+          }
+          if (Array.isArray(restoredEntityIds)) {
+            for (const rid of restoredEntityIds) {
+              completedLearningRef.current.delete(rid);
+              recordNativeUncompletion('learning_topic', rid, date);
+            }
+          }
         }
         recordNativeUncompletion(type, entityId, date);
       }

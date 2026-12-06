@@ -16,6 +16,7 @@ import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData } from '../lib/offlineDb';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { LEARNING_FILTER_CATEGORIES, matchesLearningCategory } from '../constants/learningCategories';
+import { computeJourneyProgress } from '../lib/completionProgress';
 
 export default function LearningHubDashboard() {
   const { session, user } = useAuth();
@@ -357,18 +358,23 @@ export default function LearningHubDashboard() {
             )}
 
             {/* Progress Bar & Continue CTA */}
-            <div className="pt-2 max-w-md space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-400 font-medium">{featuredJourney.category || 'Self-Paced'}</span>
-                <span className="font-bold text-teal-300">{featuredJourney.status === 'Completed' ? 100 : (featuredJourney.completion_progress ?? 0)}%</span>
-              </div>
-              <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-teal-400 rounded-full transition-all duration-500"
-                  style={{ width: `${featuredJourney.status === 'Completed' ? 100 : (featuredJourney.completion_progress ?? 0)}%` }}
-                />
-              </div>
-            </div>
+            {(() => {
+              const featPct = computeJourneyProgress(featuredJourney).pct;
+              return (
+                <div className="pt-2 max-w-md space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-400 font-medium">{featuredJourney.category || 'Self-Paced'}</span>
+                    <span className="font-bold text-teal-300">{featPct}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-teal-400 rounded-full transition-all duration-500"
+                      style={{ width: `${featPct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="pt-2">
               <motion.button
@@ -503,7 +509,9 @@ export default function LearningHubDashboard() {
         ) : (
           <motion.div layout className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             <AnimatePresence mode="popLayout">
-              {filteredJourneys.map(j => (
+              {filteredJourneys.map(j => {
+                const jPct = computeJourneyProgress(j).pct;
+                return (
                 <motion.div
                   layout
                   initial={{ opacity: 0, scale: 0.95 }}
@@ -548,17 +556,18 @@ export default function LearningHubDashboard() {
                   <div className="space-y-2 pt-2 border-t border-white/[0.04]">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-400">{j.topics_count ?? 0} {(j.topics_count ?? 0) === 1 ? 'topic' : 'topics'}</span>
-                      <span className="font-bold text-teal-300">{j.status === 'Completed' ? 100 : (j.completion_progress ?? 0)}%</span>
+                      <span className="font-bold text-teal-300">{jPct}%</span>
                     </div>
                     <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-teal-400 rounded-full transition-all duration-300"
-                        style={{ width: `${j.status === 'Completed' ? 100 : (j.completion_progress ?? 0)}%` }}
+                        style={{ width: `${jPct}%` }}
                       />
                     </div>
                   </div>
                 </motion.div>
-              ))}
+                );
+              })}
             </AnimatePresence>
           </motion.div>
         )}

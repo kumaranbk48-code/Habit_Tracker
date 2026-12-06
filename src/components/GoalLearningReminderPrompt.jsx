@@ -6,7 +6,13 @@ import { useAuth } from '../contexts/AuthContext';
 import Modal from './Modal';
 import Toast from './Toast';
 import { buildReminderDisplayCopy, formatLocalYMD, getReminderActionMode } from '../lib/goalReminderUtils';
-import { acknowledgeReminderForDate, executeReminderDone, undoReminderDone } from '../lib/goalReminderActions';
+import {
+  acknowledgeReminderForDate,
+  executeReminderDone,
+  fetchUnfinishedChildrenSummary,
+  formatCascadeConfirmMessage,
+  undoReminderDone,
+} from '../lib/goalReminderActions';
 import { hashStringToId, isNative } from '../lib/nativeNotifications';
 import { getOnlineStatus } from '../lib/networkStatus';
 
@@ -16,8 +22,26 @@ export default function GoalLearningReminderPrompt() {
 
   const [activePrompt, setActivePrompt] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [cascadeConfirmMsg, setCascadeConfirmMsg] = useState(null);
+  const [unfinishedSummary, setUnfinishedSummary] = useState(null);
   const [toastState, setToastState] = useState(null);
   const snoozeTimersRef = useRef([]);
+
+  useEffect(() => {
+    setCascadeConfirmMsg(null);
+    setUnfinishedSummary(null);
+    if (!activePrompt?.reminder) return;
+    if (activePrompt.mode !== 'confirm_goal' && activePrompt.mode !== 'confirm_journey') return;
+    let cancelled = false;
+    fetchUnfinishedChildrenSummary({ reminder: activePrompt.reminder, session })
+      .then((summary) => {
+        if (!cancelled) setUnfinishedSummary(summary);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activePrompt, session]);
 
   const showResultToast = useCallback((toast, undoData = null) => {
     if (!toast?.message) return;
@@ -144,8 +168,18 @@ export default function GoalLearningReminderPrompt() {
     }
   }, [session, navigate, showResultToast]);
 
-  const handleConfirmComplete = async () => {
+  const handleConfirmComplete = async (bypassCascadeCheck = false) => {
     if (!activePrompt || submitting) return;
+    if (!bypassCascadeCheck && !cascadeConfirmMsg && (activePrompt.mode === 'confirm_goal' || activePrompt.mode === 'confirm_journey')) {
+      const summary = unfinishedSummary || (await fetchUnfinishedChildrenSummary({ reminder: activePrompt.reminder, session }));
+      const msg = formatCascadeConfirmMessage(activePrompt.mode, summary);
+      if (msg) {
+        setUnfinishedSummary(summary);
+        setCascadeConfirmMsg(msg);
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
       const res = await executeReminderDone({
@@ -158,6 +192,7 @@ export default function GoalLearningReminderPrompt() {
       });
 
       if (res?.ok) {
+        setCascadeConfirmMsg(null);
         setActivePrompt(null);
         if (res.toast) showResultToast(res.toast, res.undoData || null);
         if (res.navigateTo) navigate(res.navigateTo);
@@ -273,34 +308,55 @@ export default function GoalLearningReminderPrompt() {
             {isConfirmCard ? (
               <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-[#2a343d] space-y-3">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                  {activePrompt.mode === 'confirm_goal' ? 'Is this goal complete?' : 'Is this journey complete?'}
+                  {cascadeConfirmMsg || (activePrompt.mode === 'confirm_goal' ? 'Is this goal complete?' : 'Is this journey complete?')}
                 </p>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleNotYetDismiss}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    Not yet
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleSnooze10Min}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Clock size={12} /> Snooze 10 min
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleConfirmComplete}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <Check size={14} /> {submitting ? 'Saving...' : 'Yes, complete'}
-                  </button>
-                </div>
+                {cascadeConfirmMsg ? (
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setCascadeConfirmMsg(null)}
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleConfirmComplete(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Check size={14} /> {submitting ? 'Saving...' : 'Continue'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleNotYetDismiss}
+                      className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      Not finished, just dismiss for today
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleSnooze10Min}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <Clock size={12} /> Snooze 10 min
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleConfirmComplete(false)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Check size={14} /> {submitting ? 'Saving...' : 'Mark Done'}
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-[#2a343d]">
@@ -323,7 +379,7 @@ export default function GoalLearningReminderPrompt() {
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={handleConfirmComplete}
+                  onClick={() => handleConfirmComplete(false)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#178274] hover:bg-[#136c60] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <Check size={14} /> {submitting ? 'Saving...' : activePrompt.mode === 'ack_goal_day' ? 'Open Goals' : 'Mark Done'}

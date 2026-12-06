@@ -151,6 +151,19 @@ export default async function handler(req, res) {
       if (!id) return res.status(400).json({ error: 'id is required for update' });
       if (goal_name !== undefined && !goal_name?.trim()) return res.status(400).json({ error: 'goal_name cannot be empty' });
 
+      const { data: existingGoal, error: existingErr } = await supabase
+        .from('goals')
+        .select('*')
+        .eq('id', id)
+        .eq('user_id', user_id)
+        .maybeSingle();
+
+      if (existingErr) {
+        console.error('[/api/goals] PUT lookup error:', existingErr);
+        return res.status(500).json({ error: 'Failed to load goal before update' });
+      }
+      if (!existingGoal) return res.status(404).json({ error: 'Goal not found or access denied' });
+
       let finalStatus = status;
       // Only auto-derive status from milestones if status is not explicitly specified
       if (finalStatus === undefined) {
@@ -166,14 +179,63 @@ export default async function handler(req, res) {
         }
       }
 
+      let cascaded_milestone_ids = [];
+      if (finalStatus === 'Completed') {
+        const { data: msRows, error: msFetchErr } = await supabase
+          .from('goal_milestones')
+          .select('id, completed')
+          .eq('goal_id', id)
+          .eq('user_id', user_id);
+
+        if (msFetchErr) {
+          console.error('[/api/goals] PUT cascade milestones lookup error:', msFetchErr);
+          return res.status(500).json({ error: 'Failed to load milestones for completion cascade' });
+        }
+
+        cascaded_milestone_ids = (msRows || []).filter((m) => !m.completed).map((m) => m.id);
+        if (cascaded_milestone_ids.length > 0) {
+          const msUpdatePayload = { completed: true };
+          if (await hasColumn('goal_milestones', 'completed_at')) {
+            msUpdatePayload.completed_at = new Date().toISOString();
+          }
+          const { error: msUpdateErr } = await supabase
+            .from('goal_milestones')
+            .update(msUpdatePayload)
+            .in('id', cascaded_milestone_ids)
+            .eq('user_id', user_id);
+
+          if (msUpdateErr) {
+            console.error('[/api/goals] PUT cascade milestones update error:', msUpdateErr);
+            return res.status(500).json({ error: 'Failed to complete goal milestones' });
+          }
+        }
+      }
+
+      const parsedTarget = target_value !== undefined
+        ? (target_value !== null && target_value !== '' ? Number(target_value) : null)
+        : (existingGoal.target_value !== null && existingGoal.target_value !== undefined ? Number(existingGoal.target_value) : null);
+      let resolvedCurrentValue = current_value !== undefined
+        ? (current_value !== null && current_value !== '' ? Number(current_value) : 0)
+        : undefined;
+      if (
+        finalStatus === 'Completed' &&
+        resolvedCurrentValue === undefined &&
+        parsedTarget !== null &&
+        Number.isFinite(parsedTarget) &&
+        parsedTarget > 0 &&
+        Number(existingGoal.current_value || 0) < parsedTarget
+      ) {
+        resolvedCurrentValue = parsedTarget;
+      }
+
       // Preserve omitted fields to prevent accidental resets on partial updates
       const rawUpdatePayload = {
         ...(goal_name !== undefined && { goal_name: goal_name.trim() }),
         ...(target_date !== undefined && { target_date }),
         ...(finalStatus !== undefined && { status: finalStatus }),
         ...(goal_type !== undefined && { goal_type }),
-        ...(target_value !== undefined && { target_value: target_value !== null && target_value !== '' ? Number(target_value) : null }),
-        ...(current_value !== undefined && { current_value: current_value !== null && current_value !== '' ? Number(current_value) : 0 }),
+        ...(target_value !== undefined && { target_value: parsedTarget }),
+        ...(resolvedCurrentValue !== undefined && { current_value: resolvedCurrentValue }),
         ...(start_value !== undefined && { start_value: start_value !== null && start_value !== '' ? Number(start_value) : 0 }),
         ...(unit !== undefined && { unit: unit?.trim() || '' }),
         ...(start_date !== undefined && { start_date }),
@@ -215,7 +277,13 @@ export default async function handler(req, res) {
       }
 
       if (!data) return res.status(404).json({ error: 'Goal not found or access denied' });
-      return res.status(200).json({ ...rawUpdatePayload, ...data });
+      return res.status(200).json({
+        ...rawUpdatePayload,
+        ...data,
+        cascaded_milestone_ids,
+        previous_status: existingGoal.status,
+        previous_current_value: existingGoal.current_value,
+      });
     }
 
     if (req.method === 'DELETE') {

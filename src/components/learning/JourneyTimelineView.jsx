@@ -3,6 +3,7 @@ import {
   CheckCircle2, Circle, PlayCircle, PauseCircle, AlertTriangle, Layers,
   Trash2, Plus, CheckSquare, Square, ChevronDown, ChevronUp, ExternalLink
 } from 'lucide-react';
+import { computeTopicProgress } from '../../lib/completionProgress';
 
 export default function JourneyTimelineView({
   phases = [],
@@ -25,12 +26,13 @@ export default function JourneyTimelineView({
     }));
   };
 
-  const getStatusIcon = (topic) => {
-    const status = topic.status || 'Not Started';
-    const comp = topic.completion_progress ?? 0;
+  const getStatusIcon = (topic, topicProgress = null) => {
+    const prog = topicProgress || computeTopicProgress(topic);
+    const status = prog.hasChildren ? prog.status : (topic.status || 'Not Started');
+    const comp = prog.pct;
     const mast = topic.understanding_progress ?? 0;
 
-    if (status === 'Completed' || comp === 100) {
+    if (prog.isCompleted) {
       return {
         icon: CheckCircle2,
         color: 'text-[#2f6b5c] dark:text-[#7fd1b9] bg-[#e3f3ee] dark:bg-[#1c3a32] border-[#2f6b5c]/30 dark:border-[#7fd1b9]/30',
@@ -71,7 +73,10 @@ export default function JourneyTimelineView({
   };
 
   const renderTopicNode = (topic, idx, isLast) => {
-    const statusMeta = getStatusIcon(topic);
+    const topicProgress = computeTopicProgress(topic);
+    const isTopicCompleted = topicProgress.isCompleted;
+    const topicPct = topicProgress.pct;
+    const statusMeta = getStatusIcon(topic, topicProgress);
     const StatusIcon = statusMeta.icon;
     const isExpanded = expandedTopics[topic.id] !== false; // default expanded
 
@@ -87,14 +92,14 @@ export default function JourneyTimelineView({
           onClick={(e) => {
             e.stopPropagation();
             if (onUpdateTopic) {
-              const nextStatus = topic.status === 'Completed' ? 'In Progress' : 'Completed';
+              const nextStatus = isTopicCompleted ? 'In Progress' : 'Completed';
               onUpdateTopic(topic.id, { status: nextStatus });
             } else {
               onSelectTopic(topic);
             }
           }}
           className={`w-8 h-8 rounded-full border-2 flex items-center justify-center flex-shrink-0 z-10 cursor-pointer shadow-sm transition-transform duration-200 hover:scale-110 ${statusMeta.color}`}
-          title={topic.status === 'Completed' ? 'Click to mark In Progress' : 'Click to mark as Completed'}
+          title={isTopicCompleted ? 'Click to mark In Progress' : 'Click to mark as Completed'}
         >
           <StatusIcon size={16} />
         </div>
@@ -121,17 +126,17 @@ export default function JourneyTimelineView({
                 <button
                   type="button"
                   onClick={() => {
-                    const nextStatus = topic.status === 'Completed' ? 'In Progress' : 'Completed';
+                    const nextStatus = isTopicCompleted ? 'In Progress' : 'Completed';
                     onUpdateTopic(topic.id, { status: nextStatus });
                   }}
                   className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    topic.status === 'Completed'
+                    isTopicCompleted
                       ? 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
                       : 'bg-[#e3f3ee] dark:bg-[#1c3a32] text-[#2f6b5c] dark:text-[#7fd1b9] hover:bg-[#d5ece4]'
                   }`}
-                  title={topic.status === 'Completed' ? 'Mark as In Progress' : 'Mark Topic as Completed'}
+                  title={isTopicCompleted ? 'Mark as In Progress' : 'Mark Topic as Completed'}
                 >
-                  {topic.status === 'Completed' ? 'Undo Complete' : 'Mark Complete'}
+                  {isTopicCompleted ? 'Undo Complete' : 'Mark Complete'}
                 </button>
               )}
 
@@ -162,12 +167,12 @@ export default function JourneyTimelineView({
             <div>
               <div className="flex items-center justify-between text-[10px] text-gray-500 dark:text-gray-400 mb-1">
                 <span>Task Completion</span>
-                <span className="font-semibold text-gray-700 dark:text-gray-300">{topic.status === 'Completed' ? 100 : (topic.completion_progress ?? 0)}%</span>
+                <span className="font-semibold text-gray-700 dark:text-gray-300">{topicPct}%</span>
               </div>
               <div className="w-full h-1.5 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-[#5fae9e] rounded-full transition-all duration-300"
-                  style={{ width: `${topic.status === 'Completed' ? 100 : (topic.completion_progress ?? 0)}%` }}
+                  style={{ width: `${topicPct}%` }}
                 />
               </div>
             </div>

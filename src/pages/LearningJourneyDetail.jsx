@@ -14,11 +14,16 @@ import {
 } from 'lucide-react';
 import HabizLoader from '../components/HabizLoader';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
+import { Capacitor } from '@capacitor/core';
+import { getOnlineStatus } from '../lib/networkStatus';
+import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
+import { computeTopicProgress, computeJourneyProgress } from '../lib/completionProgress';
+import { updateCachedLearningTopicDone, updateCachedTaskToggled } from '../lib/goalReminderActions';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, user } = useAuth();
   const { fireSmall } = useConfetti();
 
   const [loading, setLoading] = useState(true);
@@ -52,6 +57,9 @@ export default function LearningJourneyDetail() {
       if (res.ok) {
         const json = await res.json();
         setJourneyData(json);
+        if (user?.id) {
+          saveCachedData(user.id, 'learning_journey', json, id);
+        }
         // If topic modal is open, refresh selected topic reference seamlessly
         setSelectedTopic(prev => {
           if (!prev) return null;
@@ -63,12 +71,27 @@ export default function LearningJourneyDetail() {
       }
     } catch (err) {
       console.error(err);
+      if (user?.id) {
+        try {
+          const cachedDetail = await getCachedData(user.id, 'learning_journey', id);
+          if (cachedDetail) {
+            setJourneyData(cachedDetail);
+            setSelectedTopic(prev => {
+              if (!prev) return null;
+              const fresh = cachedDetail.topics?.find(t => t.id === prev.id);
+              return fresh ? { ...fresh, tasks: fresh.tasks || [] } : prev;
+            });
+            setFetchError('');
+            return;
+          }
+        } catch {}
+      }
       setFetchError('Network error');
     } finally {
       initialLoadDone.current = true;
       setLoading(false);
     }
-  }, [session, id]);
+  }, [session, user?.id, id]);
 
   useEffect(() => {
     if (session) {
@@ -117,24 +140,76 @@ export default function LearningJourneyDetail() {
 
   const handleToggleTask = async (taskId, completed) => {
     if (!session) return;
-    // Optimistic update for immediate checkbox response without any page wipe
-    setSelectedTopic(prev => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        tasks: (prev.tasks || []).map(t => t.id === taskId ? { ...t, completed } : t)
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const prevSelectedTopic = selectedTopic;
+    const prevJourneyData = journeyData;
+    const targetTopic = (journeyData?.topics || []).find((tp) => (tp.tasks || []).some((tk) => tk.id === taskId))
+      || (selectedTopic?.tasks?.some((tk) => tk.id === taskId) ? selectedTopic : null);
+    const prevTopicStatus = targetTopic?.status;
+    const prevJourneyStatus = journeyData?.journey?.status;
+
+    const applyTaskPatch = (nextVal) => {
+      const updateTopicTasks = (topic) => {
+        if (!(topic.tasks || []).some((t) => t.id === taskId)) return topic;
+        const nextTasks = (topic.tasks || []).map((t) => (t.id === taskId ? { ...t, completed: nextVal } : t));
+        const prog = computeTopicProgress({ ...topic, tasks: nextTasks });
+        return { ...topic, tasks: nextTasks, status: prog.status, completion_progress: prog.pct };
       };
-    });
-    setJourneyData(prev => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        topics: (prev.topics || []).map(topic => ({
-          ...topic,
-          tasks: (topic.tasks || []).map(t => t.id === taskId ? { ...t, completed } : t)
-        }))
-      };
-    });
+      setSelectedTopic((prev) => (prev ? updateTopicTasks(prev) : prev));
+      setJourneyData((prev) => {
+        if (!prev) return prev;
+        const nextTopics = (prev.topics || []).map(updateTopicTasks);
+        const jProg = computeJourneyProgress(prev.journey, nextTopics);
+        return {
+          ...prev,
+          topics: nextTopics,
+          journey: {
+            ...prev.journey,
+            status: jProg.status,
+            completion_progress: jProg.pct,
+          },
+        };
+      });
+    };
+
+    // Optimistic update for immediate checkbox & parent status/percentage response
+    applyTaskPatch(completed);
+
+    const rollbackTask = () => {
+      setSelectedTopic(prevSelectedTopic);
+      setJourneyData(prevJourneyData);
+    };
+
+    const emitThresholdEvents = (topicStatusAfter, journeyStatusAfter) => {
+      if (!targetTopic) return;
+      if (topicStatusAfter === 'Completed' && prevTopicStatus !== 'Completed') {
+        window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
+          detail: {
+            targetType: 'learning_topic',
+            entityId: targetTopic.id,
+            journeyId: id,
+            journeyCompleted: journeyStatusAfter === 'Completed',
+          },
+        }));
+      } else if (topicStatusAfter && topicStatusAfter !== 'Completed' && (prevTopicStatus === 'Completed' || prevJourneyStatus === 'Completed')) {
+        window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
+          detail: {
+            targetType: 'learning_topic',
+            entityId: targetTopic.id,
+            ...(prevJourneyStatus === 'Completed' && journeyStatusAfter !== 'Completed' ? { journeyId: id } : {}),
+          },
+        }));
+      }
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+    };
 
     try {
       const res = await fetch('/api/learning?action=toggle_task', {
@@ -145,48 +220,52 @@ export default function LearningJourneyDetail() {
         },
         body: JSON.stringify({ id: taskId, completed })
       });
-      if (!res.ok) {
-        // Rollback only this task
-        setSelectedTopic(prev => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            tasks: (prev.tasks || []).map(t => t.id === taskId ? { ...t, completed: !completed } : t)
-          };
-        });
-        setJourneyData(prev => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            topics: (prev.topics || []).map(topic => ({
-              ...topic,
-              tasks: (topic.tasks || []).map(t => t.id === taskId ? { ...t, completed: !completed } : t)
-            }))
-          };
-        });
+      if (res.ok) {
+        const resJson = await res.json().catch(() => ({}));
+        const nextTopicSt = resJson?.topic_status;
+        const nextJourneySt = resJson?.journey_status;
+        emitThresholdEvents(nextTopicSt, nextJourneySt);
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'learning' } }));
+        if (user?.id) {
+          await updateCachedTaskToggled(user.id, taskId, completed, targetTopic?.id || null, id);
+        }
+        fetchJourneyDetail(true);
+      } else {
+        rollbackTask();
+        const errData = await res.json().catch(() => ({}));
+        setToast({ message: errData.error || 'Failed to update sub-task.', type: 'error' });
       }
     } catch (err) {
       console.error('Failed to toggle task:', err);
-      // Rollback only this task
-      setSelectedTopic(prev => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          tasks: (prev.tasks || []).map(t => t.id === taskId ? { ...t, completed: !completed } : t)
-        };
-      });
-      setJourneyData(prev => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          topics: (prev.topics || []).map(topic => ({
-            ...topic,
-            tasks: (topic.tasks || []).map(t => t.id === taskId ? { ...t, completed: !completed } : t)
-          }))
-        };
-      });
+      if (!isNative) {
+        rollbackTask();
+        setToast({
+          message: 'Network error — check your connection.',
+          type: 'error',
+        });
+        return;
+      }
+
+      if (user?.id) {
+        const queuedId = await enqueueOfflineAction(user.id, 'TOGGLE_TASK', { id: taskId, completed: Boolean(completed) });
+        if (queuedId) {
+          await updateCachedTaskToggled(user.id, taskId, completed, targetTopic?.id || null, id);
+          const nextTasks = (targetTopic?.tasks || []).map((t) => (t.id === taskId ? { ...t, completed } : t));
+          const topicProg = computeTopicProgress({ ...targetTopic, tasks: nextTasks });
+          const nextTopics = (journeyData?.topics || []).map((tp) =>
+            tp.id === targetTopic?.id ? { ...tp, tasks: nextTasks, status: topicProg.status, completion_progress: topicProg.pct } : tp
+          );
+          const jProg = computeJourneyProgress(journeyData?.journey, nextTopics);
+          emitThresholdEvents(topicProg.status, jProg.status);
+          setToast({ message: 'Saved offline. Changes will sync when reconnected.', type: 'info' });
+        } else {
+          rollbackTask();
+          setToast({ message: 'Could not save offline changes.', type: 'error' });
+        }
+      } else {
+        rollbackTask();
+      }
     }
-    fetchJourneyDetail(true);
 
     if (completed && selectedTopic) {
       const allTasks = selectedTopic.tasks || [];
@@ -594,8 +673,48 @@ export default function LearningJourneyDetail() {
 
   const handleUpdateTopic = async (topicId, payload) => {
     if (!session) return;
+    const isNative = Capacitor.isNativePlatform();
+    if (!isNative && !getOnlineStatus()) {
+      setToast({
+        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const prevTopic = journeyData?.topics?.find((t) => t.id === topicId) || selectedTopic;
+    const wasTopicCompleted = prevTopic?.status === 'Completed' || prevTopic?.completion_progress === 100;
+    const isCompleting = payload?.status === 'Completed';
+    const isUncompleting = payload?.status && payload.status !== 'Completed' && wasTopicCompleted;
+    const cascadedTaskIds = isCompleting
+      ? (prevTopic?.tasks || []).filter((tk) => !tk.completed).map((tk) => tk.id)
+      : [];
+
+    // Instant optimistic cascade when marking topic Completed
+    if (isCompleting) {
+      setSelectedTopic((prev) => {
+        if (!prev || prev.id !== topicId) return prev;
+        const tasks = (prev.tasks || []).map((tk) => ({ ...tk, completed: true }));
+        return { ...prev, status: 'Completed', completion_progress: 100, tasks };
+      });
+      setJourneyData((prev) => {
+        if (!prev) return prev;
+        const nextTopics = (prev.topics || []).map((tp) => {
+          if (tp.id !== topicId) return tp;
+          const tasks = (tp.tasks || []).map((tk) => ({ ...tk, completed: true }));
+          return { ...tp, status: 'Completed', completion_progress: 100, tasks };
+        });
+        const jProg = computeJourneyProgress(prev.journey, nextTopics);
+        return {
+          ...prev,
+          topics: nextTopics,
+          journey: { ...prev.journey, status: jProg.status, completion_progress: jProg.pct },
+        };
+      });
+    }
+
     try {
-      await fetch('/api/learning?action=update_topic', {
+      const res = await fetch('/api/learning?action=update_topic', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -603,13 +722,59 @@ export default function LearningJourneyDetail() {
         },
         body: JSON.stringify({ id: topicId, ...payload })
       });
+      if (res.ok) {
+        const resJson = await res.json().catch(() => ({}));
+        if (user?.id && payload?.status) {
+          await updateCachedLearningTopicDone(user.id, topicId, payload.status, { journeyId: id });
+        }
+        if (isCompleting) {
+          window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
+            detail: {
+              targetType: 'learning_topic',
+              entityId: topicId,
+              journeyId: id,
+              journeyCompleted: resJson?.journey_status === 'Completed',
+              cascadedEntityIds: resJson?.cascaded_task_ids || cascadedTaskIds,
+            },
+          }));
+        } else if (isUncompleting) {
+          window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
+            detail: { targetType: 'learning_topic', entityId: topicId, journeyId: id },
+          }));
+        }
+        window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'learning' } }));
+        fetchJourneyDetail(true);
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setToast({ message: errJson.error || 'Failed to update topic.', type: 'error' });
+        fetchJourneyDetail(true);
+      }
     } catch (err) {
       console.error('Failed to update topic:', err);
+      if (isNative && user?.id && payload?.status) {
+        const queued = await enqueueOfflineAction(user.id, 'UPDATE_TOPIC', { id: topicId, status: payload.status });
+        if (queued) {
+          await updateCachedLearningTopicDone(user.id, topicId, payload.status, { journeyId: id });
+          if (isCompleting) {
+            window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
+              detail: { targetType: 'learning_topic', entityId: topicId, journeyId: id, cascadedEntityIds: cascadedTaskIds },
+            }));
+          } else if (isUncompleting) {
+            window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
+              detail: { targetType: 'learning_topic', entityId: topicId, journeyId: id },
+            }));
+          }
+          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+          setToast({ message: 'Saved offline. Changes will sync when reconnected.', type: 'info' });
+          return;
+        }
+      }
+      setToast({ message: 'Network error — failed to update topic.', type: 'error' });
     }
-    fetchJourneyDetail(true);
 
-    if (payload?.status === 'Completed') {
-      const targetTopic = journeyData?.topics?.find(t => t.id === topicId) || selectedTopic || { id: topicId, title: 'Topic' };
+    if (isCompleting) {
+      const targetTopic = prevTopic || { id: topicId, title: 'Topic' };
       checkAndPromptConnectedHabit(targetTopic);
     }
   };
@@ -723,6 +888,7 @@ export default function LearningJourneyDetail() {
   }
 
   const { journey, phases, unphasedTopics, topics, habitConnections } = journeyData;
+  const journeyPct = computeJourneyProgress(journey, topics).pct;
 
   return (
     <div className="space-y-6 page-enter pb-16">
@@ -846,12 +1012,12 @@ export default function LearningJourneyDetail() {
           <div>
             <div className="flex items-center justify-between text-slate-400 mb-1">
               <span>Overall Completion Progress</span>
-              <span className="font-bold text-teal-300">{journey.status === 'Completed' ? 100 : (journey.completion_progress ?? 0)}%</span>
+              <span className="font-bold text-teal-300">{journeyPct}%</span>
             </div>
             <div className="w-full h-2 bg-white/[0.05] rounded-full overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-[#178274] to-[#2dd4bf] rounded-full transition-all duration-300"
-                style={{ width: `${journey.status === 'Completed' ? 100 : (journey.completion_progress ?? 0)}%` }}
+                style={{ width: `${journeyPct}%` }}
               />
             </div>
           </div>

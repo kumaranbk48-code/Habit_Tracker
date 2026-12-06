@@ -735,17 +735,18 @@ test('Goal without milestones uses Open + Snooze (SW, native, utils) and Whole g
       ['open', 'snooze']
     );
 
-    // Whole goal WITH milestones -> ack_goal_day opens /goals and stops repeat rings today
+    // Whole goal WITH milestones -> confirm_goal (explicit ack_goal_day dismisses for today only)
     const storage = createMemoryStorage();
     const wholeGoalWithMs = {
       ...goalNoMs,
       id: 'rem-g-withms',
       goal_has_milestones: true,
     };
-    assert.equal(getReminderActionMode(wholeGoalWithMs, true), 'ack_goal_day');
+    assert.equal(getReminderActionMode(wholeGoalWithMs, true), 'confirm_goal');
 
     const ackRes = await executeReminderDone({
       reminder: wholeGoalWithMs,
+      modeOverride: 'ack_goal_day',
       hasMilestones: true,
       storage,
       todayYMD: '2026-05-10',

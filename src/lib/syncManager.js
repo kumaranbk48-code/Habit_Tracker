@@ -305,8 +305,33 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
               action.actionType === 'UPDATE_MILESTONE' ||
               action.actionType === 'UPDATE_TOPIC' ||
               action.actionType === 'UPDATE_JOURNEY' ||
-              action.actionType === 'UPDATE_REMINDER'
+              action.actionType === 'UPDATE_REMINDER' ||
+              action.actionType === 'TOGGLE_TASK'
             ) {
+              const targetType =
+                action.actionType === 'UPDATE_GOAL' || action.actionType === 'UPDATE_MILESTONE'
+                  ? 'goal'
+                  : action.actionType === 'UPDATE_TOPIC'
+                    ? 'learning_topic'
+                    : action.actionType === 'UPDATE_JOURNEY'
+                      ? 'learning_journey'
+                      : null;
+              const entityId = action.payload?.id || action.payload?.goal_id || action.payload?.milestone_id || action.payload?.topic_id || action.payload?.journey_id;
+              const isDone = action.payload?.status === 'Completed' || action.payload?.completed === true;
+              const isUndone = (action.payload?.status && action.payload.status !== 'Completed') || action.payload?.completed === false;
+              if (targetType && entityId && isDone) {
+                window.dispatchEvent(
+                  new CustomEvent('habittracker-entity-completed', {
+                    detail: { targetType, entityId, goalId: action.payload?.goal_id || null, source: 'offline-sync-goal' },
+                  })
+                );
+              } else if (targetType && entityId && isUndone) {
+                window.dispatchEvent(
+                  new CustomEvent('habittracker-entity-uncompleted', {
+                    detail: { targetType, entityId, goalId: action.payload?.goal_id || null, source: 'offline-sync-goal' },
+                  })
+                );
+              }
               window.dispatchEvent(
                 new CustomEvent('habittracker-stats-updated', { detail: { source: 'offline-sync-goal' } })
               );

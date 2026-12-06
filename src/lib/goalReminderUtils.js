@@ -194,16 +194,12 @@ export function isReminderTargetCompleted(reminder, completionSets = {}) {
  * - 'confirm_journey': Learning journey (Whole journey -> Open + Snooze -> in-app confirm card)
  */
 export function getReminderActionMode(reminder, goalHasMilestones = false) {
+  void goalHasMilestones;
   const type = String(reminder?.target_type || 'habit').toLowerCase();
   if (type === 'habit') return 'complete_habit';
   if (type === 'goal') {
     if (reminder?.milestone_id || reminder?.milestoneId) return 'complete_milestone';
-    const hasMs = Boolean(
-      goalHasMilestones ||
-      reminder?.goal_has_milestones ||
-      reminder?.hasMilestones
-    );
-    return hasMs ? 'ack_goal_day' : 'confirm_goal';
+    return 'confirm_goal';
   }
   if (type === 'learning_topic' || reminder?.topic_id || reminder?.topicId) {
     return 'complete_topic';

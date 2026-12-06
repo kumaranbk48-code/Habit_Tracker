@@ -146,8 +146,21 @@ function computeIdempotencyKey(userId, actionType, payload) {
   if (t === 'UPDATE_GOAL') {
     return `${u}:UPDATE_GOAL:${payload.id || payload.goal_id}`;
   }
+  if (t === 'UPDATE_MILESTONE') {
+    return `${u}:UPDATE_MILESTONE:${payload.id || payload.milestone_id}`;
+  }
+  if (t === 'UPDATE_TOPIC') {
+    return `${u}:UPDATE_TOPIC:${payload.id || payload.topic_id}`;
+  }
+  if (t === 'UPDATE_JOURNEY') {
+    return `${u}:UPDATE_JOURNEY:${payload.id || payload.journey_id}`;
+  }
   if (t === 'TOGGLE_TASK') {
-    return `${u}:TOGGLE_TASK:${payload.journey_id}:${payload.step_index}:${payload.task_index}`;
+    const taskKey = payload.id || payload.task_id || `${payload.journey_id}:${payload.step_index}:${payload.task_index}`;
+    return `${u}:TOGGLE_TASK:${taskKey}`;
+  }
+  if (t.startsWith('DELETE_')) {
+    return `${u}:${t}:${payload.id || payload.entityId || JSON.stringify(payload)}`;
   }
   return `${u}:${t}:${JSON.stringify(payload)}`;
 }

@@ -5,22 +5,138 @@ import { applyCors } from './cors.js';
 const createJourneyIdempotencyCache = new Map();
 const JOURNEY_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 
-function calculateTopicCompletion(topicId, tasks, topicStatus = null) {
-  if (topicStatus === 'Completed') return 100;
+export function calculateTopicCompletion(topicId, tasks, topicStatus = null) {
   const topicTasks = (tasks || []).filter(t => t.topic_id === topicId);
-  if (topicTasks.length === 0) return 0;
-  const done = topicTasks.filter(t => t.completed).length;
-  return Math.round((done / topicTasks.length) * 100);
+  if (topicTasks.length > 0) {
+    const done = topicTasks.filter(t => t.completed).length;
+    return Math.round((done / topicTasks.length) * 100);
+  }
+  return topicStatus === 'Completed' ? 100 : 0;
 }
 
-function calculateJourneyCompletion(journeyId, topics, tasks, journeyStatus = null) {
-  if (journeyStatus === 'Completed') return 100;
+export function isTopicEffectivelyCompleted(topic, tasks) {
+  if (!topic) return false;
+  const topicTasks = (tasks || []).filter(t => t.topic_id === topic.id);
+  if (topicTasks.length > 0) {
+    return topicTasks.every(t => Boolean(t.completed));
+  }
+  return topic.status === 'Completed';
+}
+
+export function calculateJourneyCompletion(journeyId, topics, tasks, journeyStatus = null) {
   const jTopics = (topics || []).filter(t => t.journey_id === journeyId);
-  if (jTopics.length === 0) return 0;
-  return Math.round(
-    jTopics.reduce((total, topic) => total + calculateTopicCompletion(topic.id, tasks, topic.status), 0) /
-      jTopics.length
-  );
+  if (jTopics.length > 0) {
+    return Math.round(
+      jTopics.reduce((total, topic) => total + calculateTopicCompletion(topic.id, tasks, topic.status), 0) /
+        jTopics.length
+    );
+  }
+  return journeyStatus === 'Completed' ? 100 : 0;
+}
+
+async function recomputeLearningHierarchy({ topicId = null, journeyId = null, userId, recomputeTopicFromTasks = true }) {
+  const now = new Date().toISOString();
+  let resolvedJourneyId = journeyId || null;
+  let topic_status;
+  let topic_pct;
+
+  if (topicId) {
+    const { data: topicRow } = await supabase
+      .from('learning_topics')
+      .select('id, journey_id, status')
+      .eq('id', topicId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (topicRow) {
+      resolvedJourneyId = resolvedJourneyId || topicRow.journey_id;
+      topic_status = topicRow.status;
+
+      if (recomputeTopicFromTasks) {
+        const { data: topicTasks, error: tkErr } = await supabase
+          .from('learning_tasks')
+          .select('id, completed')
+          .eq('topic_id', topicId)
+          .eq('user_id', userId);
+
+        if (tkErr) throw tkErr;
+
+        if (Array.isArray(topicTasks) && topicTasks.length > 0) {
+          const done = topicTasks.filter(t => t.completed).length;
+          topic_pct = Math.round((done / topicTasks.length) * 100);
+          const nextTopicStatus = done === topicTasks.length
+            ? 'Completed'
+            : (done > 0 || topicRow.status === 'Completed' || topicRow.status === 'In Progress'
+              ? 'In Progress'
+              : (topicRow.status || 'Not Started'));
+
+          const { error: updTopErr } = await supabase
+            .from('learning_topics')
+            .update({
+              status: nextTopicStatus,
+              completion_progress: topic_pct,
+              last_activity_at: now,
+            })
+            .eq('id', topicId)
+            .eq('user_id', userId);
+
+          if (updTopErr) throw updTopErr;
+          topic_status = nextTopicStatus;
+        } else {
+          topic_pct = topicRow.status === 'Completed' ? 100 : 0;
+        }
+      }
+    }
+  }
+
+  let journey_status;
+  let journey_pct;
+
+  if (resolvedJourneyId) {
+    const [jRes, tRes, tkRes] = await Promise.all([
+      supabase.from('learning_journeys').select('id, status').eq('id', resolvedJourneyId).eq('user_id', userId).maybeSingle(),
+      supabase.from('learning_topics').select('id, journey_id, status').eq('journey_id', resolvedJourneyId).eq('user_id', userId),
+      supabase.from('learning_tasks').select('id, topic_id, completed').eq('journey_id', resolvedJourneyId).eq('user_id', userId),
+    ]);
+
+    if (jRes.error) throw jRes.error;
+    if (tRes.error) throw tRes.error;
+    if (tkRes.error) throw tkRes.error;
+
+    const journeyRow = jRes.data;
+    const jTopics = tRes.data || [];
+    const jTasks = tkRes.data || [];
+
+    if (journeyRow) {
+      journey_status = journeyRow.status;
+      journey_pct = calculateJourneyCompletion(resolvedJourneyId, jTopics, jTasks, journeyRow.status);
+
+      if (jTopics.length > 0) {
+        const allTopicsCompleted = jTopics.every(t => t.status === 'Completed' && isTopicEffectivelyCompleted(t, jTasks));
+        const nextJourneyStatus = allTopicsCompleted
+          ? 'Completed'
+          : (journeyRow.status === 'Completed' ? 'Active' : journeyRow.status);
+
+        if (nextJourneyStatus !== journeyRow.status) {
+          const { error: updJErr } = await supabase
+            .from('learning_journeys')
+            .update({ status: nextJourneyStatus, updated_at: now })
+            .eq('id', resolvedJourneyId)
+            .eq('user_id', userId);
+
+          if (updJErr) throw updJErr;
+          journey_status = nextJourneyStatus;
+        }
+      }
+    }
+  }
+
+  return {
+    ...(topic_status !== undefined ? { topic_status } : {}),
+    ...(topic_pct !== undefined ? { topic_pct } : {}),
+    ...(journey_status !== undefined ? { journey_status } : {}),
+    ...(journey_pct !== undefined ? { journey_pct } : {}),
+  };
 }
 
 function calculateJourneyMastery(journeyId, topics) {
@@ -73,10 +189,7 @@ export default async function handler(req, res) {
           completion_progress: calculateJourneyCompletion(journey.id, topics, tasks, journey.status),
           understanding_progress: calculateJourneyMastery(journey.id, topics),
           topics_count: journeyTopics.length,
-          topics_completed: journeyTopics.filter(topic =>
-            topic.status === 'Completed' ||
-            calculateTopicCompletion(topic.id, tasks) === 100
-          ).length,
+          topics_completed: journeyTopics.filter(topic => isTopicEffectivelyCompleted(topic, tasks)).length,
           current_topic: (
             journeyTopics.find(topic => topic.status === 'In Progress') ||
             journeyTopics.find(topic => topic.status === 'Not Started') ||
@@ -153,10 +266,7 @@ export default async function handler(req, res) {
         stats: {
           streak,
           totalActiveDays: activityDates.size,
-          topicsCompleted: topics.filter(topic =>
-            topic.status === 'Completed' ||
-            calculateTopicCompletion(topic.id, tasks) === 100
-          ).length,
+          topicsCompleted: topics.filter(topic => isTopicEffectivelyCompleted(topic, tasks)).length,
           tasksCompleted: tasks.filter(task => task.completed).length,
           activeJourneysCount: activeJourneys.length
         }
@@ -492,7 +602,8 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to add topic in database' });
       }
 
-      return res.status(201).json(topic);
+      const hierarchy = await recomputeLearningHierarchy({ journeyId: journey_id, userId, recomputeTopicFromTasks: false });
+      return res.status(201).json({ ...topic, ...hierarchy });
     }
 
     // ── POST: Add Task ──────────────────────────────────────────────────────
@@ -538,7 +649,8 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to add task in database' });
       }
 
-      return res.status(201).json(task);
+      const hierarchy = await recomputeLearningHierarchy({ topicId: topic_id, journeyId: journey_id, userId });
+      return res.status(201).json({ ...task, ...hierarchy });
     }
 
     // ── PUT: Toggle Task ────────────────────────────────────────────────────
@@ -557,7 +669,7 @@ export default async function handler(req, res) {
         })
         .eq('id', id)
         .eq('user_id', userId)
-        .select('id, completed, completed_at')
+        .select('id, topic_id, journey_id, completed, completed_at')
         .single();
 
       if (error || !updated) {
@@ -565,7 +677,13 @@ export default async function handler(req, res) {
         return res.status(404).json({ error: 'Task not found or access denied' });
       }
 
-      return res.status(200).json({ ok: true, completed: completedValue });
+      const hierarchy = await recomputeLearningHierarchy({
+        topicId: updated.topic_id,
+        journeyId: updated.journey_id,
+        userId,
+      });
+
+      return res.status(200).json({ ok: true, id: updated.id, completed: completedValue, ...hierarchy });
     }
 
     // ── POST: Connect Habit ─────────────────────────────────────────────────
@@ -620,12 +738,52 @@ export default async function handler(req, res) {
       const { id: topicId, ...updates } = req.body || {};
       if (!topicId) return res.status(400).json({ error: 'Topic id is required' });
 
+      const { data: existingTopic, error: existingTopicErr } = await supabase
+        .from('learning_topics')
+        .select('id, journey_id, status')
+        .eq('id', topicId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (existingTopicErr) {
+        console.error('[/api/learning] update_topic lookup error:', existingTopicErr);
+        return res.status(500).json({ error: 'Failed to load topic before update' });
+      }
+      if (!existingTopic) return res.status(404).json({ error: 'Topic not found or access denied' });
+
       const allowedFields = ['title', 'description', 'priority', 'status', 'completion_progress', 'understanding_progress', 'estimated_duration', 'target_date', 'order_index'];
-      const payload = { last_activity_at: new Date().toISOString() };
+      const now = new Date().toISOString();
+      const payload = { last_activity_at: now };
       for (const f of allowedFields) {
         if (updates[f] !== undefined) payload[f] = updates[f];
       }
-      if (payload.status === 'Completed' && payload.completion_progress === undefined) {
+
+      let cascaded_task_ids = [];
+      if (payload.status === 'Completed') {
+        const { data: topicTasks, error: taskFetchErr } = await supabase
+          .from('learning_tasks')
+          .select('id, completed')
+          .eq('topic_id', topicId)
+          .eq('user_id', userId);
+
+        if (taskFetchErr) {
+          console.error('[/api/learning] update_topic tasks lookup error:', taskFetchErr);
+          return res.status(500).json({ error: 'Failed to load subtasks for topic completion' });
+        }
+
+        cascaded_task_ids = (topicTasks || []).filter(t => !t.completed).map(t => t.id);
+        if (cascaded_task_ids.length > 0) {
+          const { error: taskUpdateErr } = await supabase
+            .from('learning_tasks')
+            .update({ completed: true, completed_at: now })
+            .in('id', cascaded_task_ids)
+            .eq('user_id', userId);
+
+          if (taskUpdateErr) {
+            console.error('[/api/learning] update_topic tasks cascade error:', taskUpdateErr);
+            return res.status(500).json({ error: 'Failed to complete topic subtasks' });
+          }
+        }
         payload.completion_progress = 100;
       }
 
@@ -642,7 +800,19 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to update topic' });
       }
 
-      return res.status(200).json(data);
+      const hierarchy = await recomputeLearningHierarchy({
+        topicId,
+        journeyId: existingTopic.journey_id,
+        userId,
+        recomputeTopicFromTasks: payload.status !== 'Completed',
+      });
+
+      return res.status(200).json({
+        ...data,
+        previous_status: existingTopic.status,
+        cascaded_task_ids,
+        ...hierarchy,
+      });
     }
 
     // ── PUT: Update Journey ─────────────────────────────────────────────────
@@ -650,10 +820,75 @@ export default async function handler(req, res) {
       const { id: journeyId, ...updates } = req.body || {};
       if (!journeyId) return res.status(400).json({ error: 'Journey id is required' });
 
+      const { data: existingJourney, error: existingJourneyErr } = await supabase
+        .from('learning_journeys')
+        .select('id, status')
+        .eq('id', journeyId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (existingJourneyErr) {
+        console.error('[/api/learning] update_journey lookup error:', existingJourneyErr);
+        return res.status(500).json({ error: 'Failed to load journey before update' });
+      }
+      if (!existingJourney) return res.status(404).json({ error: 'Journey not found or access denied' });
+
+      const now = new Date().toISOString();
       const allowedFields = ['title', 'description', 'personal_goal', 'category', 'icon', 'target_date', 'status'];
-      const payload = { updated_at: new Date().toISOString() };
+      const payload = { updated_at: now };
       for (const f of allowedFields) {
         if (updates[f] !== undefined) payload[f] = updates[f];
+      }
+
+      let cascaded_topic_ids = [];
+      let previous_topic_statuses = [];
+      let cascaded_task_ids = [];
+
+      if (payload.status === 'Completed') {
+        const [topicsRes, tasksRes] = await Promise.all([
+          supabase.from('learning_topics').select('id, status').eq('journey_id', journeyId).eq('user_id', userId),
+          supabase.from('learning_tasks').select('id, completed').eq('journey_id', journeyId).eq('user_id', userId),
+        ]);
+
+        if (topicsRes.error || tasksRes.error) {
+          console.error('[/api/learning] update_journey cascade lookup error:', topicsRes.error || tasksRes.error);
+          return res.status(500).json({ error: 'Failed to load journey items for completion' });
+        }
+
+        const jTopics = topicsRes.data || [];
+        const jTasks = tasksRes.data || [];
+
+        previous_topic_statuses = jTopics
+          .filter(t => t.status !== 'Completed')
+          .map(t => ({ id: t.id, previousStatus: t.status || 'In Progress' }));
+        cascaded_topic_ids = previous_topic_statuses.map(x => x.id);
+        cascaded_task_ids = jTasks.filter(t => !t.completed).map(t => t.id);
+
+        if (cascaded_task_ids.length > 0) {
+          const { error: tkCascadeErr } = await supabase
+            .from('learning_tasks')
+            .update({ completed: true, completed_at: now })
+            .in('id', cascaded_task_ids)
+            .eq('user_id', userId);
+
+          if (tkCascadeErr) {
+            console.error('[/api/learning] update_journey tasks cascade error:', tkCascadeErr);
+            return res.status(500).json({ error: 'Failed to complete journey subtasks' });
+          }
+        }
+
+        if (jTopics.length > 0) {
+          const { error: topCascadeErr } = await supabase
+            .from('learning_topics')
+            .update({ status: 'Completed', completion_progress: 100, last_activity_at: now })
+            .in('id', jTopics.map(t => t.id))
+            .eq('user_id', userId);
+
+          if (topCascadeErr) {
+            console.error('[/api/learning] update_journey topics cascade error:', topCascadeErr);
+            return res.status(500).json({ error: 'Failed to complete journey topics' });
+          }
+        }
       }
 
       const { data, error } = await supabase
@@ -669,7 +904,13 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to update journey' });
       }
 
-      return res.status(200).json(data);
+      return res.status(200).json({
+        ...data,
+        previous_status: existingJourney.status,
+        cascaded_topic_ids,
+        previous_topic_statuses,
+        cascaded_task_ids,
+      });
     }
 
     // ── POST: Add Resource ──────────────────────────────────────────────────
@@ -744,6 +985,20 @@ export default async function handler(req, res) {
       const targetTable = tableByType[type];
       if (!targetTable) return res.status(400).json({ error: 'Invalid delete type' });
 
+      let parentTopicId = null;
+      let parentJourneyId = null;
+      if (type === 'task' || type === 'topic') {
+        const selectCols = type === 'task' ? 'topic_id, journey_id' : 'journey_id';
+        const { data: existingItem } = await supabase
+          .from(targetTable)
+          .select(selectCols)
+          .eq('id', id)
+          .eq('user_id', userId)
+          .maybeSingle();
+        parentTopicId = existingItem?.topic_id || null;
+        parentJourneyId = existingItem?.journey_id || null;
+      }
+
       const { data: deleted, error } = await supabase
         .from(targetTable)
         .delete()
@@ -758,7 +1013,16 @@ export default async function handler(req, res) {
 
       if (!deleted?.length) return res.status(404).json({ error: 'Learning item not found or access denied' });
 
-      return res.status(200).json({ ok: true });
+      const hierarchy = (type === 'task' || type === 'topic')
+        ? await recomputeLearningHierarchy({
+            topicId: parentTopicId,
+            journeyId: parentJourneyId,
+            userId,
+            recomputeTopicFromTasks: type === 'task',
+          })
+        : {};
+
+      return res.status(200).json({ ok: true, ...hierarchy });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });

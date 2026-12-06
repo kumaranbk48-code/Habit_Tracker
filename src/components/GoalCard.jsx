@@ -6,6 +6,7 @@ import {
   Bell, PauseCircle, Play
 } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { computeGoalProgress } from '../lib/completionProgress';
 
 const statusColors = {
   Pending: 'bg-[#f5ecdb] text-[#8a5a24] dark:bg-[#3a2c14] dark:text-[#dcb579] border border-[#c99a52]/40',
@@ -80,18 +81,10 @@ export default function GoalCard({
   const remainingVal = hasQuantity ? Math.max(0, targetVal - currentVal) : 0;
   const dailyNeeded = (hasQuantity && daysLeft > 0) ? (remainingVal / daysLeft).toFixed(1) : 0;
 
-  // Percentage complete
-  let pct = 0;
-  if (milestones.length > 0) {
-    const doneMilestones = milestones.filter((m) => m.completed).length;
-    pct = Math.round((doneMilestones / milestones.length) * 100);
-  } else if (hasQuantity && totalDiff > 0) {
-    pct = Math.min(100, Math.round(((currentVal - startVal) / totalDiff) * 100));
-  } else if (goal.status === 'Completed') {
-    pct = 100;
-  } else if (goal.status === 'In Progress') {
-    pct = 50;
-  }
+  const goalProgress = computeGoalProgress(goal, milestones);
+  const pct = goalProgress.pct;
+  const effectiveStatus = goalProgress.hasChildren ? goalProgress.status : (goal.status || 'Pending');
+  const isGoalCompleted = effectiveStatus === 'Completed';
 
   const handleMilestoneAdd = async () => {
     const title = newTitle.trim();
@@ -159,7 +152,7 @@ export default function GoalCard({
           >
             <Bell size={15} />
           </button>
-          {onToggleHold && goal.status !== 'Completed' && (
+          {onToggleHold && !isGoalCompleted && (
             <button
               onClick={() => onToggleHold(goal.id, goal.status)}
               className={`w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
@@ -191,12 +184,12 @@ export default function GoalCard({
 
       {/* Status & Pace Badge row */}
       <div className="flex flex-wrap items-center gap-2 mb-4">
-        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${statusColors[goal.status] || 'bg-slate-100 text-slate-600'}`}>
-          {goal.status}
+        <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${statusColors[effectiveStatus] || 'bg-slate-100 text-slate-600'}`}>
+          {effectiveStatus}
         </span>
 
         {/* Quick Put on Hold / Resume pill button */}
-        {goal.status !== 'Completed' && onToggleHold && (
+        {!isGoalCompleted && onToggleHold && (
           <button
             type="button"
             onClick={() => onToggleHold(goal.id, goal.status)}
@@ -219,7 +212,7 @@ export default function GoalCard({
           </button>
         )}
 
-        {goalType === 'Target' && hasQuantity && goal.status !== 'Completed' && (
+        {goalType === 'Target' && hasQuantity && !isGoalCompleted && pct < 100 && (
           <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
             isAhead
               ? 'bg-[#e3f3ee] text-[#2f6b5c] dark:bg-[#1c3a32] dark:text-[#7fd1b9] border border-[#2f6b5c]/40'
@@ -267,13 +260,13 @@ export default function GoalCard({
         </div>
 
         {/* Target metrics extra details */}
-        {hasQuantity && daysLeft > 0 && goal.status !== 'Completed' && (
+        {hasQuantity && daysLeft > 0 && !isGoalCompleted && pct < 100 && (
           <div className="flex items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 pt-1">
             <span>Needed: {dailyNeeded} {unit}/day</span>
             <span>{daysLeft} days remaining</span>
           </div>
         )}
-        {!hasQuantity && daysLeft > 0 && goal.status !== 'Completed' && (
+        {!hasQuantity && daysLeft > 0 && !isGoalCompleted && (
           <div className="flex items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 pt-1">
             <span>Target due in {daysLeft} days</span>
           </div>
@@ -299,7 +292,7 @@ export default function GoalCard({
       )}
 
       {/* Mark Complete button for goals that are not completed */}
-      {goal.status !== 'Completed' && onMarkComplete && (
+      {!isGoalCompleted && onMarkComplete && (
         <div className="mb-4">
           <button
             type="button"
@@ -313,7 +306,7 @@ export default function GoalCard({
       )}
 
       {/* Completed state indicator with Undo button */}
-      {goal.status === 'Completed' && onMarkComplete && (
+      {isGoalCompleted && onMarkComplete && (
         <div className="mb-4 flex items-center justify-between p-2.5 bg-[#e3f3ee] dark:bg-[#1c3a32] rounded-xl border border-[#2f6b5c]/20 dark:border-[#7fd1b9]/20">
           <div className="flex items-center gap-2">
             <CheckCircle2 size={15} className="text-[#2f6b5c] dark:text-[#7fd1b9]" />

@@ -24,6 +24,14 @@ import {
   shouldCallHabitTrackingForTakeoverAction,
   upsertAlarmQueueItem,
 } from '../lib/alarmQueueUtils';
+import { getReminderActionMode } from '../lib/goalReminderUtils';
+import {
+  acknowledgeReminderForDate,
+  executeReminderDone,
+  fetchUnfinishedChildrenSummary,
+  formatCascadeConfirmMessage,
+} from '../lib/goalReminderActions';
+import { getOnlineStatus } from '../lib/networkStatus';
 
 const BATCH_SIZE = 3;
 
@@ -61,9 +69,30 @@ export default function AlarmTakeoverModal() {
   const [completedAnim, setCompletedAnim] = useState(false);
   const [muted, setMuted] = useState(isAlarmMuted());
   const [batchProgress, setBatchProgress] = useState({}); // { [queueKey]: 'done' | 'skipped' | 'dismissed' }
+  const [nonHabitCascadeMsg, setNonHabitCascadeMsg] = useState(null);
+  const [nonHabitError, setNonHabitError] = useState(null);
+  const [nonHabitSummary, setNonHabitSummary] = useState(null);
   const snoozeTimersRef = useRef([]);
 
   const activeAlarm = alarmQueue[0] || null;
+
+  useEffect(() => {
+    setNonHabitCascadeMsg(null);
+    setNonHabitError(null);
+    setNonHabitSummary(null);
+    if (!activeAlarm || activeAlarm.isHabit || !activeAlarm.reminder) return;
+    const mode = getReminderActionMode(activeAlarm.reminder, Boolean(activeAlarm.hasMilestones));
+    if (mode !== 'confirm_goal' && mode !== 'confirm_journey') return;
+    let cancelled = false;
+    fetchUnfinishedChildrenSummary({ reminder: activeAlarm.reminder, session })
+      .then((summary) => {
+        if (!cancelled) setNonHabitSummary(summary);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAlarm, session]);
 
   // Manage looping alarm audio playback
   useEffect(() => {
@@ -407,9 +436,71 @@ export default function AlarmTakeoverModal() {
   // Dismiss Goal / Learning alarm card without marking complete or calling /api/tracking
   const handleDismissNonHabit = async () => {
     if (!activeAlarm || loading) return;
+    if (activeAlarm.reminderId) {
+      acknowledgeReminderForDate(activeAlarm.reminderId);
+    }
     stopAlarmSound();
     await stopNativeAlarm().catch(() => {});
     popActiveAlarm();
+  };
+
+  // Mark Done on a non-habit alarm (never calls habit /api/tracking)
+  const handleMarkDoneNonHabit = async (bypassCascadeCheck = false) => {
+    if (!activeAlarm || activeAlarm.isHabit || loading) return;
+    const remObj = activeAlarm.reminder || {
+      id: activeAlarm.reminderId,
+      target_type: activeAlarm.targetType,
+      goal_id: activeAlarm.targetType === 'goal' ? activeAlarm.entityId : null,
+      milestone_id: activeAlarm.milestoneId || null,
+      journey_id: activeAlarm.journeyId || null,
+      topic_id: activeAlarm.topicId || null,
+      hasMilestones: Boolean(activeAlarm.hasMilestones),
+    };
+    const mode = getReminderActionMode(remObj, Boolean(activeAlarm.hasMilestones));
+    if (!bypassCascadeCheck && !nonHabitCascadeMsg && (mode === 'confirm_goal' || mode === 'confirm_journey')) {
+      const summary = nonHabitSummary || (await fetchUnfinishedChildrenSummary({ reminder: remObj, session }));
+      const msg = formatCascadeConfirmMessage(mode, summary);
+      if (msg) {
+        setNonHabitSummary(summary);
+        setNonHabitError(null);
+        setNonHabitCascadeMsg(msg);
+        return;
+      }
+    }
+
+    setLoading(true);
+    setNonHabitError(null);
+    stopAlarmSound();
+    await stopNativeAlarm().catch(() => {});
+
+    try {
+      const res = await executeReminderDone({
+        reminder: remObj,
+        modeOverride: mode,
+        session,
+        isNativePlatform: isNative,
+        isOnline: getOnlineStatus(),
+        hasMilestones: Boolean(activeAlarm.hasMilestones),
+      });
+      if (res?.ok) {
+        fireSmall();
+        if (res.toast) {
+          window.dispatchEvent(
+            new CustomEvent('habittracker-reminder-toast', {
+              detail: { toast: res.toast, undoData: res.undoData || null },
+            })
+          );
+        }
+        setNonHabitCascadeMsg(null);
+        popActiveAlarm();
+      } else {
+        setNonHabitError(res?.error || 'Could not update completion.');
+      }
+    } catch {
+      setNonHabitError('Network error while marking complete.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   // Snooze handler (+10 min) - stops sound/vibration, dismisses screen, schedules 10m alert
@@ -1209,14 +1300,59 @@ export default function AlarmTakeoverModal() {
             )}
 
             <div className="mt-2 flex flex-col gap-2.5">
-              <button
-                onClick={handleOpenNonHabit}
-                disabled={loading}
-                className="w-full py-4 px-6 rounded-2xl bg-[#138a78] hover:bg-[#0f766e] active:scale-[0.98] text-white font-extrabold text-base shadow-lg shadow-[#138a78]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-              >
-                <ExternalLink size={18} />
-                <span>Open</span>
-              </button>
+              {nonHabitError && (
+                <p className="text-xs text-red-400 bg-red-950/40 border border-red-800/50 rounded-xl px-3 py-2 text-center">
+                  {nonHabitError}
+                </p>
+              )}
+
+              {nonHabitCascadeMsg ? (
+                <div className="p-3.5 rounded-2xl bg-[#141d26] border border-teal-500/35 space-y-3">
+                  <p className="text-xs sm:text-sm font-semibold text-white text-center">
+                    {nonHabitCascadeMsg}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNonHabitCascadeMsg(null)}
+                      disabled={loading}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#0e151c] border border-white/[0.08] text-slate-300 hover:text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMarkDoneNonHabit(true)}
+                      disabled={loading}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#138a78] hover:bg-[#0f766e] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {loading ? 'Saving...' : 'Continue'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleMarkDoneNonHabit(false)}
+                    disabled={loading}
+                    className="w-full py-4 px-4 rounded-2xl bg-[#138a78] hover:bg-[#0f766e] active:scale-[0.98] text-white font-extrabold text-sm sm:text-base shadow-lg shadow-[#138a78]/25 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <Check size={18} strokeWidth={3} />
+                    <span>{loading ? 'Saving...' : 'Mark Done'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenNonHabit}
+                    disabled={loading}
+                    className="w-full py-4 px-4 rounded-2xl bg-[#141d26] hover:bg-[#1a2530] border border-white/[0.08] active:scale-[0.98] text-slate-200 hover:text-white font-bold text-sm sm:text-base transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <ExternalLink size={17} />
+                    <span>Open</span>
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2.5">
                 <button
@@ -1233,9 +1369,10 @@ export default function AlarmTakeoverModal() {
                   onClick={handleDismissNonHabit}
                   disabled={loading}
                   className="w-full py-3 px-4 rounded-xl bg-[#141d26] hover:bg-[#1a2530] border border-white/[0.08] active:scale-[0.98] text-slate-300 hover:text-white font-semibold text-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  title="Not finished, just dismiss for today"
                 >
                   <X size={14} />
-                  <span>Dismiss</span>
+                  <span>Not finished, just dismiss for today</span>
                 </button>
               </div>
             </div>
