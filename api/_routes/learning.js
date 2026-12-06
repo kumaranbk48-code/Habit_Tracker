@@ -942,10 +942,15 @@ export default async function handler(req, res) {
     }
 
     // ── POST: Add Note ──────────────────────────────────────────────────────
+    const MAX_NOTE_LENGTH = 10000;
     if (req.method === 'POST' && action === 'add_note') {
       const { journey_id, topic_id, content } = req.body || {};
-      if (!journey_id || !content?.trim()) {
+      const trimmedContent = typeof content === 'string' ? content.trim() : '';
+      if (!journey_id || !trimmedContent) {
         return res.status(400).json({ error: 'journey_id and content are required' });
+      }
+      if (trimmedContent.length > MAX_NOTE_LENGTH) {
+        return res.status(400).json({ error: `Note content must be ${MAX_NOTE_LENGTH} characters or less` });
       }
 
       const { data, error } = await supabase
@@ -954,7 +959,7 @@ export default async function handler(req, res) {
           user_id: userId,
           journey_id,
           topic_id: topic_id || null,
-          content: content.trim()
+          content: trimmedContent
         })
         .select()
         .single();
@@ -965,6 +970,42 @@ export default async function handler(req, res) {
       }
 
       return res.status(201).json(data);
+    }
+
+    // ── PUT: Update Note ────────────────────────────────────────────────────
+    if (req.method === 'PUT' && action === 'update_note') {
+      const { id: noteId, content } = req.body || {};
+      if (!noteId) {
+        return res.status(400).json({ error: 'Note id is required' });
+      }
+      const trimmedContent = typeof content === 'string' ? content.trim() : '';
+      if (!trimmedContent) {
+        return res.status(400).json({ error: 'Note content cannot be empty' });
+      }
+      if (trimmedContent.length > MAX_NOTE_LENGTH) {
+        return res.status(400).json({ error: `Note content must be ${MAX_NOTE_LENGTH} characters or less` });
+      }
+
+      const { data, error } = await supabase
+        .from('learning_notes')
+        .update({
+          content: trimmedContent,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', noteId)
+        .eq('user_id', userId)
+        .select()
+        .maybeSingle();
+
+      if (error) {
+        console.error('[/api/learning] update_note error:', error);
+        return res.status(500).json({ error: 'Failed to update note' });
+      }
+      if (!data) {
+        return res.status(404).json({ error: 'Note not found or access denied' });
+      }
+
+      return res.status(200).json(data);
     }
 
     // ── DELETE: Delete Journey, Phase, Topic, Task, Resource, Note ──────────

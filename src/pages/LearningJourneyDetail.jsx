@@ -20,6 +20,7 @@ import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offl
 import { computeTopicProgress, computeJourneyProgress } from '../lib/completionProgress';
 import { updateCachedLearningTopicDone, updateCachedTaskToggled } from '../lib/goalReminderActions';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { addLearningNote, editLearningNote, deleteLearningNote } from '../lib/learningNotesActions';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
@@ -629,20 +630,22 @@ export default function LearningJourneyDetail() {
   };
 
   const handleDeleteNote = async (noteId) => {
-    if (!session) return;
-    try {
-      await fetch('/api/learning', {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({ id: noteId, type: 'note' })
-      });
-    } catch (err) {
-      console.error('Failed to delete note:', err);
+    const res = await deleteLearningNote({
+      journeyId: id,
+      noteId,
+      session,
+      isOnline: getOnlineStatus(),
+      currentDetail: journeyData,
+    });
+    if (!res.ok) {
+      setToast({ message: res.error, type: 'error' });
+      return res;
     }
+    setSelectedTopic((prev) => (prev ? { ...prev, notes: (prev.notes || []).filter((n) => n.id !== noteId) } : prev));
+    if (res.nextDetail) setJourneyData(res.nextDetail);
+    setToast({ message: 'Note deleted', type: 'success' });
     fetchJourneyDetail(true);
+    return res;
   };
 
   const checkAndPromptConnectedHabit = async (targetTopic) => {
@@ -928,20 +931,51 @@ export default function LearningJourneyDetail() {
   };
 
   const handleAddNote = async (topicId, content) => {
-    if (!session || !id) return;
-    try {
-      await fetch('/api/learning?action=add_note', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({ journey_id: id, topic_id: topicId, content })
-      });
-    } catch (err) {
-      console.error('Failed to add note:', err);
+    const res = await addLearningNote({
+      journeyId: id,
+      topicId,
+      content,
+      session,
+      isOnline: getOnlineStatus(),
+      currentDetail: journeyData,
+    });
+    if (!res.ok) {
+      setToast({ message: res.error, type: 'error' });
+      return res;
     }
+    setSelectedTopic((prev) =>
+      prev && prev.id === topicId
+        ? { ...prev, notes: [res.note, ...(prev.notes || [])] }
+        : prev
+    );
+    if (res.nextDetail) setJourneyData(res.nextDetail);
+    setToast({ message: 'Note saved', type: 'success' });
     fetchJourneyDetail(true);
+    return res;
+  };
+
+  const handleEditNote = async (noteId, content) => {
+    const res = await editLearningNote({
+      journeyId: id,
+      noteId,
+      content,
+      session,
+      isOnline: getOnlineStatus(),
+      currentDetail: journeyData,
+    });
+    if (!res.ok) {
+      setToast({ message: res.error, type: 'error' });
+      return res;
+    }
+    setSelectedTopic((prev) =>
+      prev
+        ? { ...prev, notes: (prev.notes || []).map((n) => (n.id === noteId ? { ...n, ...res.note } : n)) }
+        : prev
+    );
+    if (res.nextDetail) setJourneyData(res.nextDetail);
+    setToast({ message: 'Note updated', type: 'success' });
+    fetchJourneyDetail(true);
+    return res;
   };
 
   const handleConnectHabit = async (journeyId, habitId) => {
@@ -1187,9 +1221,10 @@ export default function LearningJourneyDetail() {
         onUpdateTopic={handleUpdateTopic}
         onAddResource={handleAddResource}
         onAddNote={handleAddNote}
+        onEditNote={handleEditNote}
         onDeleteResource={handleDeleteResource}
         onDeleteNote={handleDeleteNote}
-        onDeleteTopic={handleDeleteTopic}
+        onDeleteTopic={(topicId) => handleDeleteTopic(topicId, true)}
       />
 
       <HabitConnectionModal

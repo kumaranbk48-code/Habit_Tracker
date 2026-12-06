@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import Modal from '../Modal';
+import ConfirmDialog from '../ConfirmDialog';
 import CustomSelect from '../CustomSelect';
 import ContextualInfo from './ContextualInfo';
 import {
   CheckSquare, Square, Plus, Link, FileText, Sparkles, Sliders,
-  Trash2, ExternalLink, Globe, Video, BookOpen, Layers, CheckCircle
+  Trash2, Pencil, ExternalLink, Globe, Video, BookOpen, Layers, CheckCircle
 } from 'lucide-react';
 
 export default function TopicWorkspaceModal({
@@ -18,6 +19,7 @@ export default function TopicWorkspaceModal({
   onUpdateTopic,
   onAddResource,
   onAddNote,
+  onEditNote,
   onDeleteResource,
   onDeleteNote,
   onDeleteTopic
@@ -28,6 +30,14 @@ export default function TopicWorkspaceModal({
   const [resourceUrl, setResourceUrl] = useState('');
   const [resourceType, setResourceType] = useState('Website');
   const [noteContent, setNoteContent] = useState('');
+  const [savingAddNote, setSavingAddNote] = useState(false);
+  const [addNoteError, setAddNoteError] = useState('');
+  const [editingNoteId, setEditingNoteId] = useState(null);
+  const [editNoteText, setEditNoteText] = useState('');
+  const [savingEditNote, setSavingEditNote] = useState(false);
+  const [editNoteError, setEditNoteError] = useState('');
+  const [confirmState, setConfirmState] = useState(null); // { type: 'topic' | 'note', id: string }
+  const [confirmLoading, setConfirmLoading] = useState(false);
   const [masteryValue, setMasteryValue] = useState(0);
 
   useEffect(() => {
@@ -35,6 +45,14 @@ export default function TopicWorkspaceModal({
       setMasteryValue(topic.understanding_progress || 0);
     }
   }, [topic]);
+
+  useEffect(() => {
+    setEditingNoteId(null);
+    setEditNoteText('');
+    setEditNoteError('');
+    setAddNoteError('');
+    setConfirmState(null);
+  }, [topic?.id]);
 
   if (!isOpen || !topic) return null;
 
@@ -57,11 +75,74 @@ export default function TopicWorkspaceModal({
     setResourceUrl('');
   };
 
-  const handleAddNoteSubmit = (e) => {
+  const handleAddNoteSubmit = async (e) => {
     e.preventDefault();
-    if (!noteContent.trim()) return;
-    onAddNote(topic.id, noteContent.trim());
-    setNoteContent('');
+    const trimmed = noteContent.trim();
+    if (!trimmed || savingAddNote) return;
+    setSavingAddNote(true);
+    setAddNoteError('');
+    try {
+      const res = await onAddNote(topic.id, trimmed);
+      if (res && res.ok === false) {
+        setAddNoteError(res.error || 'Failed to save note.');
+      } else {
+        setNoteContent('');
+      }
+    } catch (err) {
+      setAddNoteError(err?.message || 'Failed to save note.');
+    } finally {
+      setSavingAddNote(false);
+    }
+  };
+
+  const startEditNote = (note) => {
+    setEditingNoteId(note.id);
+    setEditNoteText(note.content || '');
+    setEditNoteError('');
+  };
+
+  const cancelEditNote = () => {
+    setEditingNoteId(null);
+    setEditNoteText('');
+    setEditNoteError('');
+  };
+
+  const handleSaveEditNote = async (note) => {
+    const trimmed = editNoteText.trim();
+    if (!trimmed || trimmed === (note.content || '').trim() || savingEditNote) return;
+    if (!onEditNote) return;
+    setSavingEditNote(true);
+    setEditNoteError('');
+    try {
+      const res = await onEditNote(note.id, trimmed);
+      if (res && res.ok === false) {
+        setEditNoteError(res.error || 'Failed to update note.');
+      } else {
+        setEditingNoteId(null);
+        setEditNoteText('');
+      }
+    } catch (err) {
+      setEditNoteError(err?.message || 'Failed to update note.');
+    } finally {
+      setSavingEditNote(false);
+    }
+  };
+
+  const handleConfirmDialogAction = async () => {
+    if (!confirmState || confirmLoading) return;
+    setConfirmLoading(true);
+    try {
+      if (confirmState.type === 'topic' && onDeleteTopic) {
+        await onDeleteTopic(topic.id);
+        setConfirmState(null);
+        onClose();
+      } else if (confirmState.type === 'note' && onDeleteNote) {
+        await onDeleteNote(confirmState.id);
+        setConfirmState(null);
+      }
+    } finally {
+      setConfirmLoading(false);
+    }
   };
 
   const handleMasteryChange = (val) => {
@@ -96,56 +177,51 @@ export default function TopicWorkspaceModal({
           />
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-2">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setActiveTab('tasks')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                activeTab === 'tasks'
-                  ? 'bg-[#3d7a75] text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
-              }`}
-            >
-              <CheckSquare size={14} /> Tasks ({tasks.length})
-            </button>
-            <button
-              onClick={() => setActiveTab('resources')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                activeTab === 'resources'
-                  ? 'bg-[#3d7a75] text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
-              }`}
-            >
-              <Link size={14} /> Resources ({resources.length})
-            </button>
-            <button
-              onClick={() => setActiveTab('notes')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                activeTab === 'notes'
-                  ? 'bg-[#3d7a75] text-white shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
-              }`}
-            >
-              <FileText size={14} /> Personal Notes ({notes.length})
-            </button>
-          </div>
-
-          {onDeleteTopic && (
-            <button
-              type="button"
-              onClick={() => {
-                if (confirm('Are you sure you want to delete this topic?')) {
-                  onDeleteTopic(topic.id);
-                  onClose();
-                }
-              }}
-              className="text-xs font-semibold text-red-500 hover:text-red-600 dark:text-red-400 px-2.5 py-1.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-1 transition-colors cursor-pointer"
-              title="Delete this topic"
-            >
-              <Trash2 size={13} /> Delete Topic
-            </button>
-          )}
+        {/* Navigation Tabs (3 equal-width non-wrapping tabs) */}
+        <div role="tablist" className="grid grid-cols-3 gap-1.5 sm:gap-2 border-b border-gray-100 dark:border-gray-800 pb-2.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'tasks'}
+            onClick={() => setActiveTab('tasks')}
+            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              activeTab === 'tasks'
+                ? 'bg-[#3d7a75] text-white shadow-sm'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
+            }`}
+          >
+            <CheckSquare size={14} className="flex-shrink-0" />
+            <span>Tasks ({tasks.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'resources'}
+            onClick={() => setActiveTab('resources')}
+            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              activeTab === 'resources'
+                ? 'bg-[#3d7a75] text-white shadow-sm'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
+            }`}
+          >
+            <Link size={14} className="flex-shrink-0" />
+            <span>Resources ({resources.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'notes'}
+            onClick={() => setActiveTab('notes')}
+            className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              activeTab === 'notes'
+                ? 'bg-[#3d7a75] text-white shadow-sm'
+                : 'text-gray-600 dark:text-gray-300 hover:bg-[#eef2f4] dark:hover:bg-[#222b33]'
+            }`}
+          >
+            <FileText size={14} className="flex-shrink-0" />
+            <span className="sm:hidden">Notes ({notes.length})</span>
+            <span className="hidden sm:inline">Personal Notes ({notes.length})</span>
+          </button>
         </div>
 
         {/* TAB 1: TASKS CHECKLIST */}
@@ -183,7 +259,7 @@ export default function TopicWorkspaceModal({
                       ) : (
                         <Square size={18} className="text-gray-400 flex-shrink-0" />
                       )}
-                      <span className={`text-xs ${task.completed ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-800 dark:text-gray-200 font-medium'}`}>
+                      <span className={`text-xs opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200 font-medium'}`}>
                         {task.title}
                       </span>
                     </div>
@@ -306,34 +382,102 @@ export default function TopicWorkspaceModal({
                 onChange={e => setNoteContent(e.target.value)}
                 className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white resize-none"
               />
+              {addNoteError && (
+                <p className="text-xs text-red-500 dark:text-red-400">{addNoteError}</p>
+              )}
               <button
                 type="submit"
-                className="text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-colors flex items-center gap-1"
+                disabled={savingAddNote || !noteContent.trim()}
+                className="text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-colors flex items-center gap-1 disabled:opacity-50 cursor-pointer"
               >
-                <Plus size={14} /> Save Note
+                <Plus size={14} /> {savingAddNote ? 'Saving...' : 'Save Note'}
               </button>
             </form>
 
             <div className="space-y-2 max-h-60 overflow-y-auto">
               {notes.length > 0 ? (
-                notes.map(note => (
-                  <div key={note.id} className="p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl relative group">
-                    <p className="text-xs text-gray-800 dark:text-gray-200 whitespace-pre-wrap leading-relaxed">
-                      {note.content}
-                    </p>
-                    <div className="text-[10px] text-gray-400 mt-2 flex items-center justify-between">
-                      <span>{new Date(note.created_at).toLocaleDateString()}</span>
-                      {onDeleteNote && (
-                        <button
-                          onClick={() => onDeleteNote(note.id)}
-                          className="text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                notes.map((note) => {
+                  const isEditingThis = editingNoteId === note.id;
+                  const trimmedEdit = editNoteText.trim();
+                  const isUnchangedOrEmpty = !trimmedEdit || trimmedEdit === (note.content || '').trim();
+                  const isEdited = Boolean(
+                    note.updated_at &&
+                    note.created_at &&
+                    new Date(note.updated_at).getTime() > new Date(note.created_at).getTime()
+                  );
+                  return (
+                    <div key={note.id} className="p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl space-y-2">
+                      {isEditingThis ? (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={3}
+                            value={editNoteText}
+                            onChange={(e) => setEditNoteText(e.target.value)}
+                            className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white resize-none"
+                          />
+                          {editNoteError && (
+                            <p className="text-xs text-red-500 dark:text-red-400">{editNoteError}</p>
+                          )}
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={savingEditNote}
+                              onClick={cancelEditNote}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isUnchangedOrEmpty || savingEditNote}
+                              onClick={() => handleSaveEditNote(note)}
+                              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#3d7a75] hover:bg-[#2f5f5b] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {savingEditNote ? 'Saving...' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <p className="text-xs text-gray-800 dark:text-gray-200 whitespace-pre-wrap leading-relaxed break-words">
+                            {note.content}
+                          </p>
+                          <div className="text-[10px] text-gray-400 flex items-center justify-between gap-2 pt-1">
+                            <span>
+                              {isEdited
+                                ? `edited ${new Date(note.updated_at).toLocaleDateString()}`
+                                : new Date(note.created_at).toLocaleDateString()}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              {onEditNote && (
+                                <button
+                                  type="button"
+                                  aria-label="Edit note"
+                                  onClick={() => startEditNote(note)}
+                                  className="min-w-[36px] min-h-[36px] w-9 h-9 flex items-center justify-center rounded-lg text-gray-400 hover:text-[#5fae9e] hover:bg-teal-500/10 transition-colors cursor-pointer"
+                                  title="Edit note"
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                              )}
+                              {onDeleteNote && (
+                                <button
+                                  type="button"
+                                  aria-label="Delete note"
+                                  onClick={() => setConfirmState({ type: 'note', id: note.id })}
+                                  className="min-w-[36px] min-h-[36px] w-9 h-9 flex items-center justify-center rounded-lg text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] hover:bg-red-500/10 transition-colors cursor-pointer"
+                                  title="Delete note"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </>
                       )}
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ) : (
                 <div className="text-center py-6 text-gray-400 dark:text-gray-500 text-xs">
                   No personal notes written yet. Keep your notes organized for quick reference.
@@ -342,7 +486,38 @@ export default function TopicWorkspaceModal({
             </div>
           </div>
         )}
+
+        {/* DANGER ZONE: visible below all tabs */}
+        {onDeleteTopic && (
+          <div className="pt-4 mt-4 border-t border-gray-200 dark:border-gray-800 space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+              Danger zone
+            </p>
+            <button
+              type="button"
+              onClick={() => setConfirmState({ type: 'topic', id: topic.id })}
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-red-500/40 text-red-500 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Trash2 size={14} /> Delete Topic
+            </button>
+          </div>
+        )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        onClose={() => { if (!confirmLoading) setConfirmState(null); }}
+        onConfirm={handleConfirmDialogAction}
+        title={confirmState?.type === 'note' ? 'Delete Note' : 'Delete Topic'}
+        message={
+          confirmState?.type === 'note'
+            ? "Delete this note? This can't be undone."
+            : "Delete this topic? Its tasks, resources, notes and reminders will be deleted too. This can't be undone."
+        }
+        cancelLabel="Cancel"
+        confirmLabel="Delete"
+        loading={confirmLoading}
+      />
     </Modal>
   );
 }

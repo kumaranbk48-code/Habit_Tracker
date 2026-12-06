@@ -229,7 +229,7 @@ export default function JourneyTimelineView({
                           ) : (
                             <Square size={16} className="text-gray-400 flex-shrink-0" />
                           )}
-                          <span className={`text-xs truncate ${task.completed ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-800 dark:text-gray-200'}`}>
+                          <span className={`text-xs truncate opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
                             {task.title}
                           </span>
                         </div>
