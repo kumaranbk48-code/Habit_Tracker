@@ -10,7 +10,8 @@ import BadgeGrid from '../components/BadgeGrid';
 import Modal from '../components/Modal';
 import UserAvatar from '../components/UserAvatar';
 import { motion } from 'framer-motion';
-import { calculateXP, checkNewBadges } from '../hooks/useGamification';
+import { calculateXP, checkNewBadges, getLevelInfo } from '../hooks/useGamification';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   isNative,
   getAlarmPermissionStatus,
@@ -25,6 +26,8 @@ export default function Profile() {
   const [unlockedIds, setUnlockedIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [badgesLoading, setBadgesLoading] = useState(true);
+  const [badgesError, setBadgesError] = useState(false);
   const [savingName, setSavingName] = useState(false);
   const [editNameModal, setEditNameModal] = useState(false);
   const [helpModal, setHelpModal] = useState(false);
@@ -116,6 +119,8 @@ export default function Profile() {
   const fetchProfileData = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
+    setBadgesLoading(true);
+    setBadgesError(false);
     try {
       const { data: { session } = {} } = await supabase.auth.getSession();
       if (!session) {
@@ -142,21 +147,29 @@ export default function Profile() {
 
       let earned = [];
       if (achRes && achRes.ok) {
-        earned = (await achRes.json()).map(a => a.badge_id);
+        const achJson = await achRes.json();
+        earned = Array.isArray(achJson) ? achJson.map(a => a.badge_id) : [];
+      } else {
+        setBadgesError(true);
       }
 
       if (statsData) {
         const newBadges = checkNewBadges(statsData, earned);
         const allUnlocked = [...new Set([...earned, ...newBadges])];
         setUnlockedIds(allUnlocked);
+        if (allUnlocked.length > 0 && achRes && !achRes.ok) {
+          setBadgesError(false);
+        }
       } else {
         setUnlockedIds(earned);
       }
     } catch (e) {
       console.error('Failed to fetch profile stats', e);
       setLoadError(true);
+      setBadgesError(true);
     } finally {
       setLoading(false);
+      setBadgesLoading(false);
     }
   }, []);
 
@@ -259,7 +272,7 @@ export default function Profile() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `HabiZ_Full_Archive_${new Date().toISOString().split('T')[0]}.json`;
+      a.download = `HabiZ_Full_Archive_${formatLocalYMD()}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
@@ -304,10 +317,14 @@ export default function Profile() {
   const totalCompletions = dashStats?.totalAllTimeCompletions || 0;
   const joinedDate = user?.created_at ? new Date(user.created_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : 'Recent';
 
-  // Level & XP values
-  const currentLevel = Math.max(1, Math.floor(xp / 100) + 1);
-  const currentLevelXP = xp % 100;
-  const levelTitle = currentLevel === 1 ? 'Beginner' : currentLevel === 2 ? 'Apprentice' : currentLevel === 3 ? 'Adept' : 'Master';
+  // Level & XP values — shared single source of truth with Dashboard
+  const levelInfo = getLevelInfo(xp);
+  const currentLevel = levelInfo.current.level;
+  const levelTitle = levelInfo.current.title;
+  const currentLevelXP = levelInfo.xpIntoLevel;
+  const nextLevelXPNeeded = levelInfo.xpNeeded;
+  const levelProgressPct = levelInfo.progress;
+  const xpToNextLevel = levelInfo.next ? Math.max(0, levelInfo.next.xpRequired - xp) : 0;
 
   return (
     <div className="space-y-6 page-enter pb-12">
@@ -465,12 +482,14 @@ export default function Profile() {
 
           <div className="p-3 rounded-2xl bg-white/[0.03] border border-white/[0.05]">
             <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Badges Unlocked</div>
-            {dashStats ? (
+            {badgesLoading ? (
+              <div className="h-6 w-16 bg-white/10 rounded-lg animate-pulse mt-1" />
+            ) : dashStats && !badgesError ? (
               <div className="text-lg sm:text-xl font-black text-white mt-0.5 flex items-center gap-1">
                 <span>{unlockedIds.length}</span>
                 <span className="text-xs font-normal text-slate-400">achievements 🎖️</span>
               </div>
-            ) : loadError ? (
+            ) : (badgesError || loadError) ? (
               <div className="text-lg sm:text-xl font-bold text-slate-500 mt-0.5">--</div>
             ) : (
               <div className="h-6 w-16 bg-white/10 rounded-lg animate-pulse mt-1" />
@@ -488,15 +507,21 @@ export default function Profile() {
                   <span>{levelTitle}</span>
                 </span>
                 <span className="text-slate-400">
-                  <span className="text-teal-300 font-mono font-bold">{currentLevelXP}</span>
-                  <span className="text-slate-500"> / 100 XP</span>
+                  {levelInfo.next ? (
+                    <>
+                      <span className="text-teal-300 font-mono font-bold">{currentLevelXP}</span>
+                      <span className="text-slate-500"> / {nextLevelXPNeeded} XP ({xpToNextLevel} XP to next level)</span>
+                    </>
+                  ) : (
+                    <span className="text-teal-300 font-mono font-bold">{xp} XP • Max Level</span>
+                  )}
                 </span>
               </div>
 
               <div className="w-full h-2.5 rounded-full bg-slate-900/80 border border-white/[0.06] overflow-hidden p-0.5">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#178274] via-[#2dd4bf] to-emerald-400 transition-all duration-700 shadow-[0_0_12px_rgba(45,212,191,0.4)]"
-                  style={{ width: `${Math.min(100, Math.max(5, currentLevelXP))}%` }}
+                  style={{ width: `${Math.min(100, Math.max(levelProgressPct > 0 ? 5 : 0, levelProgressPct))}%` }}
                 />
               </div>
             </>
@@ -750,6 +775,9 @@ export default function Profile() {
       <BadgeGrid
         unlockedIds={unlockedIds}
         newlyUnlocked={[]}
+        loading={badgesLoading || loading}
+        error={badgesError || (loadError && !dashStats)}
+        onRetry={fetchProfileData}
         categoryStreaks={{
           dailyStreak: dashStats?.currentStreak || 0,
           weeklyStreak: Math.floor((dashStats?.currentStreak || 0) / 7),

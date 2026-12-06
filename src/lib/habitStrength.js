@@ -11,7 +11,9 @@
  * Result is a bounded score between 0% and 100%.
  */
 
-export function calculateHabitStrength(habitId, trackingLogs, days = 30) {
+import { formatLocalYMD } from './goalReminderUtils.js';
+
+export function calculateHabitStrength(habitId, trackingLogs, days = 30, referenceDate = new Date()) {
   if (!habitId || !Array.isArray(trackingLogs)) return 0;
 
   // Build a set or map of completion dates for this habit
@@ -24,13 +26,12 @@ export function calculateHabitStrength(habitId, trackingLogs, days = 30) {
   let strength = 0;
   const decayFactor = 0.92; // Half-life of approx 8.3 days
 
-  const now = new Date();
-  
-  // Iterate from `days` ago up to today
+  const now = referenceDate instanceof Date ? new Date(referenceDate.getTime()) : new Date();
+
+  // Iterate from `days` ago up to today using local calendar dates
   for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const dateStr = formatLocalYMD(d);
 
     const isCompleted = completedDates.has(dateStr);
 

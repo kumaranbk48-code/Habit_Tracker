@@ -43,7 +43,7 @@ async function recomputeLearningHierarchy({ topicId = null, journeyId = null, us
   if (topicId) {
     const { data: topicRow } = await supabase
       .from('learning_topics')
-      .select('id, journey_id, status')
+      .select('id, journey_id, status, completion_progress')
       .eq('id', topicId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -83,7 +83,9 @@ async function recomputeLearningHierarchy({ topicId = null, journeyId = null, us
           if (updTopErr) throw updTopErr;
           topic_status = nextTopicStatus;
         } else {
-          topic_pct = topicRow.status === 'Completed' ? 100 : 0;
+          topic_pct = topicRow.status === 'Completed'
+            ? 100
+            : (Number(topicRow.completion_progress) || 0);
         }
       }
     }
@@ -740,7 +742,7 @@ export default async function handler(req, res) {
 
       const { data: existingTopic, error: existingTopicErr } = await supabase
         .from('learning_topics')
-        .select('id, journey_id, status')
+        .select('id, journey_id, status, completion_progress')
         .eq('id', topicId)
         .eq('user_id', userId)
         .maybeSingle();
@@ -759,6 +761,8 @@ export default async function handler(req, res) {
       }
 
       let cascaded_task_ids = [];
+      const wasCompletedOrFull =
+        existingTopic.status === 'Completed' || Number(existingTopic.completion_progress) === 100;
       if (payload.status === 'Completed') {
         const { data: topicTasks, error: taskFetchErr } = await supabase
           .from('learning_tasks')
@@ -785,6 +789,32 @@ export default async function handler(req, res) {
           }
         }
         payload.completion_progress = 100;
+      } else if (payload.status && payload.status !== 'Completed' && wasCompletedOrFull) {
+        if (updates.completion_progress === undefined) {
+          payload.completion_progress = 0;
+        }
+        const { data: topicTasks, error: tkUndoErr } = await supabase
+          .from('learning_tasks')
+          .select('id, completed')
+          .eq('topic_id', topicId)
+          .eq('user_id', userId);
+
+        if (tkUndoErr) {
+          console.error('[/api/learning] update_topic undo tasks lookup error:', tkUndoErr);
+          return res.status(500).json({ error: 'Failed to inspect subtasks during undo' });
+        }
+
+        if (Array.isArray(topicTasks) && topicTasks.length > 0 && topicTasks.every(t => t.completed)) {
+          const { error: tkResetErr } = await supabase
+            .from('learning_tasks')
+            .update({ completed: false, completed_at: null })
+            .in('id', topicTasks.map(t => t.id))
+            .eq('user_id', userId);
+          if (tkResetErr) {
+            console.error('[/api/learning] update_topic undo tasks reset error:', tkResetErr);
+            return res.status(500).json({ error: 'Failed to reopen topic subtasks' });
+          }
+        }
       }
 
       const { data, error } = await supabase

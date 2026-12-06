@@ -6,7 +6,7 @@ import {
   CheckCircle2, XCircle, Clock, Info
 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { calculateMonthlyAnalytics, isHabitScheduledOnDate, getHabitStartDateStr } from '../lib/calendarLogic';
+import { calculateMonthlyAnalytics, isHabitScheduledOnDate, getHabitStartDateStr, getHabitArchivedDateStr } from '../lib/calendarLogic';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import HabizLoader from '../components/HabizLoader';
 
@@ -33,7 +33,7 @@ export default function CalendarPage() {
     try {
       const authHeaders = { headers: { Authorization: `Bearer ${session.access_token}` } };
       const [habitsRes, trackingRes, dashRes] = await Promise.all([
-        fetchAllPaginated('/api/habits', authHeaders),
+        fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
         fetchAllPaginated('/api/tracking', authHeaders),
         fetch('/api/dashboard', authHeaders),
       ]);
@@ -127,7 +127,7 @@ export default function CalendarPage() {
     return map;
   }, [trackingLogs]);
 
-  // Habits scheduled on selected day (never display habits on dates prior to creation)
+  // Habits scheduled on selected day (never display habits before creation, or after archive date)
   const habitsOnSelectedDay = useMemo(() => {
     return habits.filter(h => {
       if (h.is_archived) return false;
@@ -135,9 +135,16 @@ export default function CalendarPage() {
       if (startDate && selectedDayStr < startDate) {
         return false;
       }
+      const archivedDate = getHabitArchivedDateStr(h);
+      if (archivedDate) {
+        if (selectedDayStr > archivedDate) return false;
+        if (selectedDayStr === archivedDate && trackingMap.get(`${h.id}_${selectedDayStr}`) !== true) {
+          return false;
+        }
+      }
       return isHabitScheduledOnDate(h, selectedDayStr);
     });
-  }, [habits, selectedDayStr]);
+  }, [habits, selectedDayStr, trackingMap]);
 
   const completedOnSelectedDayCount = useMemo(() => {
     return habitsOnSelectedDay.filter(h => trackingMap.get(`${h.id}_${selectedDayStr}`) === true).length;
@@ -303,15 +310,33 @@ export default function CalendarPage() {
                 <div className="space-y-2.5">
                   {habitsOnSelectedDay.map(h => {
                     const isDone = trackingMap.get(`${h.id}_${selectedDayStr}`) === true;
+                    const isDeleted = Boolean(h.archived_at);
                     return (
                       <div
                         key={h.id}
-                        className="habiz-panel-subtle p-3.5 rounded-2xl flex items-center justify-between gap-3 border border-white/[0.06] bg-black/20"
+                        className={`habiz-panel-subtle p-3.5 rounded-2xl flex items-center justify-between gap-3 border ${
+                          isDeleted
+                            ? 'border-white/[0.04] bg-white/[0.015] opacity-60 cursor-default select-none'
+                            : 'border-white/[0.06] bg-black/20'
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
-                          <h4 className={`text-xs font-bold truncate ${isDone ? 'text-teal-300' : 'text-white'}`}>
-                            {h.habit_name}
-                          </h4>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h4 className={`text-xs font-bold truncate ${
+                              isDeleted
+                                ? 'text-slate-400'
+                                : isDone
+                                ? 'text-teal-300'
+                                : 'text-white'
+                            }`}>
+                              {h.habit_name}
+                            </h4>
+                            {isDeleted && (
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800/80 text-slate-400 border border-white/10 flex-shrink-0">
+                                Deleted
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[10px] text-slate-400 mt-0.5">
                             {h.category} • {h.time_of_day === 'morning' ? 'Morning' : h.time_of_day === 'afternoon' ? 'Afternoon' : h.time_of_day === 'evening' ? 'Evening' : 'Anytime'}
                           </p>

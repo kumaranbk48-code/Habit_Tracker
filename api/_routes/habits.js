@@ -24,25 +24,45 @@ export default async function handler(req, res) {
         ? rawOffset
         : (Number.isFinite(rawPage) && rawPage > 0 ? (rawPage - 1) * limit : 0);
 
-      const { data, error, count } = await supabase
+      const includeArchived = req.query?.includeArchived === 'true' || req.query?.includeArchived === '1';
+
+      let query = supabase
         .from('habits')
         .select('*', { count: 'exact' })
-        .eq('user_id', user_id)
-        .order('created_at', { ascending: false })
-        .range(offset, offset + limit - 1);
+        .eq('user_id', user_id);
+      if (!includeArchived && typeof query.is === 'function') {
+        query = query.is('archived_at', null);
+      }
+      query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
+
+      let { data, error, count } = await query;
+
+      if (!includeArchived && error && (error.code === 'PGRST204' || error.code === '42703' || String(error.message || '').includes('archived_at'))) {
+        const fallback = await supabase
+          .from('habits')
+          .select('*', { count: 'exact' })
+          .eq('user_id', user_id)
+          .order('created_at', { ascending: false })
+          .range(offset, offset + limit - 1);
+        data = fallback.data;
+        error = fallback.error;
+        count = fallback.count;
+      }
 
       if (error) {
         console.error('[/api/habits] GET error:', error);
         return res.status(500).json({ error: 'Failed to retrieve habits' });
       }
 
+      const visibleRows = includeArchived ? (data ?? []) : (data ?? []).filter((h) => !h.archived_at);
+
       if (count !== null && count !== undefined) {
-        res.setHeader('X-Total-Count', String(count));
+        res.setHeader('X-Total-Count', String(includeArchived ? count : visibleRows.length));
         res.setHeader('X-Limit', String(limit));
         res.setHeader('X-Offset', String(offset));
       }
 
-      const sanitized = (data ?? []).map(h => ({
+      const sanitized = visibleRows.map(h => ({
         ...h,
         color: isOldBlue(h.color) ? '#3d7a75' : h.color,
       }));
@@ -109,6 +129,22 @@ export default async function handler(req, res) {
     if (req.method === 'PUT') {
       const { id, habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, status, season_id } = req.body ?? {};
       if (!id) return res.status(400).json({ error: 'id is required for update' });
+
+      const { data: existingHabit, error: existingErr } = await supabase
+        .from('habits')
+        .select('*')
+        .eq('id', id)
+        .eq('user_id', user_id)
+        .maybeSingle();
+
+      if (existingErr) {
+        console.error('[/api/habits] PUT lookup error:', existingErr);
+        return res.status(500).json({ error: 'Failed to verify habit' });
+      }
+      if (!existingHabit) return res.status(404).json({ error: 'Habit not found or access denied' });
+      if (existingHabit.archived_at) {
+        return res.status(400).json({ error: 'Deleted habit cannot be edited or resumed.' });
+      }
 
       if (habit_name !== undefined && (!habit_name.trim() || habit_name.trim().length > 150)) {
         return res.status(400).json({ error: 'habit_name must be between 1 and 150 characters' });
@@ -179,18 +215,21 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to clean up habit reminders' });
       }
 
-      const { error } = await supabase
+      const archivedAt = new Date().toISOString();
+      const { data: archivedRow, error } = await supabase
         .from('habits')
-        .delete()
+        .update({ archived_at: archivedAt })
         .eq('id', id)
-        .eq('user_id', user_id);
+        .eq('user_id', user_id)
+        .select()
+        .maybeSingle();
 
       if (error) {
-        console.error('[/api/habits] DELETE error:', error);
-        return res.status(500).json({ error: 'Failed to delete habit' });
+        console.error('[/api/habits] DELETE archive error:', error);
+        return res.status(500).json({ error: 'Failed to archive habit' });
       }
 
-      return res.status(200).json({ ok: true });
+      return res.status(200).json({ ok: true, archived_at: archivedRow?.archived_at || archivedAt });
     }
 
     return res.status(405).json({ error: 'Method not allowed' });

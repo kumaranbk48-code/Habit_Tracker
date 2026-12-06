@@ -84,7 +84,7 @@ export default function GoalCard({
   const goalProgress = computeGoalProgress(goal, milestones);
   const pct = goalProgress.pct;
   const effectiveStatus = goalProgress.hasChildren ? goalProgress.status : (goal.status || 'Pending');
-  const isGoalCompleted = effectiveStatus === 'Completed';
+  const isGoalCompleted = effectiveStatus === 'Completed' || goal.status === 'Completed';
 
   const handleMilestoneAdd = async () => {
     const title = newTitle.trim();

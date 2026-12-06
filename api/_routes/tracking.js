@@ -69,14 +69,31 @@ export default async function handler(req, res) {
       }
 
       // Verify habit belongs to this user
-      const { data: habit, error: habitErr } = await supabase
+      let { data: habit, error: habitErr } = await supabase
         .from('habits')
-        .select('tracking_type, target_quantity')
+        .select('tracking_type, target_quantity, status, archived_at')
         .eq('id', habit_id)
         .eq('user_id', user_id)
         .maybeSingle();
 
+      if (habitErr && (habitErr.code === 'PGRST204' || habitErr.code === '42703' || String(habitErr.message || '').includes('archived_at'))) {
+        const fallback = await supabase
+          .from('habits')
+          .select('tracking_type, target_quantity, status')
+          .eq('id', habit_id)
+          .eq('user_id', user_id)
+          .maybeSingle();
+        habit = fallback.data;
+        habitErr = fallback.error;
+      }
+
       if (habitErr || !habit) return res.status(404).json({ error: 'Habit not found or access denied' });
+      if (habit.archived_at) {
+        return res.status(400).json({ error: 'Habit has been deleted and cannot be completed.' });
+      }
+      if (habit.status === 'paused') {
+        return res.status(400).json({ error: 'Habit is paused. Resume it before logging completions.' });
+      }
 
       const { data: existing } = await supabase
         .from('habit_tracking')

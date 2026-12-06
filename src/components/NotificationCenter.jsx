@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { getReminderRoutineWindow } from '../lib/reminderWindow';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   Bell, Check, X, Target, GraduationCap, Flame, AlertTriangle,
   Clock, ArrowRight, Sparkles, CheckCircle2, ChevronRight
@@ -53,7 +54,7 @@ export default function NotificationCenter() {
       ]);
 
       const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
+      const todayStr = formatLocalYMD(now);
       const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       const currentDay = dayNames[now.getDay()];
 

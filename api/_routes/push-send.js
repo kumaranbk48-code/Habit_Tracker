@@ -80,6 +80,7 @@ export function isPushReminderHabitPaused(reminder) {
   const type = String(reminder.target_type || 'habit').toLowerCase();
   const targetsHabit = type === 'habit' || Boolean(reminder.habit_id);
   if (!targetsHabit) return false;
+  if (reminder.habits?.archived_at) return true;
   return String(reminder.habits?.status || '').toLowerCase() === 'paused';
 }
 
@@ -97,13 +98,13 @@ export default async function handler(req, res) {
   try {
     const now = new Date();
 
-    const buildReminderQuery = (withMilestones) => () =>
+    const buildReminderQuery = (withExtended = true) => () =>
       supabase
         .from('reminders')
-        .select(withMilestones
+        .select(withExtended
           ? `
             *,
-            habits(id, habit_name, status),
+            habits(id, habit_name, status, archived_at),
             goals(id, goal_name, target_date, status),
             goal_milestones:milestone_id(id, title, completed, goal_id),
             learning_journeys:journey_id(id, title, target_date, status),

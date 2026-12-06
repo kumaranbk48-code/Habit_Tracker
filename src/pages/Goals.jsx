@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
 import GoalCard from '../components/GoalCard';
 import CustomSelect from '../components/CustomSelect';
@@ -18,6 +19,8 @@ import { updateCachedGoalDone, updateCachedMilestoneDone } from '../lib/goalRemi
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
+import { resolveGoalProgressUpdate } from '../lib/goalProgressUtils';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 function getLocalGoalsMeta(userId) {
   if (!userId) return {};
@@ -44,20 +47,21 @@ export default function Goals() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [toast, setToast] = useState(null);
+  const [confirmState, setConfirmState] = useState(null);
   const [formLoading, setFormLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState('All');
 
   const [form, setForm] = useState({
     goal_name: '',
-    target_date: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+    target_date: formatLocalYMD(new Date(Date.now() + 30 * 86400000)),
     status: 'Pending',
     goal_type: 'Target',
     start_value: '',
     current_value: '',
     target_value: '',
     unit: '',
-    start_date: new Date().toISOString().split('T')[0],
+    start_date: formatLocalYMD(),
     bad_habit: false,
   });
 
@@ -90,7 +94,7 @@ export default function Goals() {
           current_value: meta.current_value !== undefined ? meta.current_value : (g.current_value !== undefined && g.current_value !== null ? g.current_value : 0),
           start_value: meta.start_value !== undefined ? meta.start_value : (g.start_value !== undefined && g.start_value !== null ? g.start_value : 0),
           unit: meta.unit !== undefined ? meta.unit : (g.unit || ''),
-          start_date: meta.start_date || g.start_date || (g.created_at ? g.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
+          start_date: meta.start_date || g.start_date || (g.created_at ? formatLocalYMD(new Date(g.created_at)) : formatLocalYMD()),
           bad_habit: meta.bad_habit !== undefined ? meta.bad_habit : (g.bad_habit !== undefined ? g.bad_habit : false),
         };
       });
@@ -154,14 +158,14 @@ export default function Goals() {
       || (['Target', 'Project', 'Average', 'Habit'].includes(activeFilter) ? activeFilter : 'Target');
     setForm({
       goal_name: '',
-      target_date: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+      target_date: formatLocalYMD(new Date(Date.now() + 30 * 86400000)),
       status: 'Pending',
       goal_type: defaultGenre,
       start_value: '',
       current_value: '',
       target_value: '',
       unit: '',
-      start_date: new Date().toISOString().split('T')[0],
+      start_date: formatLocalYMD(),
       bad_habit: false,
     });
     setModalOpen(true);
@@ -178,7 +182,7 @@ export default function Goals() {
       current_value: goal.current_value !== null && goal.current_value !== undefined ? goal.current_value : '',
       target_value: goal.target_value !== null && goal.target_value !== undefined ? goal.target_value : '',
       unit: goal.unit || '',
-      start_date: goal.start_date || (goal.created_at ? goal.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
+      start_date: goal.start_date || (goal.created_at ? formatLocalYMD(new Date(goal.created_at)) : formatLocalYMD()),
       bad_habit: Boolean(goal.bad_habit),
     });
     setModalOpen(true);
@@ -237,8 +241,7 @@ export default function Goals() {
     }
   };
 
-  const handleDelete = async (id) => {
-    if (!confirm('Delete this goal?')) return;
+  const executeDeleteGoal = async (id) => {
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -314,7 +317,20 @@ export default function Goals() {
     }
   };
 
-  const handleUpdateProgress = async (id, newValue) => {
+  const handleDelete = (id) => {
+    const target = goals.find((g) => g.id === id);
+    setConfirmState({
+      type: 'delete_goal',
+      goalId: id,
+      title: `Delete "${target?.goal_name || 'Goal'}"?`,
+      message: 'This removes the goal, its milestones, and any linked goal reminders.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete Goal',
+      destructive: true,
+    });
+  };
+
+  const handleUpdateProgress = async (id, newValue, options = {}) => {
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -326,8 +342,27 @@ export default function Goals() {
 
     const targetGoal = goals.find((g) => g.id === id);
     if (!targetGoal) return;
-    const isCompleted = targetGoal && targetGoal.target_value && Number(newValue) >= Number(targetGoal.target_value);
-    const newStatus = isCompleted ? 'Completed' : 'In Progress';
+    const { needsConfirm, nextStatus: newStatus } = resolveGoalProgressUpdate({
+      goal: targetGoal,
+      newValue,
+      confirmedReopen: Boolean(options?.confirmedReopen),
+    });
+
+    if (needsConfirm) {
+      setConfirmState({
+        type: 'reopen_goal',
+        goalId: id,
+        newValue,
+        title: 'Reopen Completed Goal?',
+        message: 'This will reopen the goal as In Progress. Continue?',
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Reopen',
+        destructive: false,
+      });
+      return;
+    }
+
+    const isCompleted = newStatus === 'Completed';
 
     // Instant optimistic update
     setGoals((prev) => prev.map((g) => g.id === id ? { ...g, current_value: Number(newValue), status: newStatus } : g));
@@ -694,7 +729,7 @@ export default function Goals() {
     }
   };
 
-  const handleDeleteMilestone = async (id) => {
+  const executeDeleteMilestone = async (id) => {
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -749,6 +784,19 @@ export default function Goals() {
       restoreMilestone();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     }
+  };
+
+  const handleDeleteMilestone = (id) => {
+    const target = milestones.find((m) => m.id === id);
+    setConfirmState({
+      type: 'delete_milestone',
+      milestoneId: id,
+      title: `Delete "${target?.title || 'Milestone'}"?`,
+      message: 'This removes the milestone and any reminders attached to it.',
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
   };
 
   const milestonesByGoal = {};
@@ -1230,6 +1278,27 @@ export default function Goals() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title}
+        message={confirmState?.message}
+        cancelLabel={confirmState?.cancelLabel || 'Cancel'}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        destructive={Boolean(confirmState?.destructive)}
+        onClose={() => setConfirmState(null)}
+        onConfirm={() => {
+          const pending = confirmState;
+          setConfirmState(null);
+          if (pending?.type === 'reopen_goal') {
+            handleUpdateProgress(pending.goalId, pending.newValue, { confirmedReopen: true });
+          } else if (pending?.type === 'delete_goal') {
+            executeDeleteGoal(pending.goalId);
+          } else if (pending?.type === 'delete_milestone') {
+            executeDeleteMilestone(pending.milestoneId);
+          }
+        }}
+      />
 
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
     </div>

@@ -12,6 +12,7 @@ import {
   formatDDMonYYYY,
   getDeadlineFireDateYMD,
   isReminderDeadlineInvalidated,
+  isReminderHabitArchived,
   isReminderHabitPaused,
   isReminderTargetCompleted,
   validateReminderDeadline,
@@ -30,6 +31,11 @@ import {
   getReminderRoutineWindow,
   getRoutineWindow,
 } from '../lib/reminderWindow';
+import {
+  DUPLICATE_REMINDER_MESSAGE,
+  findDuplicateReminder,
+  dedupeRemindersForDisplay,
+} from '../lib/reminderDedupe';
 import { hasSeenAlarmPermissionPrompt } from '../lib/alarmPermissionPrompt';
 import {
   Plus, Pencil, Trash2, Bell, BellOff, BellRing, AlertCircle, ShieldCheck,
@@ -261,8 +267,8 @@ export default function Reminders() {
 
       if (seq !== fetchSeqRef.current) return;
 
-      const r = Array.isArray(data) ? data : [];
-      const h = Array.isArray(habitsData) ? habitsData : [];
+      const r = (Array.isArray(data) ? data : []).filter((rem) => !isReminderHabitArchived(rem));
+      const h = (Array.isArray(habitsData) ? habitsData : []).filter((item) => !item.archived_at);
       const g = Array.isArray(goalsData) ? goalsData : [];
       const mList = Array.isArray(milestonesData) ? milestonesData : [];
       const j = learningData?.journeys || (Array.isArray(learningData) ? learningData : []);
@@ -336,7 +342,7 @@ export default function Reminders() {
           if (seq !== fetchSeqRef.current) return;
           if (Array.isArray(cachedMs)) setMilestones(cachedMs);
           if (cached && Array.isArray(cached)) {
-            setReminders(cached);
+            setReminders(cached.filter((rem) => !isReminderHabitArchived(rem)));
             setFetchError('');
             return;
           }
@@ -648,6 +654,16 @@ export default function Reminders() {
         is_alarm: Boolean(form.is_alarm),
       };
 
+      const candidateForDup = {
+        ...payload,
+        ...(editing ? { notification_status: editing.notification_status || 'Active' } : {}),
+      };
+      if (findDuplicateReminder(candidateForDup, reminders, editing?.id)) {
+        setFormError(DUPLICATE_REMINDER_MESSAGE);
+        setToast({ message: DUPLICATE_REMINDER_MESSAGE, type: 'error' });
+        return;
+      }
+
       const selectedMsObj = milestones.find((m) => m.id === form.milestone_id);
 
       // CRITICAL: Schedule directly with Android AlarmManager / LocalNotifications immediately on Save tap
@@ -926,17 +942,23 @@ export default function Reminders() {
     if (type === 'Weekends') setForm({ ...form, days_of_week: ['Sat', 'Sun'] });
   };
 
+  // Deduplicate exact identical reminders in display without mutating DB rows,
+  // and never display reminders belonging to deleted (archived) habits
+  const displayReminders = dedupeRemindersForDisplay(
+    reminders.filter((rem) => !isReminderHabitArchived(rem))
+  );
+
   // Counts for Category Tabs
-  const habitRemindersCount = reminders.filter(r => !r.target_type || r.target_type === 'habit').length;
-  const goalRemindersCount = reminders.filter(r => r.target_type === 'goal').length;
-  const learningRemindersCount = reminders.filter(r => r.target_type === 'learning_journey' || r.target_type === 'learning_topic').length;
+  const habitRemindersCount = displayReminders.filter(r => !r.target_type || r.target_type === 'habit').length;
+  const goalRemindersCount = displayReminders.filter(r => r.target_type === 'goal').length;
+  const learningRemindersCount = displayReminders.filter(r => r.target_type === 'learning_journey' || r.target_type === 'learning_topic').length;
 
   // Filter reminders by Category and Routine Tab
   const now = new Date();
   const currentHour = now.getHours();
   const currentWindow = currentHour >= 5 && currentHour < 12 ? 'Morning' : currentHour >= 12 && currentHour < 17 ? 'Afternoon' : 'Evening';
 
-  const filteredReminders = reminders.filter((rem) => {
+  const filteredReminders = displayReminders.filter((rem) => {
     const type = rem.target_type || 'habit';
     if (categoryFilter === 'habit' && type !== 'habit') return false;
     if (categoryFilter === 'goal' && type !== 'goal') return false;

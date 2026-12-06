@@ -218,6 +218,18 @@ export default async function handler(req, res) {
         ? (current_value !== null && current_value !== '' ? Number(current_value) : 0)
         : undefined;
       if (
+        finalStatus === undefined &&
+        existingGoal.status === 'Completed' &&
+        resolvedCurrentValue !== undefined &&
+        (
+          !parsedTarget ||
+          resolvedCurrentValue >= parsedTarget ||
+          resolvedCurrentValue >= Number(existingGoal.current_value || 0)
+        )
+      ) {
+        finalStatus = 'Completed';
+      }
+      if (
         finalStatus === 'Completed' &&
         resolvedCurrentValue === undefined &&
         parsedTarget !== null &&

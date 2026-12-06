@@ -2,6 +2,7 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getDateInTimeZone, getUserTimeZone } from './date-utils.js';
+import { findDuplicateReminder, DUPLICATE_REMINDER_MESSAGE } from '../../src/lib/reminderDedupe.js';
 
 const columnCache = new Map();
 const idempotencyCache = new Map();
@@ -134,7 +135,7 @@ export function computeReminderPrimaryTime({ reminder_mode, reminder_time, alert
 
 const REMINDER_SELECT = `
   *,
-  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit, status),
+  habits(id, habit_name, color, icon, tracking_type, target_quantity, unit, status, archived_at),
   goals(id, goal_name, target_date, status),
   goal_milestones:milestone_id(id, title, completed, goal_id),
   learning_journeys:journey_id(id, title, target_date, status),
@@ -148,6 +149,12 @@ const REMINDER_SELECT_NO_MILESTONE = `
   learning_journeys:journey_id(id, title, target_date, status),
   learning_topics:topic_id(id, title, target_date, status, journey_id)
 `;
+
+function isReminderHabitArchived(r) {
+  if (!r) return false;
+  const type = String(r.target_type || 'habit').toLowerCase();
+  return (type === 'habit' || Boolean(r.habit_id)) && Boolean(r.habits?.archived_at);
+}
 
 function stripOptionalExtendedFields(payload) {
   const copy = { ...payload };
@@ -248,12 +255,14 @@ export default async function handler(req, res) {
             res.setHeader('X-Offset', String(offset));
           }
           const goalsWithMilestones = await fetchUserGoalMilestoneCounts(user_id);
-          const mapped = data.map((r) => ({
-            ...r,
-            reminder_mode: r.reminder_mode === 'alarm' ? 'scheduled' : (r.reminder_mode || 'scheduled'),
-            is_alarm: Boolean(r.is_alarm || r.reminder_mode === 'alarm'),
-            ...(r.goal_id ? { goal_has_milestones: goalsWithMilestones.has(r.goal_id) } : {}),
-          }));
+          const mapped = data
+            .filter((r) => !isReminderHabitArchived(r))
+            .map((r) => ({
+              ...r,
+              reminder_mode: r.reminder_mode === 'alarm' ? 'scheduled' : (r.reminder_mode || 'scheduled'),
+              is_alarm: Boolean(r.is_alarm || r.reminder_mode === 'alarm'),
+              ...(r.goal_id ? { goal_has_milestones: goalsWithMilestones.has(r.goal_id) } : {}),
+            }));
           return res.status(200).json(mapped);
         }
 
@@ -268,13 +277,15 @@ export default async function handler(req, res) {
               .order('reminder_time', { ascending: true });
 
             if (legacyQuery.data) {
-              const fallbackData = (legacyQuery.data || []).map((r) => ({
-                ...r,
-                target_type: r.target_type || 'habit',
-                reminder_mode: r.reminder_mode || 'scheduled',
-                days_before_deadline: r.days_before_deadline || 0,
-                is_alarm: Boolean(r.is_alarm || r.reminder_mode === 'alarm'),
-              }));
+              const fallbackData = (legacyQuery.data || [])
+                .filter((r) => !isReminderHabitArchived(r))
+                .map((r) => ({
+                  ...r,
+                  target_type: r.target_type || 'habit',
+                  reminder_mode: r.reminder_mode || 'scheduled',
+                  days_before_deadline: r.days_before_deadline || 0,
+                  is_alarm: Boolean(r.is_alarm || r.reminder_mode === 'alarm'),
+                }));
 
               return res.status(200).json(fallbackData);
             }
@@ -429,9 +440,16 @@ export default async function handler(req, res) {
       if (target_type === 'habit') {
         if (!habit_id) return res.status(400).json({ error: 'habit_id is required for habit reminders' });
         if (milestone_id) return res.status(400).json({ error: 'milestone_id is only valid for goal reminders' });
-        const { data: habit, error: habitErr } = await supabase
-          .from('habits').select('id, habit_name').eq('id', habit_id).eq('user_id', user_id).maybeSingle();
+        let { data: habit, error: habitErr } = await supabase
+          .from('habits').select('id, habit_name, archived_at').eq('id', habit_id).eq('user_id', user_id).maybeSingle();
+        if (habitErr && (habitErr.code === 'PGRST204' || habitErr.code === '42703')) {
+          const fallback = await supabase
+            .from('habits').select('id, habit_name').eq('id', habit_id).eq('user_id', user_id).maybeSingle();
+          habit = fallback.data;
+          habitErr = fallback.error;
+        }
         if (habitErr || !habit) return res.status(404).json({ error: 'Habit not found or access denied' });
+        if (habit.archived_at) return res.status(400).json({ error: 'Cannot create a reminder for a deleted habit.' });
       } else if (target_type === 'goal') {
         if (!goal_id) return res.status(400).json({ error: 'goal_id is required for goal reminders' });
         const { data: goal, error: goalErr } = await supabase
@@ -523,6 +541,19 @@ export default async function handler(req, res) {
         days_of_week: Array.isArray(days_of_week) && days_of_week.length > 0 ? days_of_week : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
         is_alarm: Boolean(is_alarm),
       };
+
+      if ((rawPayload.notification_status || 'Active').toLowerCase() === 'active') {
+        const { data: userReminders, error: dupCheckErr } = await supabase
+          .from('reminders')
+          .select('*')
+          .eq('user_id', user_id);
+        if (!dupCheckErr && Array.isArray(userReminders)) {
+          const duplicate = findDuplicateReminder(rawPayload, userReminders);
+          if (duplicate) {
+            return res.status(409).json({ error: DUPLICATE_REMINDER_MESSAGE });
+          }
+        }
+      }
 
       const payload = await sanitizePayload('reminders', rawPayload);
 
@@ -652,8 +683,13 @@ export default async function handler(req, res) {
       let resolvedJourneyId = effectiveJourneyId;
 
       if (effectiveType === 'habit' && effectiveHabitId) {
-        const { data: h } = await supabase.from('habits').select('id').eq('id', effectiveHabitId).eq('user_id', user_id).maybeSingle();
+        let { data: h, error: hLookupErr } = await supabase.from('habits').select('id, archived_at').eq('id', effectiveHabitId).eq('user_id', user_id).maybeSingle();
+        if (hLookupErr && (hLookupErr.code === 'PGRST204' || hLookupErr.code === '42703')) {
+          const fallback = await supabase.from('habits').select('id').eq('id', effectiveHabitId).eq('user_id', user_id).maybeSingle();
+          h = fallback.data;
+        }
         if (!h) return res.status(404).json({ error: 'Target habit not found' });
+        if (h.archived_at) return res.status(400).json({ error: 'Cannot assign reminder to a deleted habit.' });
       } else if (effectiveType === 'goal' && effectiveGoalId) {
         const { data: g } = await supabase.from('goals').select('id, target_date').eq('id', effectiveGoalId).eq('user_id', user_id).maybeSingle();
         if (!g) return res.status(404).json({ error: 'Target goal not found' });
@@ -759,6 +795,20 @@ export default async function handler(req, res) {
         ...(days_of_week !== undefined && { days_of_week }),
         ...(is_alarm !== undefined && { is_alarm: Boolean(is_alarm) }),
       };
+
+      const candidateForDup = { ...existing, ...rawUpdatePayload };
+      if (String(candidateForDup.notification_status || 'Active').toLowerCase() === 'active') {
+        const { data: userReminders, error: dupCheckErr } = await supabase
+          .from('reminders')
+          .select('*')
+          .eq('user_id', user_id);
+        if (!dupCheckErr && Array.isArray(userReminders)) {
+          const duplicate = findDuplicateReminder(candidateForDup, userReminders, id);
+          if (duplicate) {
+            return res.status(409).json({ error: DUPLICATE_REMINDER_MESSAGE });
+          }
+        }
+      }
 
       const updatePayload = await sanitizePayload('reminders', rawUpdatePayload);
 

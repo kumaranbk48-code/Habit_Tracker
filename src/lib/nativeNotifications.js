@@ -1026,7 +1026,7 @@ export async function recordNativeCompletion(targetType, entityId, date, reminde
       targetType: targetType || 'habit',
       entityId: String(entityId),
       reminderId: String(reminderId || ''),
-      date: date || new Date().toISOString().split('T')[0],
+      date: date || formatLocalYmd(),
     });
     console.log(`[NativeNotifications] Recorded native completion: type=${targetType || 'habit'}, entityId=${entityId}`);
   } catch (err) {
@@ -1061,7 +1061,7 @@ export async function recordNativeUncompletion(targetType, entityId, date) {
 export async function syncNativeCompletions(completedHabits = [], completedGoals = [], completedLearning = [], today = '') {
   if (!isNative) return;
   try {
-    const todayDate = today || new Date().toISOString().split('T')[0];
+    const todayDate = today || formatLocalYmd();
     await NativeAlarmScheduler.syncCompletions({
       completedHabits: Array.isArray(completedHabits) ? completedHabits.map(String) : [],
       completedGoals: Array.isArray(completedGoals) ? completedGoals.map(String) : [],

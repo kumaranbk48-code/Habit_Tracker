@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Modal from './Modal';
+import ConfirmDialog from './ConfirmDialog';
 import { Award, Flame, Calendar, CheckCircle2, Sparkles, ArrowRight, X, Clock, Target, Trash2 } from 'lucide-react';
 
 export default function SeasonReviewModal({
@@ -9,6 +10,8 @@ export default function SeasonReviewModal({
   onStartNextSeason,
   onDeleteSeason,
 }) {
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+
   if (!isOpen || !reviewData) return null;
 
   const {
@@ -169,15 +172,7 @@ export default function SeasonReviewModal({
             {onDeleteSeason && season?.id && (
               <button
                 type="button"
-                onClick={() => {
-                  const confirmed = window.confirm(
-                    `Permanently delete review and record for "${season?.name || 'this season'}"?`
-                  );
-                  if (confirmed) {
-                    onDeleteSeason(season.id);
-                    onClose();
-                  }
-                }}
+                onClick={() => setConfirmDeleteOpen(true)}
                 className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
                 title="Delete this season record"
               >
@@ -200,6 +195,23 @@ export default function SeasonReviewModal({
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        title="Delete Season Record?"
+        message={`Permanently delete review and record for "${season?.name || 'this season'}"?`}
+        cancelLabel="Cancel"
+        confirmLabel="Delete Record"
+        destructive
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={() => {
+          setConfirmDeleteOpen(false);
+          if (season?.id && onDeleteSeason) {
+            onDeleteSeason(season.id);
+            onClose();
+          }
+        }}
+      />
     </Modal>
   );
 }

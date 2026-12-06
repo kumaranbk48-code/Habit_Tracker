@@ -6,6 +6,7 @@ import TopicWorkspaceModal from '../components/learning/TopicWorkspaceModal';
 import HabitConnectionModal from '../components/learning/HabitConnectionModal';
 import ContextualInfo from '../components/learning/ContextualInfo';
 import TopicHabitConfirmModal from '../components/learning/TopicHabitConfirmModal';
+import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
 import { useConfetti } from '../hooks/useConfetti';
 import {
@@ -21,6 +22,7 @@ import { computeTopicProgress, computeJourneyProgress } from '../lib/completionP
 import { updateCachedLearningTopicDone, updateCachedTaskToggled } from '../lib/goalReminderActions';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { addLearningNote, editLearningNote, deleteLearningNote } from '../lib/learningNotesActions';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
@@ -31,6 +33,7 @@ export default function LearningJourneyDetail() {
   const [loading, setLoading] = useState(true);
   const [journeyData, setJourneyData] = useState(null);
   const [selectedTopic, setSelectedTopic] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [topicModalOpen, setTopicModalOpen] = useState(false);
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [quickTopicTitle, setQuickTopicTitle] = useState('');
@@ -453,9 +456,8 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleDeleteTopic = async (topicId, skipNativeConfirm = false) => {
+  const executeDeleteTopic = async (topicId) => {
     if (!session || !id) return;
-    if (!skipNativeConfirm && !confirm('Are you sure you want to delete this topic and all its subtasks?')) return;
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -543,9 +545,24 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleDeleteJourney = async () => {
+  const handleDeleteTopic = (topicId, skipNativeConfirm = false) => {
     if (!session || !id) return;
-    if (!confirm('Are you sure you want to delete this entire learning journey? This cannot be undone.')) return;
+    if (skipNativeConfirm) {
+      executeDeleteTopic(topicId);
+      return;
+    }
+    const target = journeyData?.topics?.find((t) => t.id === topicId);
+    setDeleteConfirm({
+      type: 'topic',
+      topicId,
+      title: `Delete "${target?.title || 'Topic'}"?`,
+      message: 'Are you sure you want to delete this topic and all its subtasks?',
+      confirmLabel: 'Delete Topic',
+    });
+  };
+
+  const executeDeleteJourney = async () => {
+    if (!session || !id) return;
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -612,6 +629,16 @@ export default function LearningJourneyDetail() {
     }
   };
 
+  const handleDeleteJourney = () => {
+    if (!session || !id) return;
+    setDeleteConfirm({
+      type: 'journey',
+      title: `Delete "${journeyData?.journey?.title || 'Learning Journey'}"?`,
+      message: 'Are you sure you want to delete this entire learning journey? This cannot be undone.',
+      confirmLabel: 'Delete Journey',
+    });
+  };
+
   const handleDeleteResource = async (resourceId) => {
     if (!session) return;
     try {
@@ -673,7 +700,7 @@ export default function LearningJourneyDetail() {
     if (!habit || !habit.id) return;
 
     // Check if habit is already completed today
-    const todayDate = new Date().toISOString().split('T')[0];
+    const todayDate = formatLocalYMD();
     try {
       const tRes = await fetch(`/api/tracking?date=${todayDate}&habit_id=${habit.id}`, {
         headers: { Authorization: `Bearer ${session.access_token}` }
@@ -696,7 +723,7 @@ export default function LearningJourneyDetail() {
 
     const habit = confirmModalData.habit;
     const topic = confirmModalData.topic;
-    const todayDate = new Date().toISOString().split('T')[0];
+    const todayDate = formatLocalYMD();
     const isQuantity = habit.tracking_type === 'quantity';
     const targetQty = Number(habit.target_quantity) || 1;
 
@@ -778,14 +805,14 @@ export default function LearningJourneyDetail() {
     }
 
     const prevTopic = journeyData?.topics?.find((t) => t.id === topicId) || selectedTopic;
-    const wasTopicCompleted = prevTopic?.status === 'Completed' || prevTopic?.completion_progress === 100;
+    const wasTopicCompleted = computeTopicProgress(prevTopic).isCompleted;
     const isCompleting = payload?.status === 'Completed';
     const isUncompleting = payload?.status && payload.status !== 'Completed' && wasTopicCompleted;
     const cascadedTaskIds = isCompleting
       ? (prevTopic?.tasks || []).filter((tk) => !tk.completed).map((tk) => tk.id)
       : [];
 
-    // Instant optimistic cascade when marking topic Completed
+    // Instant optimistic cascade when marking topic Completed, or clean reset when undoing completion
     if (isCompleting) {
       setSelectedTopic((prev) => {
         if (!prev || prev.id !== topicId) return prev;
@@ -806,7 +833,43 @@ export default function LearningJourneyDetail() {
           journey: { ...prev.journey, status: jProg.status, completion_progress: jProg.pct },
         };
       });
+    } else if (isUncompleting) {
+      setSelectedTopic((prev) => {
+        if (!prev || prev.id !== topicId) return prev;
+        const allDone = Array.isArray(prev.tasks) && prev.tasks.length > 0 && prev.tasks.every((tk) => tk.completed);
+        const tasks = allDone ? prev.tasks.map((tk) => ({ ...tk, completed: false })) : prev.tasks;
+        return {
+          ...prev,
+          status: payload.status,
+          completion_progress: payload.completion_progress !== undefined ? payload.completion_progress : 0,
+          tasks,
+        };
+      });
+      setJourneyData((prev) => {
+        if (!prev) return prev;
+        const nextTopics = (prev.topics || []).map((tp) => {
+          if (tp.id !== topicId) return tp;
+          const allDone = Array.isArray(tp.tasks) && tp.tasks.length > 0 && tp.tasks.every((tk) => tk.completed);
+          const tasks = allDone ? tp.tasks.map((tk) => ({ ...tk, completed: false })) : tp.tasks;
+          return {
+            ...tp,
+            status: payload.status,
+            completion_progress: payload.completion_progress !== undefined ? payload.completion_progress : 0,
+            tasks,
+          };
+        });
+        const jProg = computeJourneyProgress(prev.journey, nextTopics);
+        return {
+          ...prev,
+          topics: nextTopics,
+          journey: { ...prev.journey, status: jProg.status, completion_progress: jProg.pct },
+        };
+      });
     }
+
+    const requestBody = isUncompleting && payload.completion_progress === undefined
+      ? { id: topicId, ...payload, completion_progress: 0 }
+      : { id: topicId, ...payload };
 
     try {
       const res = await fetch('/api/learning?action=update_topic', {
@@ -815,7 +878,7 @@ export default function LearningJourneyDetail() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`
         },
-        body: JSON.stringify({ id: topicId, ...payload })
+        body: JSON.stringify(requestBody)
       });
       if (res.ok) {
         const resJson = await res.json().catch(() => ({}));
@@ -1242,6 +1305,25 @@ export default function LearningJourneyDetail() {
         habit={confirmModalData?.habit}
         loading={confirmLoading}
         onConfirm={handleConfirmHabitDone}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteConfirm)}
+        title={deleteConfirm?.title}
+        message={deleteConfirm?.message}
+        cancelLabel="Cancel"
+        confirmLabel={deleteConfirm?.confirmLabel || 'Delete'}
+        destructive
+        onClose={() => setDeleteConfirm(null)}
+        onConfirm={() => {
+          const pending = deleteConfirm;
+          setDeleteConfirm(null);
+          if (pending?.type === 'topic' && pending.topicId) {
+            executeDeleteTopic(pending.topicId);
+          } else if (pending?.type === 'journey') {
+            executeDeleteJourney();
+          }
+        }}
       />
 
       {/* Undo Toast */}

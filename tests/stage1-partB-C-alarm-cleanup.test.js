@@ -217,11 +217,11 @@ test('Part B server defensive deletes: milestone, goal, habit, and learning dele
     assert.equal(order[order.length - 1].table, 'goals');
   }
 
-  // 3. Habit delete removes habit reminders BEFORE habit row
+  // 3. Habit delete removes habit reminders and archives habit row (never hard-deletes)
   {
     const order = [];
     const db = {
-      habits: [{ id: 'h1', user_id: 'u1' }],
+      habits: [{ id: 'h1', user_id: 'u1', archived_at: null }],
       reminders: [{ id: 'r-h', user_id: 'u1', habit_id: 'h1' }],
     };
     createSupabaseDeleteMock(t, db, order);
@@ -230,7 +230,8 @@ test('Part B server defensive deletes: milestone, goal, habit, and learning dele
     assert.equal(res.statusCode, 200);
     assert.equal(db.reminders.length, 0);
     assert.equal(order[0].table, 'reminders');
-    assert.equal(order[1].table, 'habits');
+    assert.equal(db.habits.length, 1);
+    assert.ok(db.habits[0].archived_at, 'Habit must be soft-archived instead of hard-deleted');
   }
 
   // 4. Deleting a learning topic removes topic reminders & recalculates journey progress to 100%

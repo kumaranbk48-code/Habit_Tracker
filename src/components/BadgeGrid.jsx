@@ -85,7 +85,14 @@ function BadgeTile({ badge, unlocked, isNew }) {
   );
 }
 
-export default function BadgeGrid({ unlockedIds = [], newlyUnlocked = [], categoryStreaks = {} }) {
+export default function BadgeGrid({
+  unlockedIds = [],
+  newlyUnlocked = [],
+  categoryStreaks = {},
+  loading = false,
+  error = false,
+  onRetry = null,
+}) {
   const [selectedCat, setSelectedCat] = useState('All');
   const totalUnlocked = BADGES.filter(b => unlockedIds.includes(b.id)).length;
   const progressPct = Math.round((totalUnlocked / BADGES.length) * 100);
@@ -93,6 +100,72 @@ export default function BadgeGrid({ unlockedIds = [], newlyUnlocked = [], catego
   const filteredCategories = selectedCat === 'All'
     ? CATEGORY_ORDER
     : CATEGORY_ORDER.filter(c => c === selectedCat);
+
+  if (loading) {
+    return (
+      <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5 sm:space-y-6" data-testid="badge-grid-loading">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.06] pb-4 sm:pb-5">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center flex-shrink-0 shadow-md">
+              <Trophy size={22} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-bold text-white tracking-tight">Achievements & Badges</h2>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/[0.06] text-slate-300 border border-white/[0.08]">
+                  Loading badges...
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Fetching your unlocked milestones and streaks.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 self-start sm:self-auto">
+            <div className="h-5 w-16 bg-white/10 rounded-lg animate-pulse" />
+            <div className="w-24 sm:w-28 h-2 bg-white/10 rounded-full animate-pulse" />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3 sm:gap-4 p-4 rounded-2xl bg-white/[0.015] border border-white/[0.04]">
+          {Array.from({ length: 8 }).map((_, idx) => (
+            <div key={idx} className="flex flex-col items-center gap-2">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.06] animate-pulse" />
+              <div className="h-3 w-12 bg-white/[0.06] rounded animate-pulse" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-4" data-testid="badge-grid-error">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center flex-shrink-0">
+              <Trophy size={20} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white">Achievements & Badges</h2>
+              <p className="text-xs text-rose-300/90 mt-0.5">Could not load your badges right now.</p>
+            </div>
+          </div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-teal-300 transition-colors cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5 sm:space-y-6">

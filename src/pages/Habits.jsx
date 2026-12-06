@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import Modal from '../components/Modal';
+import ConfirmDialog from '../components/ConfirmDialog';
 import Toast from '../components/Toast';
 import {
   Plus, Check, Calendar, AlertCircle, PartyPopper, Sun, Sunset, Moon, CalendarDays, CalendarRange,
@@ -24,6 +25,7 @@ import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { computeHabitProgressSummary } from '../lib/habitProgress';
 
 const PRESET_COLORS = ['#3d7a75', '#6b8e6a', '#c99a52', '#b3574f', '#7570ab', '#b6708f', '#4a95a3', '#6b7785'];
 
@@ -56,7 +58,7 @@ export default function Habits() {
   const fetchSeqRef = useRef(0);
   const prevHabitStatusRef = useRef(null);
   const [poppingHabit, setPoppingHabit] = useState(null);
-  const [perfectDay, setPerfectDay] = useState(false);
+  const [deleteConfirmHabit, setDeleteConfirmHabit] = useState(null);
 
   // Filters & Layout View state
   const [activeRoutine, setActiveRoutine] = useState('All');
@@ -155,10 +157,6 @@ export default function Habits() {
           window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         }
       }
-
-      const activeHabitsCount = h.filter(item => item.status !== 'paused').length;
-      const completed = t.filter((r) => r.status === true).length;
-      setPerfectDay(activeHabitsCount > 0 && completed >= activeHabitsCount);
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       console.warn('[Habits] Network error, reading cached habits from IndexedDB:', err);
@@ -171,14 +169,11 @@ export default function Habits() {
           ]);
           if (seq !== fetchSeqRef.current) return;
           if (cachedHabits) {
-            const h = Array.isArray(cachedHabits) ? cachedHabits : [];
+            const h = (Array.isArray(cachedHabits) ? cachedHabits : []).filter((item) => !item.archived_at);
             const t = Array.isArray(cachedTracking) ? cachedTracking : [];
             setHabits(h);
             setTracking(t);
             setActiveSeason(cachedSeasons?.activeSeason || null);
-            const activeHabitsCount = h.filter(item => item.status !== 'paused').length;
-            const completed = t.filter((r) => r.status === true).length;
-            setPerfectDay(activeHabitsCount > 0 && completed >= activeHabitsCount);
             setFetchError('');
             return;
           }
@@ -399,8 +394,14 @@ export default function Habits() {
     }
   };
 
-  const handleDelete = async (id) => {
-    if (!confirm('Delete this habit?')) return;
+  const handleDelete = async (id, { confirmed = false } = {}) => {
+    if (!confirmed) {
+      const target = habits.find((h) => h.id === id);
+      if (!target) return;
+      setDeleteConfirmHabit(target);
+      return;
+    }
+
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -425,6 +426,20 @@ export default function Habits() {
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
     };
 
+    const archiveEntry = deletedHabit
+      ? { ...deletedHabit, archived_at: new Date().toISOString() }
+      : null;
+
+    const persistArchivedHabitCache = async () => {
+      if (!user?.id) return;
+      saveCachedData(user.id, 'habits', nextHabits);
+      if (archiveEntry) {
+        const existingArchived = await getCachedData(user.id, 'archived_habits').catch(() => null);
+        const list = Array.isArray(existingArchived) ? existingArchived.filter((item) => item?.id !== id) : [];
+        saveCachedData(user.id, 'archived_habits', [...list, archiveEntry]).catch(() => {});
+      }
+    };
+
     try {
       const res = await fetch('/api/habits', {
         method: 'DELETE',
@@ -432,9 +447,7 @@ export default function Habits() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
-        if (user?.id) {
-          saveCachedData(user.id, 'habits', nextHabits);
-        }
+        await persistArchivedHabitCache();
         setToast({ message: 'Habit deleted', type: 'success' });
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
@@ -448,7 +461,7 @@ export default function Habits() {
       if (isNative && user?.id) {
         const queuedId = await enqueueOfflineAction(user.id, 'DELETE_HABIT', { id });
         if (queuedId) {
-          await saveCachedData(user.id, 'habits', nextHabits);
+          await persistArchivedHabitCache();
           window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
           setToast({ message: 'Habit deleted offline. Will sync when reconnected.', type: 'info' });
           return;
@@ -469,6 +482,12 @@ export default function Habits() {
       return;
     }
 
+    const targetHabit = habits.find((h) => h.id === habitId);
+    if (targetHabit?.status === 'paused' || targetHabit?.archived_at) {
+      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
+      return;
+    }
+
     const previousTracking = [...tracking];
     const existing = tracking.find((t) => t.habit_id === habitId);
     const newStatus = existing ? !existing.status : true;
@@ -485,11 +504,10 @@ export default function Habits() {
     }
     setTracking(updatedTracking);
 
-    const completedCount = updatedTracking.filter((t) => t.status === true).length;
-    setPerfectDay(habits.length > 0 && completedCount >= habits.length);
+    const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking);
 
     if (newStatus) {
-      if (habits.length > 0 && completedCount >= habits.length) {
+      if (achievedPerfect) {
         firePerfectDay();
       } else {
         fireSmall();
@@ -572,6 +590,10 @@ export default function Habits() {
 
     const previousTracking = [...tracking];
     const habit = habits.find((h) => h.id === habitId);
+    if (habit?.status === 'paused' || habit?.archived_at) {
+      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
+      return;
+    }
     const existing = tracking.find((t) => t.habit_id === habitId);
     const oldQty = existing?.quantity_completed || 0;
     const newQty = reset ? 0 : Math.max(0, oldQty + Number(amount));
@@ -589,8 +611,8 @@ export default function Habits() {
 
     const wasComplete = existing?.status === true;
     if (!wasComplete && newStatus) {
-      const completedCount = updatedTracking.filter((t) => t.status === true).length;
-      if (habits.length > 0 && completedCount >= habits.length) {
+      const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking);
+      if (achievedPerfect) {
         firePerfectDay();
       } else {
         fireSmall();
@@ -681,6 +703,11 @@ export default function Habits() {
         message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
         type: 'error',
       });
+      return;
+    }
+
+    if (habit?.status === 'paused' || habit?.archived_at) {
+      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
       return;
     }
 
@@ -842,12 +869,16 @@ export default function Habits() {
   const getQuantity = (habitId) => tracking.find((t) => t.habit_id === habitId)?.quantity_completed || 0;
   const isCompleted = (habitId) => tracking.find((t) => t.habit_id === habitId)?.status === true;
 
-  const completedCount = tracking.filter((t) => t.status === true).length;
+  const {
+    activeHabits,
+    pausedHabits,
+    completedCount,
+    percent: progressPercent,
+    isPerfectDay: perfectDay,
+    hasZeroActive,
+  } = computeHabitProgressSummary(habits, tracking);
   const categories = ['Health', 'Fitness', 'Learning', 'Productivity', 'Mindfulness', 'Other'];
   const frequencies = ['Daily', 'Weekly', 'Monthly'];
-
-  const activeHabits = habits.filter(h => h.status !== 'paused');
-  const pausedHabits = habits.filter(h => h.status === 'paused');
 
   // Filtered Habits by Routine Window & Search
   const filteredHabits = habits.filter((h) => {
@@ -1072,19 +1103,21 @@ export default function Habits() {
                 <span className="flex items-center gap-2">
                   <PartyPopper size={18} /> Perfect Day Achieved! All routines completed 🎉
                 </span>
+              ) : hasZeroActive ? (
+                "Today's Routine Progress — No active habits"
               ) : (
-                `Today's Routine Progress — ${completedCount} of ${habits.length} completed`
+                `Today's Routine Progress — ${completedCount} of ${activeHabits.length} completed`
               )}
             </span>
             <span className={`text-xs sm:text-sm font-bold ${perfectDay ? 'text-white' : 'text-teal-400'}`}>
-              {habits.length > 0 ? Math.round((completedCount / habits.length) * 100) : 0}%
+              {progressPercent}%
             </span>
           </div>
           {!perfectDay && (
             <div className="h-2 bg-white/[0.06] rounded-full overflow-hidden">
               <motion.div
                 initial={{ width: 0 }}
-                animate={{ width: `${habits.length > 0 ? (completedCount / habits.length) * 100 : 0}%` }}
+                animate={{ width: `${progressPercent}%` }}
                 transition={{ duration: 0.6, ease: 'easeOut' }}
                 className="h-full bg-gradient-to-r from-[#178274] via-[#2dd4bf] to-[#5eead4] rounded-full"
               />
@@ -1197,7 +1230,11 @@ export default function Habits() {
 
                       {/* Completion Action */}
                       <div className="pt-3 border-t border-white/[0.05] flex flex-wrap items-center justify-between gap-2 min-w-0">
-                        {habit.tracking_type === 'quantity' ? (
+                        {habit.status === 'paused' ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
+                            ⏸ Paused
+                          </span>
+                        ) : habit.tracking_type === 'quantity' ? (
                           <div className="min-w-[104px] flex-1 max-w-full">
                             <QuantityTracker
                               current={quantityDone}
@@ -1537,7 +1574,7 @@ export default function Habits() {
       <FocusTimerModal
         open={focusModalOpen}
         onClose={() => setFocusModalOpen(false)}
-        habits={habits}
+        habits={activeHabits}
         tracking={tracking}
         onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
         onUndoHabit={(habit) => handleUndoHabit(habit)}
@@ -1567,6 +1604,21 @@ export default function Habits() {
           setSeasonManagerOpen(true);
         }}
         onDeleteSeason={handleDeleteSeasonFromReview}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteConfirmHabit)}
+        title={`Delete "${deleteConfirmHabit?.habit_name || 'Habit'}"?`}
+        message="The habit leaves your list and its reminders stop. Your past days stay: calendar, heatmap, reports, streaks and XP keep everything you already did."
+        cancelLabel="Cancel"
+        confirmLabel="Delete habit"
+        destructive
+        onClose={() => setDeleteConfirmHabit(null)}
+        onConfirm={() => {
+          const targetId = deleteConfirmHabit?.id;
+          setDeleteConfirmHabit(null);
+          if (targetId) handleDelete(targetId, { confirmed: true });
+        }}
       />
 
       {toast && (

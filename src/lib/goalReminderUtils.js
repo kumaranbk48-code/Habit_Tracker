@@ -184,8 +184,16 @@ export function isReminderTargetCompleted(reminder, completionSets = {}) {
   return false;
 }
 
+export function isReminderHabitArchived(reminder) {
+  if (!reminder) return false;
+  const type = String(reminder.target_type || 'habit').toLowerCase();
+  const targetsHabit = type === 'habit' || Boolean(reminder.habit_id || reminder.habitId);
+  if (!targetsHabit) return false;
+  return Boolean(reminder.habits?.archived_at || reminder.habit_archived_at);
+}
+
 /**
- * Returns true when the reminder targets a habit whose status is 'paused'.
+ * Returns true when the reminder targets a habit whose status is 'paused' or is archived.
  * Keeps reminder rows in the database while silencing all scheduling, push, and in-app alarms.
  */
 export function isReminderHabitPaused(reminder) {
@@ -193,6 +201,7 @@ export function isReminderHabitPaused(reminder) {
   const type = String(reminder.target_type || 'habit').toLowerCase();
   const targetsHabit = type === 'habit' || Boolean(reminder.habit_id || reminder.habitId);
   if (!targetsHabit) return false;
+  if (isReminderHabitArchived(reminder)) return true;
   const habitStatus = reminder.habits?.status ?? reminder.habit_status ?? '';
   return String(habitStatus).toLowerCase() === 'paused';
 }

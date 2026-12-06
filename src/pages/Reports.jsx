@@ -99,7 +99,8 @@ export default function Reports() {
       end.setDate(start.getDate() + 6);
 
       const fromStr = formatLocalYMD(start);
-      const toStr = formatLocalYMD(end);
+      const rawToStr = formatLocalYMD(end);
+      const toStr = rawToStr > todayYMD ? todayYMD : rawToStr;
 
       let labelTag = '';
       if (weekOffset === 0) labelTag = ' (This Week)';
@@ -119,7 +120,8 @@ export default function Reports() {
       const end = new Date(targetMonthDate.getFullYear(), targetMonthDate.getMonth() + 1, 0);
 
       const fromStr = formatLocalYMD(start);
-      const toStr = formatLocalYMD(end);
+      const rawToStr = formatLocalYMD(end);
+      const toStr = rawToStr > todayYMD ? todayYMD : rawToStr;
 
       const monthName = targetMonthDate.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
       let labelTag = '';
@@ -139,7 +141,7 @@ export default function Reports() {
       computedTo: customEnd,
       displayPeriodLabel: formatRangeString(customStart, customEnd),
     };
-  }, [reportType, weekOffset, monthOffset, customStart, customEnd]);
+  }, [reportType, weekOffset, monthOffset, customStart, customEnd, todayYMD]);
 
   // Fetch report data
   const fetchReport = useCallback(async () => {
@@ -232,7 +234,7 @@ export default function Reports() {
         startY: 46,
         head: [['Habit', 'Category', 'Completions', 'Period Rate']],
         body: (data.habitStats || []).map(h => [
-          h.status === 'paused' ? `${h.name} (Paused)` : h.name,
+          h.archived_at ? `${h.name} (Deleted)` : h.status === 'paused' ? `${h.name} (Paused)` : h.name,
           h.category,
           h.count,
           `${h.rate || 0}%`
@@ -615,7 +617,7 @@ export default function Reports() {
                     <span>{displayPeriodLabel}</span>
                   </div>
                   <p className="text-xs text-slate-400 mt-2">
-                    {data?.totalCompletions || 0} of {data?.totalPossible || 0} completions achieved in this period ({data?.daysCount || 7} days).
+                    {data?.totalCompletions || 0} of {data?.totalPossible || 0} completions achieved in this period ({data?.daysCount ?? 0} days).
                   </p>
                 </div>
               </div>
@@ -725,7 +727,7 @@ export default function Reports() {
               <div>
                 <p className="text-xs font-medium text-slate-400">Period Length</p>
                 <div className="flex items-center gap-2 mt-0.5">
-                  <span className="text-2xl font-black text-white">{data?.daysCount || 7}</span>
+                  <span className="text-2xl font-black text-white">{data?.daysCount ?? 0}</span>
                   <span className="text-xs font-medium text-amber-400 flex items-center gap-1">
                     days analyzed
                   </span>

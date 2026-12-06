@@ -14,7 +14,8 @@ export default function HabitGroupTable({
   title, icon: Icon, habits, poppingHabit,
   isCompleted, getQuantity, onToggle, onLogQuantity, onEdit, onDelete,
 }) {
-  const completedCount = habits.filter(h => isCompleted(h.id)).length;
+  const activeHabits = habits.filter((h) => h.status !== 'paused' && !h.archived_at);
+  const completedCount = activeHabits.filter((h) => isCompleted(h.id)).length;
 
   return (
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden mb-5 dark-card">
@@ -31,7 +32,7 @@ export default function HabitGroupTable({
         </div>
         {habits.length > 0 && (
           <span className="text-xs font-semibold text-gray-500 dark:text-gray-400 flex-shrink-0">
-            {completedCount}/{habits.length} done today
+            {activeHabits.length > 0 ? `${completedCount}/${activeHabits.length} done today` : 'No active habits'}
           </span>
         )}
       </div>
@@ -87,7 +88,11 @@ export default function HabitGroupTable({
                       </span>
                     </td>
                     <td className="px-6 py-4">
-                      {habit.tracking_type === 'quantity' ? (
+                      {habit.status === 'paused' ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
+                          ⏸ Paused
+                        </span>
+                      ) : habit.tracking_type === 'quantity' ? (
                         <QuantityTracker
                           current={getQuantity(habit.id)}
                           target={habit.target_quantity}

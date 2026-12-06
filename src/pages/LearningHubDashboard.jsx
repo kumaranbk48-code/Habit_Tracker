@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import TodaysFocusCard from '../components/learning/TodaysFocusCard';
 import LearningOnboardingModal from '../components/learning/LearningOnboardingModal';
 import CreateJourneyModal from '../components/learning/CreateJourneyModal';
+import ConfirmDialog from '../components/ConfirmDialog';
 import ContextualInfo from '../components/learning/ContextualInfo';
 import {
   Compass, Plus, Sparkles, Flame, CheckCircle2, BookOpen, Layers,
@@ -26,6 +27,7 @@ export default function LearningHubDashboard() {
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [deleteConfirmJourney, setDeleteConfirmJourney] = useState(null);
   const [data, setData] = useState({
     db_configured: true,
     journeys: [],
@@ -206,9 +208,8 @@ export default function LearningHubDashboard() {
     fetchDashboardData(true);
   };
 
-  const handleDeleteJourney = async (e, journeyId) => {
-    e.stopPropagation();
-    if (!session || !confirm('Are you sure you want to delete this learning journey and all its topics?')) return;
+  const executeDeleteJourney = async (journeyId) => {
+    if (!session) return;
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setFetchError('You are offline. Connect to the internet to delete a learning journey.');
@@ -294,6 +295,13 @@ export default function LearningHubDashboard() {
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
       setFetchError('Network error — failed to delete journey');
     }
+  };
+
+  const handleDeleteJourney = (e, journeyId) => {
+    e.stopPropagation();
+    if (!session) return;
+    const target = (data?.journeys || []).find((j) => j.id === journeyId);
+    setDeleteConfirmJourney(target || { id: journeyId, title: 'Learning Journey' });
   };
 
   const handleCloseOnboarding = () => {
@@ -662,6 +670,21 @@ export default function LearningHubDashboard() {
         isOpen={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         onCreate={handleCreateJourney}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteConfirmJourney)}
+        title={`Delete "${deleteConfirmJourney?.title || 'Learning Journey'}"?`}
+        message="Are you sure you want to delete this learning journey, all its topics, and any linked reminders?"
+        cancelLabel="Cancel"
+        confirmLabel="Delete Journey"
+        destructive
+        onClose={() => setDeleteConfirmJourney(null)}
+        onConfirm={() => {
+          const targetId = deleteConfirmJourney?.id;
+          setDeleteConfirmJourney(null);
+          if (targetId) executeDeleteJourney(targetId);
+        }}
       />
     </div>
   );

@@ -140,15 +140,15 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Fetch all users who have habits (only send to active users)
+    // Fetch all users who have active (unarchived) habits
     const { data: users, error: usersErr } = await supabase
       .from('habits')
-      .select('user_id')
+      .select('user_id, archived_at')
       .order('user_id');
     if (usersErr) throw usersErr;
 
-    // Unique user IDs
-    const userIds = [...new Set((users || []).map(u => u.user_id))];
+    // Unique user IDs with at least one unarchived habit
+    const userIds = [...new Set((users || []).filter(u => !u.archived_at).map(u => u.user_id))];
     if (!userIds.length) return res.status(200).json({ sent: 0, message: 'No users found' });
 
     const weekAgo = getDateDaysAgo(7);
@@ -165,14 +165,14 @@ export default async function handler(req, res) {
 
         // Get user stats
         const [habitsRes, trackingRes, goalsRes] = await Promise.all([
-          supabase.from('habits').select('id').eq('user_id', userId),
+          supabase.from('habits').select('id, archived_at').eq('user_id', userId),
           supabase.from('habit_tracking').select('completion_date')
             .eq('user_id', userId).eq('status', true)
             .gte('completion_date', weekAgo).lte('completion_date', today),
           supabase.from('goals').select('status').eq('user_id', userId),
         ]);
 
-        const totalHabits         = habitsRes.data?.length  || 0;
+        const totalHabits         = (habitsRes.data || []).filter(h => !h.archived_at).length;
         const completionsThisWeek = trackingRes.data?.length || 0;
         const goals               = goalsRes.data || [];
         const completedGoals      = goals.filter(g => g.status === 'Completed').length;

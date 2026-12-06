@@ -31,6 +31,7 @@ import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
   <motion.div
@@ -161,7 +162,7 @@ export default function Dashboard() {
 
       setStats(statsData);
       setHeatmap(heatmapData);
-      setHabitsList(Array.isArray(habitsData) ? habitsData : []);
+      setHabitsList(Array.isArray(habitsData) ? habitsData.filter(h => !h.archived_at) : []);
       setAllTracking(Array.isArray(trackingData) ? trackingData : []);
       setGoalsList(Array.isArray(goalsData) ? goalsData : []);
       setMilestonesList(Array.isArray(milestonesData) ? milestonesData : []);
@@ -215,7 +216,7 @@ export default function Dashboard() {
           if (cachedStats || cachedHabits) {
             setStats(cachedStats || null);
             setHeatmap(cachedHeatmap || { data: {}, totalHabits: 0 });
-            setHabitsList(Array.isArray(cachedHabits) ? cachedHabits : []);
+            setHabitsList(Array.isArray(cachedHabits) ? cachedHabits.filter(h => !h.archived_at) : []);
             setAllTracking(Array.isArray(cachedTracking) ? cachedTracking : []);
             setGoalsList(Array.isArray(cachedGoals) ? cachedGoals : []);
             setMilestonesList(Array.isArray(cachedMilestones) ? cachedMilestones : []);
@@ -661,11 +662,11 @@ export default function Dashboard() {
   const handleStartNextSeason = (endedSeason, habitStats = []) => {
     const tom = new Date();
     tom.setDate(tom.getDate() + 1);
-    const startStr = tom.toISOString().split('T')[0];
+    const startStr = formatLocalYMD(tom);
     const duration = endedSeason?.totalDurationDays || 60;
     const endD = new Date(tom);
     endD.setDate(endD.getDate() + duration);
-    const endStr = endD.toISOString().split('T')[0];
+    const endStr = formatLocalYMD(endD);
 
     const carriedIds = habitStats.map(h => h.id);
 
@@ -1424,7 +1425,7 @@ export default function Dashboard() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <div className="text-xs text-slate-400">Active Goals: <span className="text-white font-bold ml-1">{stats?.totalGoals ?? 0}</span></div>
+                <div className="text-xs text-slate-400">Active Goals: <span className="text-white font-bold ml-1">{stats?.activeGoals ?? 0}</span></div>
                 <div className="text-xs text-slate-400">Completed: <span className="text-teal-400 font-bold ml-1">{stats?.completedGoals ?? 0}</span></div>
                 <div className="text-[11px] text-slate-500">
                   {stats?.totalGoals ? `${Math.round(((stats?.completedGoals ?? 0) / stats.totalGoals) * 100)}% overall completion` : 'Track your quarterly targets'}
@@ -1585,7 +1586,7 @@ export default function Dashboard() {
       <FocusTimerModal
         open={timerOpen}
         onClose={() => setTimerOpen(false)}
-        habits={habitsList}
+        habits={activeHabitsList}
         tracking={allTracking.filter(t => t.completion_date === today)}
         onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
         onUndoHabit={(habit) => handleUndoHabit(habit)}

@@ -25,7 +25,7 @@ import {
   shouldCallHabitTrackingForTakeoverAction,
   upsertAlarmQueueItem,
 } from '../lib/alarmQueueUtils';
-import { getReminderActionMode, isReminderHabitPaused } from '../lib/goalReminderUtils';
+import { getReminderActionMode, isReminderHabitPaused, formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   acknowledgeReminderForDate,
   executeReminderDone,
@@ -328,7 +328,7 @@ export default function AlarmTakeoverModal() {
     const autoCompleteId = params.get('auto_complete');
 
     if (autoCompleteId) {
-      const today = new Date().toISOString().split('T')[0];
+      const today = formatLocalYMD();
       fetch('/api/tracking', {
         method: 'POST',
         headers: {

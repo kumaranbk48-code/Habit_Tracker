@@ -18,17 +18,27 @@ export default async function handler(req, res) {
     const today = getDateInTimeZone(new Date(), timeZone);
     const fromDate = getDateDaysAgoInTimeZone(365, timeZone);
 
-    const { data: habits, error: hErr } = await fetchAllSupabaseRows(() =>
-      supabase.from('habits').select('id').eq('user_id', user.id).order('id', { ascending: true })
+    let { data: habits, error: hErr } = await fetchAllSupabaseRows(() =>
+      supabase.from('habits').select('id, created_at, archived_at').eq('user_id', user.id).order('id', { ascending: true })
     );
+    if (hErr && (hErr.code === 'PGRST204' || hErr.code === '42703' || String(hErr.message || '').includes('archived_at'))) {
+      const fallback = await fetchAllSupabaseRows(() =>
+        supabase.from('habits').select('id, created_at').eq('user_id', user.id).order('id', { ascending: true })
+      );
+      habits = fallback.data;
+      hErr = fallback.error;
+    }
 
     if (hErr) {
       console.error('[/api/heatmap] habits error:', hErr);
       return res.status(500).json({ error: 'Failed to retrieve habits' });
     }
 
-    const totalHabits = habits?.length || 0;
-    const habitIds = habits?.map(h => h.id) || [];
+    const allHabits = habits || [];
+    const activeHabits = allHabits.filter((h) => !h.archived_at);
+    const totalHabits = activeHabits.length;
+    // Keep all habitIds (including archived) so past completions stay rendered on the yearly heatmap
+    const habitIds = allHabits.map((h) => h.id);
 
     if (!habitIds.length) {
       return res.status(200).json({ data: {}, totalHabits: 0 });

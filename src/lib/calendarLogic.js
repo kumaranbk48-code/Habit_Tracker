@@ -54,9 +54,30 @@ export function getHabitStartDateStr(habit) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
+export function getHabitArchivedDateStr(habit) {
+  if (!habit?.archived_at) return null;
+  const raw = habit.archived_at;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const normalized = trimmed.includes(' ') && !trimmed.includes('T')
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const d = new Date(normalized);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  } else if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
+  }
+  return null;
+}
+
 /**
  * Determines whether a habit is scheduled to run on a specific date.
- * Habits are NEVER scheduled on dates prior to their creation or start date.
+ * Habits are NEVER scheduled on dates prior to their creation or after archive date.
  */
 export function isHabitScheduledOnDate(habit, dateStr) {
   if (!habit || !dateStr) return false;
@@ -64,6 +85,12 @@ export function isHabitScheduledOnDate(habit, dateStr) {
   // A habit cannot be scheduled before it was created / started
   const startDateStr = getHabitStartDateStr(habit);
   if (startDateStr && dateStr < startDateStr) {
+    return false;
+  }
+
+  // Archived habits never appear after their archive date
+  const archivedDateStr = getHabitArchivedDateStr(habit);
+  if (archivedDateStr && dateStr > archivedDateStr) {
     return false;
   }
 
@@ -117,6 +144,27 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
       isMissed: false,
       isNotScheduled: true,
       isFuture: false,
+      quantityDone: 0,
+      targetQuantity: habit?.target_quantity || 1,
+      progressPct: 0,
+    };
+  }
+
+  // 1b. Archived habits after their archive date (or on archive date without a completion) are hidden
+  const archivedDateStr = getHabitArchivedDateStr(habit);
+  const isArchived = Boolean(archivedDateStr);
+  if (archivedDateStr && (dateStr > archivedDateStr || (dateStr === archivedDateStr && log?.status !== true))) {
+    return {
+      type: 'ARCHIVED',
+      symbol: '',
+      label: 'Deleted',
+      scheduled: false,
+      isDone: false,
+      isPartial: false,
+      isMissed: false,
+      isNotScheduled: true,
+      isFuture: false,
+      isArchived: true,
       quantityDone: 0,
       targetQuantity: habit?.target_quantity || 1,
       progressPct: 0,
@@ -305,8 +353,8 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
       if (isHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
         const status = getCellStatus(habit, dateStr, log, todayStr);
-        if (status.type === 'PAUSED' || status.type === 'NOT_CREATED') {
-          // Feature 3 & Uncreated Habits: Excluded from completion-rate math
+        if (status.type === 'PAUSED' || status.type === 'NOT_CREATED' || status.type === 'ARCHIVED') {
+          // Feature 3, Uncreated, & Post-Archive Dates: Excluded from completion-rate math
           continue;
         }
         scheduledDays++;
@@ -353,7 +401,7 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
       if (isHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
         const status = getCellStatus(habit, dateStr, log, todayStr);
-        if (status.type !== 'PAUSED' && status.type !== 'NOT_CREATED') {
+        if (status.type !== 'PAUSED' && status.type !== 'NOT_CREATED' && status.type !== 'ARCHIVED') {
           dayScheduled++;
           if (status.isDone) dayCompleted++;
         }

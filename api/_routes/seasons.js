@@ -49,24 +49,35 @@ export default async function handler(req, res) {
     }
 
     async function applySeasonHabitSelection(seasonId, activeIds) {
-      const { data: allUserHabits, error: habitsErr } = await supabase
+      let { data: allUserHabits, error: habitsErr } = await supabase
         .from('habits')
-        .select('id, status, season_id')
+        .select('id, status, season_id, archived_at')
         .eq('user_id', user_id);
+      if (habitsErr && (habitsErr.code === 'PGRST204' || habitsErr.code === '42703' || String(habitsErr.message || '').includes('archived_at'))) {
+        const fallback = await supabase
+          .from('habits')
+          .select('id, status, season_id')
+          .eq('user_id', user_id);
+        allUserHabits = fallback.data;
+        habitsErr = fallback.error;
+      }
       if (habitsErr) throw habitsErr;
 
-      const activeSet = new Set(activeIds);
-      if (activeIds.length > 0) {
+      const unarchived = (allUserHabits || []).filter(h => !h.archived_at);
+      const unarchivedSet = new Set(unarchived.map(h => h.id));
+      const eligibleActiveIds = activeIds.filter(id => unarchivedSet.has(id));
+      const activeSet = new Set(eligibleActiveIds);
+      if (eligibleActiveIds.length > 0) {
         await supabase
           .from('habits')
           .update({ status: 'active', season_id: seasonId })
           .eq('user_id', user_id)
-          .in('id', activeIds);
+          .in('id', eligibleActiveIds);
       }
 
-      // Only pause habits that were active or already owned by this season so
+      // Only pause non-archived habits that were active or already owned by this season so
       // habits paused manually by the user remain untouched.
-      const toPauseIds = (allUserHabits || [])
+      const toPauseIds = unarchived
         .filter(h => !activeSet.has(h.id) && (h.status !== 'paused' || h.season_id === seasonId))
         .map(h => h.id);
 
@@ -81,11 +92,19 @@ export default async function handler(req, res) {
 
     async function resumeSeasonHabits(seasonId) {
       try {
-        await supabase
+        const q = supabase
           .from('habits')
           .update({ status: 'active', season_id: null })
           .eq('user_id', user_id)
           .eq('season_id', seasonId);
+        const { error } = typeof q.is === 'function' ? await q.is('archived_at', null) : await q;
+        if (error && (error.code === 'PGRST204' || error.code === '42703' || String(error.message || '').includes('archived_at'))) {
+          await supabase
+            .from('habits')
+            .update({ status: 'active', season_id: null })
+            .eq('user_id', user_id)
+            .eq('season_id', seasonId);
+        }
       } catch (err) {
         console.error('[/api/seasons] Failed to resume season habits:', err?.message || err);
       }
@@ -318,16 +337,25 @@ export default async function handler(req, res) {
         : [];
       let activeIds = [];
       if (rawActiveIds.length > 0) {
-        const { data: ownedHabits, error: ownedErr } = await supabase
+        let { data: ownedHabits, error: ownedErr } = await supabase
           .from('habits')
-          .select('id')
+          .select('id, archived_at')
           .eq('user_id', user_id)
           .in('id', rawActiveIds);
+        if (ownedErr && (ownedErr.code === 'PGRST204' || ownedErr.code === '42703' || String(ownedErr.message || '').includes('archived_at'))) {
+          const fallback = await supabase
+            .from('habits')
+            .select('id')
+            .eq('user_id', user_id)
+            .in('id', rawActiveIds);
+          ownedHabits = fallback.data;
+          ownedErr = fallback.error;
+        }
         if (ownedErr) {
           console.error('[/api/seasons] Failed to verify habit ownership:', ownedErr.message);
           return res.status(500).json({ error: 'Failed to verify habit ownership' });
         }
-        const ownedSet = new Set((ownedHabits || []).map(h => h.id));
+        const ownedSet = new Set((ownedHabits || []).filter(h => !h.archived_at).map(h => h.id));
         activeIds = rawActiveIds.filter(hId => ownedSet.has(hId));
       }
 
@@ -380,14 +408,37 @@ export default async function handler(req, res) {
 
       // Action 1: Toggle single habit status (active <-> paused)
       if (action === 'toggle_habit' && habit_id) {
-        const newStatus = status === 'active' ? 'active' : 'paused';
-        try {
-          await supabase
+        let { data: existingHabit, error: lookupErr } = await supabase
+          .from('habits')
+          .select('id, status, archived_at')
+          .eq('id', habit_id)
+          .eq('user_id', user_id)
+          .maybeSingle();
+        if (lookupErr && (lookupErr.code === 'PGRST204' || lookupErr.code === '42703' || String(lookupErr.message || '').includes('archived_at'))) {
+          const fallback = await supabase
             .from('habits')
-            .update({ status: newStatus })
+            .select('id, status')
             .eq('id', habit_id)
-            .eq('user_id', user_id);
-        } catch {}
+            .eq('user_id', user_id)
+            .maybeSingle();
+          existingHabit = fallback.data;
+          lookupErr = fallback.error;
+        }
+        if (lookupErr) {
+          return res.status(500).json({ error: 'Failed to inspect habit status' });
+        }
+        if (!existingHabit) {
+          return res.status(404).json({ error: 'Habit not found or access denied' });
+        }
+        if (existingHabit.archived_at) {
+          return res.status(400).json({ error: 'Deleted habit cannot be paused or resumed.' });
+        }
+        const newStatus = status === 'active' ? 'active' : 'paused';
+        await supabase
+          .from('habits')
+          .update({ status: newStatus })
+          .eq('id', habit_id)
+          .eq('user_id', user_id);
         return res.status(200).json({ ok: true, habit_id, status: newStatus });
       }
 
@@ -433,16 +484,25 @@ export default async function handler(req, res) {
           : [];
         let activeIds = [];
         if (rawActiveIds.length > 0) {
-          const { data: ownedHabits, error: ownedErr } = await supabase
+          let { data: ownedHabits, error: ownedErr } = await supabase
             .from('habits')
-            .select('id')
+            .select('id, archived_at')
             .eq('user_id', user_id)
             .in('id', rawActiveIds);
+          if (ownedErr && (ownedErr.code === 'PGRST204' || ownedErr.code === '42703' || String(ownedErr.message || '').includes('archived_at'))) {
+            const fallback = await supabase
+              .from('habits')
+              .select('id')
+              .eq('user_id', user_id)
+              .in('id', rawActiveIds);
+            ownedHabits = fallback.data;
+            ownedErr = fallback.error;
+          }
           if (ownedErr) {
             console.error('[/api/seasons] Failed to verify habit ownership:', ownedErr.message);
             return res.status(500).json({ error: 'Failed to verify habit ownership' });
           }
-          const ownedSet = new Set((ownedHabits || []).map(h => h.id));
+          const ownedSet = new Set((ownedHabits || []).filter(h => !h.archived_at).map(h => h.id));
           activeIds = rawActiveIds.filter(hId => ownedSet.has(hId));
         }
 

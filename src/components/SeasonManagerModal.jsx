@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import Modal from './Modal';
+import ConfirmDialog from './ConfirmDialog';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { getOnlineStatus } from '../lib/networkStatus';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   Calendar, Check, Plus, Pause, Play, Award, Sparkles, AlertCircle,
   Clock, ArrowRight, History, CheckCircle2, Trash2, Edit3, ShieldCheck
@@ -32,14 +34,15 @@ export default function SeasonManagerModal({
   const [isEditingExisting, setIsEditingExisting] = useState(false);
   const [editingSeasonId, setEditingSeasonId] = useState(null);
   const [selectedActiveSeasonId, setSelectedActiveSeasonId] = useState(null);
+  const [confirmState, setConfirmState] = useState(null);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = formatLocalYMD();
 
   // Helper to add days to a date string
   const addDaysToStr = (baseStr, days) => {
     const d = new Date(baseStr + 'T00:00:00');
     d.setDate(d.getDate() + days);
-    return d.toISOString().split('T')[0];
+    return formatLocalYMD(d);
   };
 
   // Fetch all seasons from server
@@ -258,14 +261,8 @@ export default function SeasonManagerModal({
   };
 
   // End active season (moves it to Past Seasons) and trigger review
-  const handleEndSeason = async (targetSeason) => {
-    const s = targetSeason || activeSeason || seasonsList.find(item => item.status === 'active');
+  const executeEndSeason = async (s) => {
     if (!session || !s) return;
-    const confirmed = window.confirm(
-      `Complete "${s.name}" and move it to Past Seasons?\n\nYou will see a full review of your progress and can launch your next season anytime.`
-    );
-    if (!confirmed) return;
-
     setLoading(true);
     try {
       const res = await fetch('/api/seasons', {
@@ -300,14 +297,23 @@ export default function SeasonManagerModal({
     }
   };
 
-  // Permanently delete a season (both active or archived)
-  const handleDeleteSeason = async (seasonId, seasonName) => {
-    if (!session || !seasonId) return;
-    const confirmed = window.confirm(
-      `Permanently delete "${seasonName || 'this season'}"?\n\nThis will remove the season record. Any paused habits will be safely reactivated with zero penalty to your streaks.`
-    );
-    if (!confirmed) return;
+  const handleEndSeason = (targetSeason) => {
+    const s = targetSeason || activeSeason || seasonsList.find(item => item.status === 'active');
+    if (!session || !s) return;
+    setConfirmState({
+      type: 'end_season',
+      season: s,
+      title: `Complete "${s.name}"?`,
+      message: `Complete "${s.name}" and move it to Past Seasons?\n\nYou will see a full review of your progress and can launch your next season anytime.`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Complete Season',
+      destructive: false,
+    });
+  };
 
+  // Permanently delete a season (both active or archived)
+  const executeDeleteSeason = async (seasonId) => {
+    if (!session || !seasonId) return;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -339,14 +345,22 @@ export default function SeasonManagerModal({
     }
   };
 
-  // Reactivate an archived season
-  const handleReactivateSeason = async (seasonId, seasonName) => {
+  const handleDeleteSeason = (seasonId, seasonName) => {
     if (!session || !seasonId) return;
-    const confirmed = window.confirm(
-      `Set "${seasonName}" as your current active season?\n\nIts linked habits will be restored to your active daily routine.`
-    );
-    if (!confirmed) return;
+    setConfirmState({
+      type: 'delete_season',
+      seasonId,
+      title: `Delete "${seasonName || 'this season'}"?`,
+      message: `Permanently delete "${seasonName || 'this season'}"?\n\nThis will remove the season record. Any paused habits will be safely reactivated with zero penalty to your streaks.`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Delete Season',
+      destructive: true,
+    });
+  };
 
+  // Reactivate an archived season
+  const executeReactivateSeason = async (seasonId) => {
+    if (!session || !seasonId) return;
     setLoading(true);
     setErrorMsg('');
     try {
@@ -376,6 +390,19 @@ export default function SeasonManagerModal({
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleReactivateSeason = (seasonId, seasonName) => {
+    if (!session || !seasonId) return;
+    setConfirmState({
+      type: 'reactivate_season',
+      seasonId,
+      title: `Reactivate "${seasonName}"?`,
+      message: `Set "${seasonName}" as your current active season?\n\nIts linked habits will be restored to your active daily routine.`,
+      cancelLabel: 'Cancel',
+      confirmLabel: 'Reactivate',
+      destructive: false,
+    });
   };
 
   const startEditMode = (s) => {
@@ -951,6 +978,28 @@ export default function SeasonManagerModal({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title}
+        message={confirmState?.message}
+        cancelLabel={confirmState?.cancelLabel || 'Cancel'}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        destructive={Boolean(confirmState?.destructive)}
+        loading={loading}
+        onClose={() => setConfirmState(null)}
+        onConfirm={() => {
+          const pending = confirmState;
+          setConfirmState(null);
+          if (pending?.type === 'end_season') {
+            executeEndSeason(pending.season);
+          } else if (pending?.type === 'delete_season') {
+            executeDeleteSeason(pending.seasonId);
+          } else if (pending?.type === 'reactivate_season') {
+            executeReactivateSeason(pending.seasonId);
+          }
+        }}
+      />
     </Modal>
   );
 }
