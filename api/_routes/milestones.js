@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { reopenDoneReminders } from './reminder-status-helper.js';
 
 // Recomputes a goal's status and % from its milestones. When milestones exist,
 // % and status strictly follow ticked / total milestones; a zero-milestone goal
@@ -97,7 +98,16 @@ export default async function handler(req, res) {
       if (error) throw error;
 
       const goalSummary = await recomputeGoalStatus(goal_id, user_id);
-      return res.status(201).json({ ...data, ...goalSummary });
+      let reopened_reminder_ids = [];
+      if (goalSummary.goal_status !== 'Completed') {
+        reopened_reminder_ids = await reopenDoneReminders({
+          userId: user_id,
+          eqColumn: 'goal_id',
+          eqValue: goal_id,
+          extraPredicate: (r) => !r.milestone_id,
+        });
+      }
+      return res.status(201).json({ ...data, ...goalSummary, reopened_reminder_ids });
     }
 
     if (req.method === 'PUT') {
@@ -127,7 +137,26 @@ export default async function handler(req, res) {
       if (!data) return res.status(404).json({ error: 'Milestone not found or access denied' });
 
       const goalSummary = await recomputeGoalStatus(data.goal_id, user_id);
-      return res.status(200).json({ ...data, ...goalSummary });
+
+      let reopened_reminder_ids = [];
+      if (completed === false) {
+        const msReopened = await reopenDoneReminders({
+          userId: user_id,
+          eqColumn: 'milestone_id',
+          eqValue: id,
+        });
+        const goalReopened = goalSummary.goal_status !== 'Completed'
+          ? await reopenDoneReminders({
+              userId: user_id,
+              eqColumn: 'goal_id',
+              eqValue: data.goal_id,
+              extraPredicate: (r) => !r.milestone_id,
+            })
+          : [];
+        reopened_reminder_ids = [...new Set([...msReopened, ...goalReopened])];
+      }
+
+      return res.status(200).json({ ...data, ...goalSummary, reopened_reminder_ids });
     }
 
     if (req.method === 'DELETE') {

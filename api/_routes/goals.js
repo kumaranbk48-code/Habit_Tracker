@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { reopenDoneReminders } from './reminder-status-helper.js';
 
 const columnCache = new Map();
 
@@ -289,10 +290,36 @@ export default async function handler(req, res) {
       }
 
       if (!data) return res.status(404).json({ error: 'Goal not found or access denied' });
+
+      let reopened_reminder_ids = [];
+      const resolvedGoalStatus = data.status ?? finalStatus ?? existingGoal.status;
+      if (
+        existingGoal.status === 'Completed' &&
+        resolvedGoalStatus &&
+        resolvedGoalStatus !== 'Completed' &&
+        resolvedGoalStatus !== 'On Hold'
+      ) {
+        const { data: msCheckRows } = await supabase
+          .from('goal_milestones')
+          .select('id, completed')
+          .eq('goal_id', id)
+          .eq('user_id', user_id);
+        const uncompletedMsIds = new Set(
+          (msCheckRows || []).filter((m) => !m.completed).map((m) => m.id)
+        );
+        reopened_reminder_ids = await reopenDoneReminders({
+          userId: user_id,
+          eqColumn: 'goal_id',
+          eqValue: id,
+          extraPredicate: (r) => !r.milestone_id || uncompletedMsIds.has(r.milestone_id),
+        });
+      }
+
       return res.status(200).json({
         ...rawUpdatePayload,
         ...data,
         cascaded_milestone_ids,
+        reopened_reminder_ids,
         previous_status: existingGoal.status,
         previous_current_value: existingGoal.current_value,
       });

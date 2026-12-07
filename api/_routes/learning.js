@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { reopenDoneReminders } from './reminder-status-helper.js';
 
 const createJourneyIdempotencyCache = new Map();
 const JOURNEY_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
@@ -652,7 +653,24 @@ export default async function handler(req, res) {
       }
 
       const hierarchy = await recomputeLearningHierarchy({ topicId: topic_id, journeyId: journey_id, userId });
-      return res.status(201).json({ ...task, ...hierarchy });
+      let reopened_reminder_ids = [];
+      if (hierarchy.topic_status !== 'Completed') {
+        const topicReopened = await reopenDoneReminders({
+          userId,
+          eqColumn: 'topic_id',
+          eqValue: topic_id,
+        });
+        const journeyReopened = hierarchy.journey_status !== 'Completed'
+          ? await reopenDoneReminders({
+              userId,
+              eqColumn: 'journey_id',
+              eqValue: journey_id,
+              extraPredicate: (r) => !r.topic_id,
+            })
+          : [];
+        reopened_reminder_ids = [...new Set([...topicReopened, ...journeyReopened])];
+      }
+      return res.status(201).json({ ...task, ...hierarchy, reopened_reminder_ids });
     }
 
     // ── PUT: Toggle Task ────────────────────────────────────────────────────
@@ -685,7 +703,28 @@ export default async function handler(req, res) {
         userId,
       });
 
-      return res.status(200).json({ ok: true, id: updated.id, completed: completedValue, ...hierarchy });
+      let reopened_reminder_ids = [];
+      if (completedValue === false) {
+        const topicReopened = updated.topic_id
+          ? await reopenDoneReminders({
+              userId,
+              eqColumn: 'topic_id',
+              eqValue: updated.topic_id,
+            })
+          : [];
+        const journeyReopened =
+          updated.journey_id && hierarchy.journey_status !== 'Completed'
+            ? await reopenDoneReminders({
+                userId,
+                eqColumn: 'journey_id',
+                eqValue: updated.journey_id,
+                extraPredicate: (r) => !r.topic_id,
+              })
+            : [];
+        reopened_reminder_ids = [...new Set([...topicReopened, ...journeyReopened])];
+      }
+
+      return res.status(200).json({ ok: true, id: updated.id, completed: completedValue, ...hierarchy, reopened_reminder_ids });
     }
 
     // ── POST: Connect Habit ─────────────────────────────────────────────────
@@ -837,10 +876,30 @@ export default async function handler(req, res) {
         recomputeTopicFromTasks: payload.status !== 'Completed',
       });
 
+      let reopened_reminder_ids = [];
+      if (wasCompletedOrFull && payload.status && payload.status !== 'Completed' && payload.status !== 'Paused') {
+        const topicReopened = await reopenDoneReminders({
+          userId,
+          eqColumn: 'topic_id',
+          eqValue: topicId,
+        });
+        const journeyReopened =
+          existingTopic.journey_id && hierarchy.journey_status !== 'Completed'
+            ? await reopenDoneReminders({
+                userId,
+                eqColumn: 'journey_id',
+                eqValue: existingTopic.journey_id,
+                extraPredicate: (r) => !r.topic_id,
+              })
+            : [];
+        reopened_reminder_ids = [...new Set([...topicReopened, ...journeyReopened])];
+      }
+
       return res.status(200).json({
         ...data,
         previous_status: existingTopic.status,
         cascaded_task_ids,
+        reopened_reminder_ids,
         ...hierarchy,
       });
     }
@@ -934,12 +993,28 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to update journey' });
       }
 
+      let reopened_reminder_ids = [];
+      if (
+        existingJourney.status === 'Completed' &&
+        payload.status &&
+        payload.status !== 'Completed' &&
+        payload.status !== 'Paused'
+      ) {
+        reopened_reminder_ids = await reopenDoneReminders({
+          userId,
+          eqColumn: 'journey_id',
+          eqValue: journeyId,
+          extraPredicate: (r) => !r.topic_id,
+        });
+      }
+
       return res.status(200).json({
         ...data,
         previous_status: existingJourney.status,
         cascaded_topic_ids,
         previous_topic_statuses,
         cascaded_task_ids,
+        reopened_reminder_ids,
       });
     }
 
