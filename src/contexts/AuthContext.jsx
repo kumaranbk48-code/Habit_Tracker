@@ -4,9 +4,14 @@ import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import supabase from '../lib/supabase';
 import { formatGoogleAuthError } from '../lib/googleAuth';
-import { clearUserCache } from '../lib/offlineDb';
+import { clearUserCache, reconcileSyncedActions, syncNativeQueueMirror } from '../lib/offlineDb';
 import SignOutConfirmDialog from '../components/SignOutConfirmDialog';
 import refreshSessionOnce from '../lib/refreshSessionOnce';
+import {
+  clearMirroredSyncConfig,
+  mirrorSyncConfig,
+  reconcileBackgroundSync,
+} from '../lib/backgroundSync';
 
 const NATIVE_OAUTH_CALLBACK_PREFIX = 'com.habiz.app://auth/callback';
 const handledOAuthUrls = new Set();
@@ -155,6 +160,7 @@ export function AuthProvider({ children }) {
     } finally {
       setSession(null);
       setUser(null);
+      clearMirroredSyncConfig({ clearQueue: true }).catch(() => {});
       purgeUserStorage(currentId, { preserveQueue: false });
     }
   };
@@ -173,19 +179,39 @@ export function AuthProvider({ children }) {
       console.debug(`[Auth] authLoading still pending after ${Date.now() - authStartMs}ms (>5s)`);
     }, 5000);
 
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    const isNativeApp = Capacitor.isNativePlatform();
+    let disposed = false;
+    let appUrlListener = null;
+
+    const initAuth = async () => {
+      if (isNativeApp) {
+        await reconcileBackgroundSync({
+          supabaseClient: supabase,
+          reconcileQueueFn: reconcileSyncedActions,
+        }).catch(() => {});
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (disposed) return;
       clearTimeout(slowAuthTimer);
+
       if (session) {
         setSession(session);
         setUser(session.user);
         setLoading(false);
+        if (isNativeApp) {
+          mirrorSyncConfig(session).catch(() => {});
+          syncNativeQueueMirror(session.user?.id).catch(() => {});
+        }
 
         supabase.auth.getUser(session.access_token).then(({ data: userData, error }) => {
+          if (disposed) return;
           if (error && error.status === 401 && error.message?.toLowerCase().includes('invalid')) {
             console.warn('[Auth] Session definitively invalid. Clearing session...');
             supabase.auth.signOut().catch(() => {});
             setSession(null);
             setUser(null);
+            clearMirroredSyncConfig({ clearQueue: false }).catch(() => {});
             purgeUserStorage(session.user?.id, { preserveQueue: true });
           } else if (userData?.user) {
             setUser(userData.user);
@@ -196,9 +222,11 @@ export function AuthProvider({ children }) {
       } else {
         setLoading(false);
       }
-    }).catch(() => {
+    };
+
+    initAuth().catch(() => {
       clearTimeout(slowAuthTimer);
-      setLoading(false);
+      if (!disposed) setLoading(false);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -206,14 +234,30 @@ export function AuthProvider({ children }) {
       setUser(session?.user ?? null);
       if (session) {
         setOauthError('');
+        if (isNativeApp) {
+          mirrorSyncConfig(session).catch(() => {});
+          syncNativeQueueMirror(session.user?.id).catch(() => {});
+        }
       } else {
         // Session expired/lost: preserve pending offline queue items and any in-flight PKCE verifier
         purgeUserStorage(user?.id, { preserveQueue: true, preservePkce: true });
+        if (isNativeApp) {
+          clearMirroredSyncConfig({ clearQueue: false }).catch(() => {});
+        }
       }
     });
 
-    let disposed = false;
-    let appUrlListener = null;
+    const handleVisibilityReconcile = () => {
+      if (!disposed && isNativeApp && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconcileBackgroundSync({
+          supabaseClient: supabase,
+          reconcileQueueFn: reconcileSyncedActions,
+        }).catch(() => {});
+      }
+    };
+    if (isNativeApp && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityReconcile);
+    }
 
     const handleAuthDeepLink = async (rawUrl) => {
       if (typeof rawUrl !== 'string' || !rawUrl.startsWith(NATIVE_OAUTH_CALLBACK_PREFIX)) {
@@ -298,6 +342,9 @@ export function AuthProvider({ children }) {
       disposed = true;
       clearTimeout(slowAuthTimer);
       subscription.unsubscribe();
+      if (isNativeApp && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityReconcile);
+      }
       if (appUrlListener) {
         appUrlListener.remove().catch(() => {});
       }

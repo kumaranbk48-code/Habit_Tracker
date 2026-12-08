@@ -13,9 +13,12 @@ import {
   getQueueStats,
   resetStuckActions,
   resetNetworkStuckActions,
+  reconcileSyncedActions,
 } from './offlineDb.js';
 import { getOnlineStatus, verifyServerReachability } from './networkStatus.js';
 import refreshSessionOnce from './refreshSessionOnce.js';
+import supabase from './supabase.js';
+import { reconcileBackgroundSync } from './backgroundSync.js';
 
 export const MAX_RETRY_ATTEMPTS = 5;
 export const FETCH_TIMEOUT_MS = 20000;
@@ -490,17 +493,19 @@ export function subscribeSyncStatus(userId, callback) {
  * Single Sync Owner: orchestrates automated queue sync across reconnect,
  * app resume, SW triggers, and best-effort 30s foreground intervals.
  */
-function attemptAutoSync() {
+async function attemptAutoSync() {
   try {
+    if (!Capacitor.isNativePlatform()) return;
+    await reconcileBackgroundSync({
+      supabaseClient: supabase,
+      reconcileQueueFn: reconcileSyncedActions,
+    });
     const stored = Object.keys(localStorage).find((k) => k.startsWith('sb-') && k.endsWith('-auth-token'));
     if (stored) {
       const sessionData = JSON.parse(localStorage.getItem(stored) || '{}');
       if (sessionData?.access_token && sessionData?.user?.id) {
-        resetNetworkStuckActions(sessionData.user.id).then(() => {
-          syncOfflineQueue(sessionData.user.id, sessionData.access_token);
-        }).catch(() => {
-          syncOfflineQueue(sessionData.user.id, sessionData.access_token);
-        });
+        await resetNetworkStuckActions(sessionData.user.id).catch(() => {});
+        await syncOfflineQueue(sessionData.user.id, sessionData.access_token);
       }
     }
   } catch {}

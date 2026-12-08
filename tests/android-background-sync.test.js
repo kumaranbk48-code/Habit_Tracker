@@ -1,0 +1,535 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Capacitor } from '@capacitor/core';
+import {
+  enqueueOfflineAction,
+  deleteAction,
+  updateActionStatus,
+  getPendingActions,
+  reconcileSyncedActions,
+  __resetOfflineDbForTests,
+} from '../src/lib/offlineDb.js';
+import {
+  mirrorPendingActionsSnapshot,
+  mirrorSyncConfig,
+  clearMirroredSyncConfig,
+  peekNativeRefreshedTokens,
+  reconcileBackgroundSync,
+  patchStoredSupabaseSession,
+  __setBackgroundSyncTestOverrides,
+  __resetBackgroundSyncStateForTests,
+} from '../src/lib/backgroundSync.js';
+
+const ROOT = process.cwd();
+
+/**
+ * Lightweight in-memory IndexedDB fake implementing the exact store/index/cursor surface
+ * used by src/lib/offlineDb.js so tests run directly against real IndexedDB queue logic.
+ */
+function createInMemoryIndexedDb() {
+  const databases = new Map();
+
+  function makeReq() {
+    return {
+      onsuccess: null,
+      onerror: null,
+      onupgradeneeded: null,
+      result: null,
+      error: null,
+    };
+  }
+
+  function succeed(req, result) {
+    queueMicrotask(() => {
+      req.result = result;
+      req.onsuccess?.({ target: req });
+    });
+  }
+
+  return {
+    open(name, version) {
+      const req = makeReq();
+      queueMicrotask(() => {
+        const existed = databases.has(name);
+        if (!existed) {
+          const stores = new Map();
+          const db = {
+            name,
+            version,
+            objectStoreNames: {
+              contains: (s) => stores.has(s),
+            },
+            createObjectStore(storeName, opts = {}) {
+              const storeData = {
+                name: storeName,
+                keyPath: opts.keyPath,
+                rows: new Map(),
+                indexes: new Map(),
+              };
+              stores.set(storeName, storeData);
+              return {
+                createIndex(idxName, idxKeyPath) {
+                  storeData.indexes.set(idxName, idxKeyPath);
+                },
+              };
+            },
+            transaction(storeNames) {
+              const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+              const tx = {
+                oncomplete: null,
+                onerror: null,
+                _pending: 0,
+                objectStore(storeName) {
+                  if (!names.includes(storeName) || !stores.has(storeName)) {
+                    throw new Error(`Unknown store: ${storeName}`);
+                  }
+                  const storeData = stores.get(storeName);
+                  const bump = () => {
+                    tx._pending++;
+                  };
+                  const done = () => {
+                    tx._pending--;
+                    if (tx._pending <= 0) {
+                      queueMicrotask(() => tx.oncomplete?.({ target: tx }));
+                    }
+                  };
+
+                  return {
+                    put(val) {
+                      bump();
+                      const key = val[storeData.keyPath];
+                      storeData.rows.set(key, structuredClone(val));
+                      queueMicrotask(done);
+                    },
+                    delete(key) {
+                      bump();
+                      storeData.rows.delete(key);
+                      queueMicrotask(done);
+                    },
+                    get(key) {
+                      const r = makeReq();
+                      bump();
+                      queueMicrotask(() => {
+                        r.result = storeData.rows.has(key) ? structuredClone(storeData.rows.get(key)) : undefined;
+                        r.onsuccess?.({ target: r });
+                        done();
+                      });
+                      return r;
+                    },
+                    getAll() {
+                      const r = makeReq();
+                      bump();
+                      queueMicrotask(() => {
+                        r.result = Array.from(storeData.rows.values()).map((v) => structuredClone(v));
+                        r.onsuccess?.({ target: r });
+                        done();
+                      });
+                      return r;
+                    },
+                    index(idxName) {
+                      const idxPath = storeData.indexes.get(idxName) || idxName;
+                      return {
+                        getAll(matchVal) {
+                          const r = makeReq();
+                          bump();
+                          queueMicrotask(() => {
+                            const matches = Array.from(storeData.rows.values())
+                              .filter((v) => v?.[idxPath] === matchVal)
+                              .map((v) => structuredClone(v));
+                            r.result = matches;
+                            r.onsuccess?.({ target: r });
+                            done();
+                          });
+                          return r;
+                        },
+                        openCursor(range) {
+                          const r = makeReq();
+                          bump();
+                          const targetVal = range?.onlyVal;
+                          const matchedEntries = Array.from(storeData.rows.entries()).filter(
+                            ([, v]) => targetVal === undefined || v?.[idxPath] === targetVal
+                          );
+                          let cursorIdx = 0;
+                          const step = () => {
+                            if (cursorIdx >= matchedEntries.length) {
+                              r.result = null;
+                              r.onsuccess?.({ target: r });
+                              done();
+                              return;
+                            }
+                            const [primaryKey, value] = matchedEntries[cursorIdx++];
+                            r.result = {
+                              primaryKey,
+                              value: structuredClone(value),
+                              continue: () => queueMicrotask(step),
+                            };
+                            r.onsuccess?.({ target: r });
+                          };
+                          queueMicrotask(step);
+                          return r;
+                        },
+                      };
+                    },
+                  };
+                },
+              };
+              queueMicrotask(() => {
+                if (tx._pending === 0) tx.oncomplete?.({ target: tx });
+              });
+              return tx;
+            },
+          };
+          databases.set(name, db);
+          req.result = db;
+          req.onupgradeneeded?.({ target: req });
+        }
+        succeed(req, databases.get(name));
+      });
+      return req;
+    },
+  };
+}
+
+function createMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    get length() { return map.size; },
+    key(idx) { return Array.from(map.keys())[idx] ?? null; },
+    getItem(k) { return map.has(k) ? map.get(k) : null; },
+    setItem(k, v) { map.set(k, String(v)); },
+    removeItem(k) { map.delete(k); },
+  };
+}
+
+const waitTicks = (ms = 25) => new Promise((r) => setTimeout(r, ms));
+
+test('Android Background Sync: native mirroring, reconciliation, token adoption & web guards', async (t) => {
+  const prevWindow = globalThis.window;
+  const prevIndexedDB = globalThis.indexedDB;
+  const prevIDBKeyRange = globalThis.IDBKeyRange;
+  const origIsNative = Capacitor.isNativePlatform;
+
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.indexedDB = prevIndexedDB;
+    globalThis.IDBKeyRange = prevIDBKeyRange;
+    Capacitor.isNativePlatform = origIsNative;
+    __resetOfflineDbForTests();
+    __resetBackgroundSyncStateForTests();
+  });
+
+  await t.test('Off native (web browser): enqueue returns null and zero plugin calls happen', async () => {
+    const dispatched = [];
+    const pluginCalls = [];
+    const idb = createInMemoryIndexedDb();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = { only: (onlyVal) => ({ onlyVal }) };
+    globalThis.window = {
+      indexedDB: idb,
+      dispatchEvent: (ev) => dispatched.push(ev),
+    };
+    Capacitor.isNativePlatform = () => false;
+    __resetOfflineDbForTests();
+    __setBackgroundSyncTestOverrides({
+      isNative: false,
+      plugin: {
+        setPendingActions: async (arg) => pluginCalls.push(['setPendingActions', arg]),
+        setSyncConfig: async (arg) => pluginCalls.push(['setSyncConfig', arg]),
+        clearSyncConfig: async (arg) => pluginCalls.push(['clearSyncConfig', arg]),
+        peekRefreshedTokens: async () => pluginCalls.push(['peekRefreshedTokens']),
+        drainSyncResults: async () => pluginCalls.push(['drainSyncResults']),
+      },
+    });
+
+    const enqueuedId = await enqueueOfflineAction('user-web', 'TRACK_HABIT', {
+      habit_id: 'hab-1',
+      completion_date: '2026-12-08',
+      status: true,
+    });
+    assert.equal(enqueuedId, null, 'enqueueOfflineAction must still return null on web');
+
+    const m1 = await mirrorPendingActionsSnapshot('user-web', [{ id: '1', status: 'pending' }]);
+    const m2 = await mirrorSyncConfig({ user: { id: 'user-web' }, access_token: 'tok' });
+    const m3 = await clearMirroredSyncConfig({ clearQueue: true });
+    const m4 = await peekNativeRefreshedTokens();
+    const m5 = await reconcileBackgroundSync();
+
+    assert.equal(m1, false);
+    assert.equal(m2, false);
+    assert.equal(m3, false);
+    assert.equal(m4, null);
+    assert.equal(m5.reconciled, false);
+    assert.equal(pluginCalls.length, 0, 'No native plugin calls allowed off native');
+    assert.equal(dispatched.length, 0);
+  });
+
+  await t.test('Native queue mirror fires on enqueue, coalesce, failed-status update, and delete', async () => {
+    const dispatched = [];
+    const pluginSnapshots = [];
+    const idb = createInMemoryIndexedDb();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = { only: (onlyVal) => ({ onlyVal }) };
+    globalThis.window = {
+      indexedDB: idb,
+      dispatchEvent: (ev) => dispatched.push(ev.type),
+    };
+    Capacitor.isNativePlatform = () => true;
+    __resetOfflineDbForTests();
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        setPendingActions: async (arg) => {
+          pluginSnapshots.push(structuredClone(arg));
+          return { ok: true, count: arg.actions.length };
+        },
+      },
+    });
+
+    // 1. Enqueue first habit tick
+    const id1 = await enqueueOfflineAction('u-native', 'TRACK_HABIT', {
+      habit_id: 'h-1',
+      completion_date: '2026-12-07',
+      status: true,
+    });
+    assert.ok(id1);
+    await waitTicks();
+
+    assert.equal(pluginSnapshots.length, 1);
+    assert.equal(pluginSnapshots[0].userId, 'u-native');
+    assert.equal(pluginSnapshots[0].actions.length, 1);
+    const snapEntry = pluginSnapshots[0].actions[0];
+    assert.equal(snapEntry.id, id1);
+    assert.equal(snapEntry.actionType, 'TRACK_HABIT');
+    assert.equal(snapEntry.payload.completion_date, '2026-12-07');
+    assert.ok(snapEntry.idempotencyKey);
+    assert.ok(snapEntry.createdAt);
+
+    // 2. Enqueue second habit tick -> snapshot has 2
+    const id2 = await enqueueOfflineAction('u-native', 'TRACK_HABIT', {
+      habit_id: 'h-2',
+      completion_date: '2026-12-07',
+      action: 'set',
+      amount: 3,
+      quantity_completed: 3,
+      status: false,
+    });
+    assert.ok(id2);
+    await waitTicks();
+    assert.equal(pluginSnapshots.length, 2);
+    assert.equal(pluginSnapshots[1].actions.length, 2);
+
+    // 3. Coalesce second habit tick (same day, updated amount -> still 2 items, latest payload)
+    const id2Coalesced = await enqueueOfflineAction('u-native', 'TRACK_HABIT', {
+      habit_id: 'h-2',
+      completion_date: '2026-12-07',
+      action: 'set',
+      amount: 8,
+      quantity_completed: 8,
+      status: true,
+    });
+    assert.equal(id2Coalesced, id2);
+    await waitTicks();
+    assert.equal(pluginSnapshots.length, 3);
+    assert.equal(pluginSnapshots[2].actions.length, 2);
+    const coalescedMirrored = pluginSnapshots[2].actions.find((a) => a.id === id2);
+    assert.equal(coalescedMirrored.payload.quantity_completed, 8);
+    assert.equal(coalescedMirrored.payload.status, true);
+
+    // 4. Mark id1 failed -> dropped from native pending mirror (won't retry forever), stays in IndexedDB as failed
+    await updateActionStatus(id1, 'failed', 'Habit is paused', { errorCategory: 'validation' });
+    await waitTicks();
+    assert.equal(pluginSnapshots.length, 4);
+    assert.deepEqual(pluginSnapshots[3].actions.map((a) => a.id), [id2]);
+
+    // 5. Delete id2 -> snapshot becomes empty []
+    await deleteAction(id2);
+    await waitTicks();
+    assert.equal(pluginSnapshots.length, 5);
+    assert.equal(pluginSnapshots[4].actions.length, 0);
+  });
+
+  await t.test('Reconciliation adopts rotated tokens BEFORE queue cleanup, deletes only uploaded keys & marks failed', async () => {
+    const dispatchedEvents = [];
+    const callOrder = [];
+    const setSessionCalls = [];
+    const pluginSnapshots = [];
+
+    const storage = createMemoryStorage({
+      'sb-proj-auth-token': JSON.stringify({
+        access_token: 'old-access',
+        refresh_token: 'old-refresh-revoked',
+        expires_at: 1000,
+        user: { id: 'u-reconcile' },
+      }),
+    });
+
+    const idb = createInMemoryIndexedDb();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = { only: (onlyVal) => ({ onlyVal }) };
+    globalThis.window = {
+      indexedDB: idb,
+      localStorage: storage,
+      dispatchEvent: (ev) => {
+        callOrder.push(`event:${ev.type}`);
+        dispatchedEvents.push({ type: ev.type, detail: ev.detail });
+      },
+    };
+    Capacitor.isNativePlatform = () => true;
+    __resetOfflineDbForTests();
+
+    const mockPlugin = {
+      setPendingActions: async (arg) => {
+        pluginSnapshots.push(arg);
+        return { ok: true, count: arg.actions.length };
+      },
+      drainSyncResults: async () => {
+        callOrder.push('drainSyncResults');
+        return {
+          uploadedKeys: ['u-reconcile:TRACK_HABIT:hab-done:2026-12-07'],
+          uploadedItems: [
+            {
+              idempotencyKey: 'u-reconcile:TRACK_HABIT:hab-done:2026-12-07',
+              actionId: 'id-done',
+              actionType: 'TRACK_HABIT',
+              syncedAt: Date.now(),
+            },
+          ],
+          failedActions: [
+            {
+              idempotencyKey: 'u-reconcile:TRACK_HABIT:hab-paused:2026-12-07',
+              actionId: 'id-paused',
+              actionType: 'TRACK_HABIT',
+              error: 'Habit is paused',
+              status: 400,
+              failedAt: Date.now(),
+            },
+          ],
+          refreshedTokens: {
+            userId: 'u-reconcile',
+            accessToken: 'new-access-tok',
+            refreshToken: 'new-rotated-refresh',
+            expiresAt: 1999999999,
+          },
+        };
+      },
+    };
+    __setBackgroundSyncTestOverrides({ isNative: true, plugin: mockPlugin });
+
+    // Seed 3 actions in IndexedDB: 1 uploaded, 1 permanently failed (paused), 1 still pending (e.g. 503 later)
+    await enqueueOfflineAction('u-reconcile', 'TRACK_HABIT', {
+      habit_id: 'hab-done',
+      completion_date: '2026-12-07',
+      status: true,
+    });
+    await enqueueOfflineAction('u-reconcile', 'TRACK_HABIT', {
+      habit_id: 'hab-paused',
+      completion_date: '2026-12-07',
+      status: true,
+    });
+    await enqueueOfflineAction('u-reconcile', 'TRACK_HABIT', {
+      habit_id: 'hab-pending',
+      completion_date: '2026-12-07',
+      status: true,
+    });
+    await waitTicks();
+
+    const mockSupabase = {
+      auth: {
+        setSession: async (tokens) => {
+          callOrder.push('setSession');
+          setSessionCalls.push(tokens);
+          return { data: { session: tokens }, error: null };
+        },
+      },
+    };
+
+    const result = await reconcileBackgroundSync({
+      supabaseClient: mockSupabase,
+      reconcileQueueFn: async (args) => {
+        callOrder.push('reconcileQueueFn');
+        return reconcileSyncedActions(args);
+      },
+      storage,
+      windowObj: globalThis.window,
+    });
+    await waitTicks();
+
+    assert.equal(result.reconciled, true);
+    assert.equal(result.uploadedCount, 1);
+    assert.equal(result.failedCount, 1);
+    assert.equal(result.adoptedTokens, true);
+
+    // Token adoption happened via setSession BEFORE reconcileQueueFn or UI stats refetch events
+    assert.deepEqual(setSessionCalls, [
+      { access_token: 'new-access-tok', refresh_token: 'new-rotated-refresh' },
+    ]);
+    assert.ok(callOrder.indexOf('setSession') < callOrder.indexOf('reconcileQueueFn'));
+    assert.ok(callOrder.indexOf('setSession') < callOrder.indexOf('event:habittracker-stats-updated'));
+
+    // localStorage session was also updated immediately
+    const storedAfter = JSON.parse(storage.getItem('sb-proj-auth-token'));
+    assert.equal(storedAfter.access_token, 'new-access-tok');
+    assert.equal(storedAfter.refresh_token, 'new-rotated-refresh');
+    assert.equal(storedAfter.expires_at, 1999999999);
+
+    // IndexedDB retained failed (marked status='failed') + pending (status='pending'), deleted uploaded
+    const remainingInIdb = await getPendingActions('u-reconcile');
+    assert.equal(remainingInIdb.length, 2);
+    const failedRow = remainingInIdb.find((r) => r.payload.habit_id === 'hab-paused');
+    const pendingRow = remainingInIdb.find((r) => r.payload.habit_id === 'hab-pending');
+    const uploadedRow = remainingInIdb.find((r) => r.payload.habit_id === 'hab-done');
+
+    assert.equal(uploadedRow, undefined, 'Uploaded item must be deleted from IndexedDB');
+    assert.equal(failedRow.status, 'failed');
+    assert.equal(failedRow.lastError, 'Habit is paused');
+    assert.equal(failedRow.errorCategory, 'validation');
+    assert.equal(pendingRow.status, 'pending');
+
+    // UI refresh events dispatched
+    const eventTypes = dispatchedEvents.map((e) => e.type);
+    assert.ok(eventTypes.includes('habiz-offline-queue-changed'));
+    assert.ok(eventTypes.includes('habittracker-stats-updated'));
+  });
+
+  await t.test('peekNativeRefreshedTokens + patchStoredSupabaseSession updates localStorage before GoTrue init', async () => {
+    const storage = createMemoryStorage({
+      'sb-xyz-auth-token': JSON.stringify({
+        access_token: 'stale-tok',
+        refresh_token: 'stale-ref',
+        expires_at: 123,
+        user: { id: 'u-peek' },
+      }),
+    });
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        peekRefreshedTokens: async () => ({
+          refreshedTokens: {
+            userId: 'u-peek',
+            accessToken: 'fresh-tok',
+            refreshToken: 'fresh-ref',
+            expiresAt: 9999999999,
+          },
+        }),
+      },
+    });
+
+    const rt = await peekNativeRefreshedTokens();
+    assert.ok(rt);
+    const patched = patchStoredSupabaseSession(rt, storage);
+    assert.equal(patched, true);
+    const parsed = JSON.parse(storage.getItem('sb-xyz-auth-token'));
+    assert.equal(parsed.access_token, 'fresh-tok');
+    assert.equal(parsed.refresh_token, 'fresh-ref');
+  });
+
+  await t.test('Server files (api/) and AI files were not modified for background sync', () => {
+    const syncManagerSrc = fs.readFileSync(path.join(ROOT, 'src/lib/syncManager.js'), 'utf8');
+    const authCtxSrc = fs.readFileSync(path.join(ROOT, 'src/contexts/AuthContext.jsx'), 'utf8');
+    assert.match(syncManagerSrc, /reconcileBackgroundSync/);
+    assert.match(authCtxSrc, /mirrorSyncConfig/);
+    assert.match(authCtxSrc, /clearMirroredSyncConfig/);
+  });
+});

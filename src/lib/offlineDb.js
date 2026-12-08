@@ -9,6 +9,7 @@
  */
 
 import { Capacitor } from '@capacitor/core';
+import { isNativeBackgroundSyncEnabled, mirrorPendingActionsSnapshot } from './backgroundSync.js';
 
 const DB_NAME = 'habiz_offline_db';
 const DB_VERSION = 1;
@@ -19,6 +20,10 @@ const STORES = {
 };
 
 let dbPromise = null;
+
+export function __resetOfflineDbForTests() {
+  dbPromise = null;
+}
 
 function generateUUID() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -202,6 +207,7 @@ export async function enqueueOfflineAction(userId, actionType, payload) {
           store.put(existingPending);
           tx.oncomplete = () => {
             dispatchQueueEvent();
+            Promise.resolve().then(() => syncNativeQueueMirror(userId, db));
             resolve(existingPending.id);
           };
         } else {
@@ -221,6 +227,7 @@ export async function enqueueOfflineAction(userId, actionType, payload) {
           store.put(newAction);
           tx.oncomplete = () => {
             dispatchQueueEvent();
+            Promise.resolve().then(() => syncNativeQueueMirror(userId, db));
             resolve(newAction.id);
           };
         }
@@ -275,11 +282,13 @@ export async function updateActionStatus(id, status, error = null, options = {})
       const tx = db.transaction(STORES.SYNC_QUEUE, 'readwrite');
       const store = tx.objectStore(STORES.SYNC_QUEUE);
       const req = store.get(id);
+      let updatedUserId = null;
 
       req.onsuccess = () => {
         const item = req.result;
         if (!item) return resolve(false);
 
+        updatedUserId = item.userId;
         item.status = status;
         item.updatedAt = new Date().toISOString();
         if (error) {
@@ -294,6 +303,9 @@ export async function updateActionStatus(id, status, error = null, options = {})
         store.put(item);
         tx.oncomplete = () => {
           dispatchQueueEvent();
+          if (updatedUserId) {
+            Promise.resolve().then(() => syncNativeQueueMirror(updatedUserId, db));
+          }
           resolve(true);
         };
       };
@@ -316,9 +328,24 @@ export async function deleteAction(id) {
     try {
       const tx = db.transaction(STORES.SYNC_QUEUE, 'readwrite');
       const store = tx.objectStore(STORES.SYNC_QUEUE);
-      store.delete(id);
+      let deletedUserId = null;
+      if (typeof store.get === 'function') {
+        const getReq = store.get(id);
+        getReq.onsuccess = () => {
+          deletedUserId = getReq.result?.userId || null;
+          store.delete(id);
+        };
+        getReq.onerror = () => {
+          store.delete(id);
+        };
+      } else {
+        store.delete(id);
+      }
       tx.oncomplete = () => {
         dispatchQueueEvent();
+        if (deletedUserId) {
+          Promise.resolve().then(() => syncNativeQueueMirror(deletedUserId, db));
+        }
         resolve(true);
       };
       tx.onerror = () => resolve(false);
@@ -365,7 +392,10 @@ export async function resetNetworkStuckActions(userId) {
           }
         }
         tx.oncomplete = () => {
-          if (resetCount > 0) dispatchQueueEvent();
+          if (resetCount > 0) {
+            dispatchQueueEvent();
+            Promise.resolve().then(() => syncNativeQueueMirror(userId, db));
+          }
           resolve(resetCount);
         };
       };
@@ -405,7 +435,10 @@ export async function resetStuckActions(userId) {
           }
         }
         tx.oncomplete = () => {
-          if (resetCount > 0) dispatchQueueEvent();
+          if (resetCount > 0) {
+            dispatchQueueEvent();
+            Promise.resolve().then(() => syncNativeQueueMirror(userId, db));
+          }
           resolve(resetCount);
         };
       };
@@ -492,6 +525,9 @@ export async function clearUserCache(userId, { preserveQueue = false } = {}) {
 
       tx.oncomplete = () => {
         dispatchQueueEvent();
+        if (!preserveQueue) {
+          Promise.resolve().then(() => mirrorPendingActionsSnapshot(userId, []));
+        }
         resolve(true);
       };
       tx.onerror = () => resolve(false);
@@ -505,5 +541,134 @@ function dispatchQueueEvent() {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('habiz-offline-queue-changed'));
   }
+}
+
+async function readPendingOnlyFromDb(db, userId) {
+  if (!db || !userId) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.SYNC_QUEUE, 'readonly');
+      const store = tx.objectStore(STORES.SYNC_QUEUE);
+      const index = store.index('userId');
+      const req = index.getAll(String(userId));
+      req.onsuccess = () => {
+        const items = (req.result || [])
+          .filter((item) => item && item.status === 'pending')
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+        resolve(items);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+/**
+ * Fire-and-forget sync of pending actions for [userId] into Android native storage.
+ * Returns false immediately off native.
+ */
+export async function syncNativeQueueMirror(userId, dbOverride = null, options = {}) {
+  if (!userId || !isNativeBackgroundSyncEnabled(options.isNativeOverride)) {
+    return false;
+  }
+  try {
+    const db = dbOverride || (await openOfflineDb());
+    if (!db) return false;
+    const pending = await readPendingOnlyFromDb(db, userId);
+    return await mirrorPendingActionsSnapshot(userId, pending, options);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reconciles IndexedDB sync_queue entries against results drained from Android WorkManager.
+ * Deletes only uploaded keys/IDs and marks permanently rejected 4xx items as failed.
+ */
+export async function reconcileSyncedActions({
+  userId = null,
+  uploadedKeys = [],
+  uploadedItems = [],
+  failedActions = [],
+} = {}) {
+  const uploadedKeySet = new Set(
+    [
+      ...(Array.isArray(uploadedKeys) ? uploadedKeys : []),
+      ...(Array.isArray(uploadedItems) ? uploadedItems.map((i) => i?.idempotencyKey) : []),
+    ]
+      .filter(Boolean)
+      .map(String)
+  );
+  const uploadedIdSet = new Set(
+    (Array.isArray(uploadedItems) ? uploadedItems : [])
+      .map((i) => i?.actionId)
+      .filter(Boolean)
+      .map(String)
+  );
+  const failedByKey = new Map();
+  const failedById = new Map();
+  for (const f of Array.isArray(failedActions) ? failedActions : []) {
+    if (f?.idempotencyKey) failedByKey.set(String(f.idempotencyKey), f);
+    if (f?.actionId) failedById.set(String(f.actionId), f);
+  }
+
+  if (uploadedKeySet.size === 0 && uploadedIdSet.size === 0 && failedByKey.size === 0 && failedById.size === 0) {
+    return { uploadedRemoved: 0, failedMarked: 0 };
+  }
+
+  const db = await openOfflineDb();
+  if (!db) {
+    return { uploadedRemoved: 0, failedMarked: 0 };
+  }
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORES.SYNC_QUEUE, 'readwrite');
+      const store = tx.objectStore(STORES.SYNC_QUEUE);
+      const req = userId ? store.index('userId').getAll(String(userId)) : store.getAll();
+      let uploadedRemoved = 0;
+      let failedMarked = 0;
+      const touchedUserIds = new Set();
+
+      req.onsuccess = () => {
+        const items = req.result || [];
+        const now = new Date().toISOString();
+        for (const item of items) {
+          if (!item) continue;
+          const itemKey = String(item.idempotencyKey || item.id);
+          const itemId = String(item.id);
+          if (uploadedKeySet.has(itemKey) || uploadedIdSet.has(itemId)) {
+            store.delete(item.id);
+            uploadedRemoved++;
+            if (item.userId) touchedUserIds.add(String(item.userId));
+            continue;
+          }
+          const failInfo = failedByKey.get(itemKey) || failedById.get(itemId);
+          if (failInfo) {
+            item.status = 'failed';
+            item.lastError = String(failInfo.error || `Server rejected with ${failInfo.status || 400}`);
+            item.errorCategory = 'validation';
+            item.updatedAt = now;
+            store.put(item);
+            failedMarked++;
+            if (item.userId) touchedUserIds.add(String(item.userId));
+          }
+        }
+        tx.oncomplete = () => {
+          if (uploadedRemoved > 0 || failedMarked > 0) {
+            dispatchQueueEvent();
+          }
+          for (const uid of touchedUserIds) {
+            Promise.resolve().then(() => syncNativeQueueMirror(uid, db));
+          }
+          resolve({ uploadedRemoved, failedMarked });
+        };
+      };
+      req.onerror = () => resolve({ uploadedRemoved: 0, failedMarked: 0 });
+    } catch {
+      resolve({ uploadedRemoved: 0, failedMarked: 0 });
+    }
+  });
 }
 
