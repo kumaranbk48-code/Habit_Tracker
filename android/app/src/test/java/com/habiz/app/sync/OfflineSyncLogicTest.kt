@@ -554,4 +554,73 @@ class OfflineSyncLogicTest {
         assertEquals(listOf("k-1"), result.outcome.uploadedItems.map { it.idempotencyKey })
         assertEquals(0, SyncStorage.readPendingActions(prefs).size)
     }
+
+    @Test
+    fun testFix3SessionExpiredClearPreservesResultsAndRecentlyUploadedDropsDuplicateMirrorPush() {
+        val prefs = InMemorySharedPreferences()
+        val now = 1_750_000_000_000L
+        val a1 = MirroredAction("a1", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h1", "completion_date" to "2026-12-08", "status" to true), "k-uploaded", "2026-12-08T08:00:00Z")
+        val a2 = MirroredAction("a2", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h2", "completion_date" to "2026-12-08", "status" to true), "k-failed", "2026-12-08T08:01:00Z")
+        val a3 = MirroredAction("a3", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h3", "completion_date" to "2026-12-08", "status" to true), "k-fresh", "2026-12-08T08:02:00Z")
+
+        SyncStorage.saveSyncConfig(prefs, baseConfig)
+        SyncStorage.savePendingActions(prefs, "user-123", listOf(a1, a2), now)
+
+        SyncStorage.applyWorkerOutcome(
+            prefs = prefs,
+            startedConfig = baseConfig,
+            processedSnapshot = listOf(a1, a2),
+            outcome = ReplayOutcome(
+                remainingActions = emptyList(),
+                uploadedItems = listOf(UploadedActionRecord("k-uploaded", "a1", "TRACK_HABIT", now)),
+                failedActions = listOf(FailedActionRecord("k-failed", "a2", "TRACK_HABIT", "Habit is paused", 400, now)),
+                refreshedTokens = null,
+                shouldRetryLater = false,
+                authRefreshRejected = false
+            ),
+            nowMillis = now
+        )
+
+        // Session expired path: clearSyncConfig(clearQueue=false) must NOT delete uploadedKeys / failedActions
+        SyncStorage.clearSyncConfig(prefs, clearQueue = false)
+        assertNull(SyncStorage.readSyncConfig(prefs))
+
+        // Before drain happened, IndexedDB pushes a mirror snapshot containing k-uploaded + fresh item a3 -> k-uploaded must be dropped!
+        val saveOutcome = SyncStorage.savePendingActions(prefs, "user-123", listOf(a1, a3), now + 1000L)
+        assertEquals(1, saveOutcome.count)
+        assertEquals(listOf("k-fresh"), SyncStorage.readPendingActions(prefs).map { it.idempotencyKey })
+
+        // Drain still has both uploadedKeys and failedActions intact
+        val drained = SyncStorage.drainSyncResults(prefs)
+        assertEquals(listOf("k-uploaded"), drained.uploadedKeys)
+        assertEquals(1, drained.failedActions.size)
+        assertEquals("k-failed", drained.failedActions[0].idempotencyKey)
+
+        // Once reconcile removes k-uploaded from recently uploaded list, a subsequent toggle with k-uploaded is accepted
+        SyncStorage.removeRecentlyUploadedKeys(prefs, listOf("k-uploaded"), now + 2000L)
+        val afterClear = SyncStorage.savePendingActions(prefs, "user-123", listOf(a1, a3), now + 3000L)
+        assertEquals(2, afterClear.count)
+
+        // Real sign-out: clearQueue=true clears config, pending, results, and recently uploaded keys
+        SyncStorage.saveSyncConfig(prefs, baseConfig)
+        SyncStorage.applyWorkerOutcome(
+            prefs = prefs,
+            startedConfig = baseConfig,
+            processedSnapshot = listOf(a3),
+            outcome = ReplayOutcome(
+                remainingActions = emptyList(),
+                uploadedItems = listOf(UploadedActionRecord("k-fresh", "a3", "TRACK_HABIT", now + 4000L)),
+                failedActions = emptyList(),
+                refreshedTokens = null,
+                shouldRetryLater = false,
+                authRefreshRejected = false
+            ),
+            nowMillis = now + 4000L
+        )
+        SyncStorage.clearSyncConfig(prefs, clearQueue = true)
+        val afterSignOutDrain = SyncStorage.drainSyncResults(prefs)
+        assertEquals(0, afterSignOutDrain.uploadedKeys.size)
+        assertEquals(0, SyncStorage.readPendingActions(prefs).size)
+        assertEquals(0, SyncStorage.readRecentlyUploadedEntries(prefs, now + 5000L).size)
+    }
 }

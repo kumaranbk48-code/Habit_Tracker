@@ -614,12 +614,12 @@ export async function reconcileSyncedActions({
   }
 
   if (uploadedKeySet.size === 0 && uploadedIdSet.size === 0 && failedByKey.size === 0 && failedById.size === 0) {
-    return { uploadedRemoved: 0, failedMarked: 0 };
+    return { uploadedRemoved: 0, failedMarked: 0, removedKeys: [] };
   }
 
   const db = await openOfflineDb();
   if (!db) {
-    return { uploadedRemoved: 0, failedMarked: 0 };
+    return { uploadedRemoved: 0, failedMarked: 0, removedKeys: [] };
   }
 
   return new Promise((resolve) => {
@@ -629,6 +629,7 @@ export async function reconcileSyncedActions({
       const req = userId ? store.index('userId').getAll(String(userId)) : store.getAll();
       let uploadedRemoved = 0;
       let failedMarked = 0;
+      const removedKeys = [];
       const touchedUserIds = new Set();
 
       req.onsuccess = () => {
@@ -641,6 +642,7 @@ export async function reconcileSyncedActions({
           if (uploadedKeySet.has(itemKey) || uploadedIdSet.has(itemId)) {
             store.delete(item.id);
             uploadedRemoved++;
+            removedKeys.push(itemKey);
             if (item.userId) touchedUserIds.add(String(item.userId));
             continue;
           }
@@ -662,12 +664,12 @@ export async function reconcileSyncedActions({
           for (const uid of touchedUserIds) {
             Promise.resolve().then(() => syncNativeQueueMirror(uid, db));
           }
-          resolve({ uploadedRemoved, failedMarked });
+          resolve({ uploadedRemoved, failedMarked, removedKeys });
         };
       };
-      req.onerror = () => resolve({ uploadedRemoved: 0, failedMarked: 0 });
+      req.onerror = () => resolve({ uploadedRemoved: 0, failedMarked: 0, removedKeys: [] });
     } catch {
-      resolve({ uploadedRemoved: 0, failedMarked: 0 });
+      resolve({ uploadedRemoved: 0, failedMarked: 0, removedKeys: [] });
     }
   });
 }

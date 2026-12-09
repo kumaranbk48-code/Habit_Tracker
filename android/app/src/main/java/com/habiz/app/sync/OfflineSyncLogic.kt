@@ -82,6 +82,11 @@ data class ReplayLease(
     val expiresAtMillis: Long
 )
 
+data class RecentlyUploadedEntry(
+    val key: String,
+    val uploadedAtMillis: Long
+)
+
 data class ReplayOutcome(
     val remainingActions: List<MirroredAction>,
     val uploadedItems: List<UploadedActionRecord>,
@@ -98,6 +103,69 @@ object OfflineSyncLogic {
     const val OWNER_WORKER = "worker"
     const val WORKER_LEASE_DURATION_MS = 3L * 60L * 1000L
     const val JS_LEASE_DURATION_MS = 2L * 60L * 1000L
+    const val RECENTLY_UPLOADED_MAX = 200
+    const val RECENTLY_UPLOADED_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+
+    fun pruneRecentlyUploaded(
+        entries: List<RecentlyUploadedEntry>,
+        nowMillis: Long
+    ): List<RecentlyUploadedEntry> {
+        if (entries.isEmpty()) return emptyList()
+        val kept = ArrayList<RecentlyUploadedEntry>(entries.size)
+        for (entry in entries) {
+            if (entry.key.isEmpty()) continue
+            if (entry.uploadedAtMillis > 0L && (nowMillis - entry.uploadedAtMillis) <= RECENTLY_UPLOADED_TTL_MS) {
+                kept.add(entry)
+            }
+        }
+        return if (kept.size > RECENTLY_UPLOADED_MAX) {
+            kept.subList(kept.size - RECENTLY_UPLOADED_MAX, kept.size).toList()
+        } else {
+            kept
+        }
+    }
+
+    fun recordRecentlyUploaded(
+        existing: List<RecentlyUploadedEntry>,
+        newKeys: List<String>,
+        nowMillis: Long
+    ): List<RecentlyUploadedEntry> {
+        val cleanNew = newKeys.filter { it.isNotEmpty() }.distinct()
+        if (cleanNew.isEmpty()) return pruneRecentlyUploaded(existing, nowMillis)
+        val newSet = cleanNew.toHashSet()
+        val pruned = pruneRecentlyUploaded(existing, nowMillis).filterNot { it.key in newSet }
+        val combined = ArrayList<RecentlyUploadedEntry>(pruned.size + cleanNew.size)
+        combined.addAll(pruned)
+        for (k in cleanNew) {
+            combined.add(RecentlyUploadedEntry(key = k, uploadedAtMillis = nowMillis))
+        }
+        return if (combined.size > RECENTLY_UPLOADED_MAX) {
+            combined.subList(combined.size - RECENTLY_UPLOADED_MAX, combined.size).toList()
+        } else {
+            combined
+        }
+    }
+
+    fun filterOutRecentlyUploaded(
+        actions: List<MirroredAction>,
+        recent: List<RecentlyUploadedEntry>,
+        nowMillis: Long
+    ): List<MirroredAction> {
+        val activeKeys = pruneRecentlyUploaded(recent, nowMillis).map { it.key }.toHashSet()
+        if (activeKeys.isEmpty()) return actions
+        return actions.filterNot { effectiveKey(it) in activeKeys }
+    }
+
+    fun removeRecentlyUploadedKeys(
+        existing: List<RecentlyUploadedEntry>,
+        keysToRemove: Collection<String>,
+        nowMillis: Long
+    ): List<RecentlyUploadedEntry> {
+        val pruned = pruneRecentlyUploaded(existing, nowMillis)
+        if (keysToRemove.isEmpty()) return pruned
+        val removeSet = keysToRemove.filter { it.isNotEmpty() }.toHashSet()
+        return pruned.filterNot { it.key in removeSet }
+    }
 
     fun canAcquireLease(current: ReplayLease?, requestedOwner: String, nowMillis: Long): Boolean {
         if (current == null || current.owner.isEmpty()) return true

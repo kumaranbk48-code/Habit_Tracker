@@ -220,6 +220,27 @@ class BackgroundSyncPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun removeRecentlyUploadedKeys(call: PluginCall) {
+        try {
+            val keysArr = call.getArray("keys")
+            val keys = ArrayList<String>()
+            if (keysArr != null) {
+                for (i in 0 until keysArr.length()) {
+                    val key = keysArr.optString(i, "").trim()
+                    if (key.isNotEmpty()) keys.add(key)
+                }
+            }
+            SyncStorage.removeRecentlyUploadedKeys(context, keys)
+            val ret = JSObject()
+            ret.put("ok", true)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "removeRecentlyUploadedKeys failed: ${e.message}")
+            call.reject("Failed to clear reconciled keys: ${e.message}")
+        }
+    }
+
+    @PluginMethod
     fun drainSyncResults(call: PluginCall) {
         try {
             val results = SyncStorage.drainSyncResults(context)

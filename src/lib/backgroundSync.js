@@ -287,7 +287,7 @@ async function runReconciliation({
     }
   }
 
-  let queueStats = { uploadedRemoved: 0, failedMarked: 0 };
+  let queueStats = { uploadedRemoved: 0, failedMarked: 0, removedKeys: [] };
   if ((uploadedKeys.length > 0 || uploadedItems.length > 0 || failedActions.length > 0) && typeof reconcileQueueFn === 'function') {
     try {
       queueStats = (await reconcileQueueFn({
@@ -296,6 +296,14 @@ async function runReconciliation({
         uploadedItems,
         failedActions,
       })) || queueStats;
+
+      if (Array.isArray(queueStats.removedKeys) && queueStats.removedKeys.length > 0) {
+        try {
+          await getActivePlugin(plugin)?.removeRecentlyUploadedKeys?.({ keys: queueStats.removedKeys });
+        } catch {
+          // Ignore non-fatal recent-key cleanup errors
+        }
+      }
     } catch {
       // Never block app startup on IndexedDB reconciliation failure
     }

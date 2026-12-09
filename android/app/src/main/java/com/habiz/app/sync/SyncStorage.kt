@@ -15,6 +15,7 @@ object SyncStorage {
     private const val KEY_SYNC_RESULTS = "sync_results"
     private const val KEY_SNAPSHOT_USER_ID = "snapshot_user_id"
     private const val KEY_REPLAY_LEASE = "replay_lease"
+    private const val KEY_RECENTLY_UPLOADED = "recently_uploaded_keys"
 
     private val storageLock = Any()
 
@@ -40,20 +41,28 @@ object SyncStorage {
     fun savePendingActions(
         context: Context,
         userId: String,
-        actions: List<MirroredAction>
-    ): SavePendingOutcome = savePendingActions(getPrefs(context), userId, actions)
+        actions: List<MirroredAction>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SavePendingOutcome = savePendingActions(getPrefs(context), userId, actions, nowMillis)
 
     internal fun savePendingActions(
         prefs: SharedPreferences,
         userId: String,
-        actions: List<MirroredAction>
+        actions: List<MirroredAction>,
+        nowMillis: Long = System.currentTimeMillis()
     ): SavePendingOutcome {
         val cleanUserId = userId.trim()
-        val capped = OfflineSyncLogic.sortOldestFirst(
+        val scoped = OfflineSyncLogic.sortOldestFirst(
             actions.filter { it.userId == cleanUserId || cleanUserId.isEmpty() }
         ).take(OfflineSyncLogic.MAX_ACTIONS_SNAPSHOT)
 
         synchronized(storageLock) {
+            val recent = OfflineSyncLogic.pruneRecentlyUploaded(
+                readRecentlyUploadedLocked(prefs),
+                nowMillis
+            )
+            val filtered = OfflineSyncLogic.filterOutRecentlyUploaded(scoped, recent, nowMillis)
+
             val prevActions = readPendingActionsLocked(prefs)
             val prevByKey = HashMap<String, MirroredAction>(prevActions.size)
             for (prev in prevActions) {
@@ -61,7 +70,7 @@ object SyncStorage {
             }
 
             var hasNewOrUpdated = false
-            for (next in capped) {
+            for (next in filtered) {
                 val prev = prevByKey[OfflineSyncLogic.effectiveKey(next)]
                 if (prev == null || prev.updatedAt != next.updatedAt || prev.createdAt != next.createdAt) {
                     hasNewOrUpdated = true
@@ -69,14 +78,15 @@ object SyncStorage {
                 }
             }
 
-            val serialized = serializeActions(capped)
+            val serialized = serializeActions(filtered)
             prefs.edit()
                 .putString(KEY_SNAPSHOT_USER_ID, cleanUserId)
                 .putString(KEY_PENDING_ACTIONS, serialized)
+                .putString(KEY_RECENTLY_UPLOADED, serializeRecentlyUploaded(recent))
                 .apply()
 
             return SavePendingOutcome(
-                count = capped.size,
+                count = filtered.size,
                 hasNewOrUpdated = hasNewOrUpdated
             )
         }
@@ -113,6 +123,7 @@ object SyncStorage {
                     .remove(KEY_PENDING_ACTIONS)
                     .remove(KEY_SNAPSHOT_USER_ID)
                     .remove(KEY_SYNC_RESULTS)
+                    .remove(KEY_RECENTLY_UPLOADED)
                 false
             } else {
                 readPendingActionsLocked(prefs).any { it.userId == config.userId }
@@ -135,12 +146,13 @@ object SyncStorage {
 
     internal fun clearSyncConfig(prefs: SharedPreferences, clearQueue: Boolean) {
         synchronized(storageLock) {
-            val editor = prefs.edit()
-                .remove(KEY_SYNC_CONFIG)
-                .remove(KEY_SYNC_RESULTS)
+            val editor = prefs.edit().remove(KEY_SYNC_CONFIG)
             if (clearQueue) {
-                editor.remove(KEY_PENDING_ACTIONS)
-                editor.remove(KEY_SNAPSHOT_USER_ID)
+                editor
+                    .remove(KEY_SYNC_RESULTS)
+                    .remove(KEY_PENDING_ACTIONS)
+                    .remove(KEY_SNAPSHOT_USER_ID)
+                    .remove(KEY_RECENTLY_UPLOADED)
             }
             editor.apply()
         }
@@ -179,14 +191,16 @@ object SyncStorage {
         context: Context,
         startedConfig: SyncConfig,
         processedSnapshot: List<MirroredAction>,
-        outcome: ReplayOutcome
-    ) = applyWorkerOutcome(getPrefs(context), startedConfig, processedSnapshot, outcome)
+        outcome: ReplayOutcome,
+        nowMillis: Long = System.currentTimeMillis()
+    ) = applyWorkerOutcome(getPrefs(context), startedConfig, processedSnapshot, outcome, nowMillis)
 
     internal fun applyWorkerOutcome(
         prefs: SharedPreferences,
         startedConfig: SyncConfig,
         processedSnapshot: List<MirroredAction>,
-        outcome: ReplayOutcome
+        outcome: ReplayOutcome,
+        nowMillis: Long = System.currentTimeMillis()
     ) {
         synchronized(storageLock) {
             val liveConfig = readSyncConfigLocked(prefs)
@@ -204,10 +218,17 @@ object SyncStorage {
 
             val existingResults = readSyncResultsLocked(prefs)
             val mergedResults = OfflineSyncLogic.mergeSyncResults(existingResults, outcome)
+            val uploadedNow = outcome.uploadedItems.map { it.idempotencyKey }
+            val updatedRecent = OfflineSyncLogic.recordRecentlyUploaded(
+                existing = readRecentlyUploadedLocked(prefs),
+                newKeys = uploadedNow,
+                nowMillis = nowMillis
+            )
 
             val editor = prefs.edit()
                 .putString(KEY_PENDING_ACTIONS, serializeActions(updatedPending))
                 .putString(KEY_SYNC_RESULTS, serializeSyncResults(mergedResults))
+                .putString(KEY_RECENTLY_UPLOADED, serializeRecentlyUploaded(updatedRecent))
 
             // Only update mirrored tokens if JS hasn't already written a newer refresh token
             val refreshed = outcome.refreshedTokens
@@ -221,6 +242,36 @@ object SyncStorage {
             }
 
             editor.apply()
+        }
+    }
+
+    fun removeRecentlyUploadedKeys(
+        context: Context,
+        keysToRemove: Collection<String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) = removeRecentlyUploadedKeys(getPrefs(context), keysToRemove, nowMillis)
+
+    internal fun removeRecentlyUploadedKeys(
+        prefs: SharedPreferences,
+        keysToRemove: Collection<String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        synchronized(storageLock) {
+            val updated = OfflineSyncLogic.removeRecentlyUploadedKeys(
+                existing = readRecentlyUploadedLocked(prefs),
+                keysToRemove = keysToRemove,
+                nowMillis = nowMillis
+            )
+            prefs.edit().putString(KEY_RECENTLY_UPLOADED, serializeRecentlyUploaded(updated)).apply()
+        }
+    }
+
+    internal fun readRecentlyUploadedEntries(
+        prefs: SharedPreferences,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<RecentlyUploadedEntry> {
+        synchronized(storageLock) {
+            return OfflineSyncLogic.pruneRecentlyUploaded(readRecentlyUploadedLocked(prefs), nowMillis)
         }
     }
 
@@ -391,6 +442,36 @@ object SyncStorage {
         } finally {
             releaseReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER)
         }
+    }
+
+    private fun readRecentlyUploadedLocked(prefs: SharedPreferences): List<RecentlyUploadedEntry> {
+        val raw = prefs.getString(KEY_RECENTLY_UPLOADED, null) ?: return emptyList()
+        return try {
+            val arr = MiniJson.parseArray(raw)
+            val result = ArrayList<RecentlyUploadedEntry>(arr.size)
+            for (item in arr) {
+                @Suppress("UNCHECKED_CAST")
+                val obj = item as? Map<String, Any?> ?: continue
+                val key = (obj["key"] as? String).orEmpty()
+                val uploadedAt = (obj["uploadedAtMillis"] as? Number)?.toLong() ?: 0L
+                if (key.isNotEmpty() && uploadedAt > 0L) {
+                    result.add(RecentlyUploadedEntry(key = key, uploadedAtMillis = uploadedAt))
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeRecentlyUploaded(entries: List<RecentlyUploadedEntry>): String {
+        val list = entries.map { entry ->
+            linkedMapOf<String, Any?>(
+                "key" to entry.key,
+                "uploadedAtMillis" to entry.uploadedAtMillis
+            )
+        }
+        return MiniJson.stringify(list)
     }
 
     private fun readLeaseLocked(prefs: SharedPreferences): ReplayLease? {

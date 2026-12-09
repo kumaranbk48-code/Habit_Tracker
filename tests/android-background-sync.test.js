@@ -656,4 +656,62 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
     );
     assert.match(schedulerSrc, /isReplayLeaseHeldBy\([^)]*OWNER_JS/);
   });
+
+  await t.test('FIX 3: reconciliation clears removedKeys from native recently-uploaded list only after IndexedDB deletion', async () => {
+    const removedKeyCalls = [];
+    const idb = createInMemoryIndexedDb();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = { only: (onlyVal) => ({ onlyVal }) };
+    globalThis.window = {
+      indexedDB: idb,
+      localStorage: createMemoryStorage(),
+      dispatchEvent: () => {},
+    };
+    Capacitor.isNativePlatform = () => true;
+    __resetOfflineDbForTests();
+
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        setPendingActions: async () => ({ ok: true, count: 0 }),
+        drainSyncResults: async () => ({
+          uploadedKeys: ['u-f3:TRACK_HABIT:hab-done:2026-12-08'],
+          uploadedItems: [{ idempotencyKey: 'u-f3:TRACK_HABIT:hab-done:2026-12-08', actionId: 'a1', actionType: 'TRACK_HABIT', syncedAt: Date.now() }],
+          failedActions: [],
+          refreshedTokens: null,
+        }),
+        removeRecentlyUploadedKeys: async ({ keys }) => {
+          removedKeyCalls.push(keys);
+          return { ok: true };
+        },
+      },
+    });
+
+    await enqueueOfflineAction('u-f3', 'TRACK_HABIT', {
+      habit_id: 'hab-done',
+      completion_date: '2026-12-08',
+      status: true,
+    });
+    await waitTicks();
+
+    const res = await reconcileBackgroundSync({
+      reconcileQueueFn: reconcileSyncedActions,
+      windowObj: globalThis.window,
+    });
+    await waitTicks();
+
+    assert.equal(res.reconciled, true);
+    assert.deepEqual(res.queueStats.removedKeys, ['u-f3:TRACK_HABIT:hab-done:2026-12-08']);
+    assert.deepEqual(removedKeyCalls, [['u-f3:TRACK_HABIT:hab-done:2026-12-08']]);
+
+    // When reconcileQueueFn throws before deleting from IndexedDB, removeRecentlyUploadedKeys is NOT called
+    removedKeyCalls.length = 0;
+    await reconcileBackgroundSync({
+      reconcileQueueFn: async () => {
+        throw new Error('IDB failure');
+      },
+      windowObj: globalThis.window,
+    });
+    assert.equal(removedKeyCalls.length, 0);
+  });
 });
