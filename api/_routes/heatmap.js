@@ -3,7 +3,7 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { isHabitEligibleOnDate } from '../../src/lib/habitEligibility.js';
+import { isHabitEligibleOnDate, computeDayHabitStats } from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -37,7 +37,7 @@ export default async function handler(req, res) {
 
     const allHabits = habits || [];
     const totalHabits = allHabits.filter((h) =>
-      isHabitEligibleOnDate(h, today, { timeZone, includePaused: true })
+      isHabitEligibleOnDate(h, today, { timeZone, includePaused: false })
     ).length;
     // Keep all habitIds (including archived) so past completions stay rendered on the yearly heatmap
     const habitIds = allHabits.map((h) => h.id);
@@ -64,32 +64,28 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Failed to retrieve heatmap tracking' });
     }
 
-    // Aggregate completions per date using per-day eligible habit count
-    const dateHabitSets = new Map();
-    const dateAnonymousCounts = new Map();
+    // Aggregate completions per date using per-day eligible habit count (excluding paused habits)
+    const rowsByDate = new Map();
     for (const row of tracking || []) {
       const date = row.completion_date;
       if (!date) continue;
-      if (row.habit_id !== undefined && row.habit_id !== null) {
-        let set = dateHabitSets.get(date);
-        if (!set) {
-          set = new Set();
-          dateHabitSets.set(date, set);
-        }
-        set.add(row.habit_id);
-      } else {
-        dateAnonymousCounts.set(date, (dateAnonymousCounts.get(date) || 0) + 1);
+      let list = rowsByDate.get(date);
+      if (!list) {
+        list = [];
+        rowsByDate.set(date, list);
       }
+      list.push(row);
     }
 
     const byDate = {};
-    const allDates = new Set([...dateHabitSets.keys(), ...dateAnonymousCounts.keys()]);
-    for (const date of allDates) {
-      const completed = (dateHabitSets.get(date)?.size || 0) + (dateAnonymousCounts.get(date) || 0);
-      const dayTotal = allHabits.filter((h) =>
-        isHabitEligibleOnDate(h, date, { timeZone, includePaused: true })
-      ).length;
-      byDate[date] = { completed, total: dayTotal };
+    for (const [date, rows] of rowsByDate.entries()) {
+      const dayStats = computeDayHabitStats(allHabits, rows, date, {
+        timeZone,
+        includePaused: false,
+      });
+      if (dayStats.completed > 0) {
+        byDate[date] = { completed: dayStats.completed, total: dayStats.possible };
+      }
     }
 
     return res.status(200).json({ data: byDate, totalHabits });

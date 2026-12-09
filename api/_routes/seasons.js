@@ -206,7 +206,7 @@ export default async function handler(req, res) {
           const completions = habitLogs.length;
           const expectedDays = countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {
             timeZone,
-            includePaused: true,
+            includePaused: false,
           });
           const rate = calculateCappedPercent(completions, expectedDays);
           const stuck = rate >= 70;

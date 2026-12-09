@@ -300,7 +300,7 @@ export default function Dashboard() {
     if (stats) {
       const delta = newStatus ? 1 : -1;
       const nextCompleted = Math.max(0, (stats.completedToday || 0) + delta);
-      const total = stats.totalHabits || habitsList.length || 1;
+      const total = possibleTodayCount || stats.totalHabits || activeHabitsList.length || 1;
       setStats({
         ...stats,
         completedToday: nextCompleted,
@@ -314,7 +314,7 @@ export default function Dashboard() {
       if (now - lastCelebrationRef.current > 1500) {
         lastCelebrationRef.current = now;
         const currentDoneCount = todayCompletedIds.size;
-        const totalHabitsCount = stats?.totalHabits || habitsList.length;
+        const totalHabitsCount = possibleTodayCount || stats?.totalHabits || activeHabitsList.length;
         if (totalHabitsCount > 0 && currentDoneCount + 1 >= totalHabitsCount) {
           firePerfectDay();
         } else {
@@ -453,8 +453,8 @@ export default function Dashboard() {
     setAllTracking(nextTracking);
 
     if (stats) {
-      const nextCompleted = Math.min(stats.totalHabits || habitsList.length, (stats.completedToday || 0) + 1);
-      const total = stats.totalHabits || habitsList.length || 1;
+      const nextCompleted = Math.min(possibleTodayCount || stats.totalHabits || activeHabitsList.length, (stats.completedToday || 0) + 1);
+      const total = possibleTodayCount || stats.totalHabits || activeHabitsList.length || 1;
       setStats({
         ...stats,
         completedToday: nextCompleted,

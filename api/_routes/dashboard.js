@@ -33,7 +33,7 @@ export function computePerfectDayCount(habits = [], allTracking = [], timeZone =
     return 0;
   }
 
-  const includePaused = options?.includePaused ?? true;
+  const includePaused = options?.includePaused ?? false;
   const rowsByDate = new Map();
   for (const row of allTracking) {
     const date = row?.completion_date;
@@ -108,7 +108,7 @@ export default async function handler(req, res) {
 
     const todayStats = computeDayHabitStats(allHabits, allTracking, today, {
       timeZone,
-      includePaused: true,
+      includePaused: false,
     });
     const totalHabits = todayStats.possible;
     const completedToday = todayStats.completed;
@@ -160,7 +160,7 @@ export default async function handler(req, res) {
       const d = getDateDaysAgoInTimeZone(i, timeZone);
       const dayStats = computeDayHabitStats(allHabits, allTracking, d, {
         timeZone,
-        includePaused: true,
+        includePaused: false,
       });
       last7.push({ date: d, completed: dayStats.completed, total: dayStats.possible });
     }

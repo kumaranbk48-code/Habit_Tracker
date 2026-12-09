@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { calculateMonthlyAnalytics, isHabitScheduledOnDate, getHabitStartDateStr, getHabitArchivedDateStr } from '../lib/calendarLogic';
+import { isHabitEligibleOnDate } from '../lib/habitEligibility';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import HabizLoader from '../components/HabizLoader';
 
@@ -127,21 +128,15 @@ export default function CalendarPage() {
     return map;
   }, [trackingLogs]);
 
-  // Habits scheduled on selected day (never display habits before creation, or after archive date)
+  // Habits scheduled on selected day (never display habits before creation, while paused, or after archive date)
   const habitsOnSelectedDay = useMemo(() => {
     return habits.filter(h => {
-      if (h.is_archived) return false;
-      const startDate = getHabitStartDateStr(h);
-      if (startDate && selectedDayStr < startDate) {
-        return false;
-      }
-      const archivedDate = getHabitArchivedDateStr(h);
-      if (archivedDate && selectedDayStr > archivedDate) {
+      if (!isHabitEligibleOnDate(h, selectedDayStr, { defaultCreatedToday: true, includePaused: false })) {
         return false;
       }
       return isHabitScheduledOnDate(h, selectedDayStr);
     });
-  }, [habits, selectedDayStr, trackingMap]);
+  }, [habits, selectedDayStr]);
 
   const completedOnSelectedDayCount = useMemo(() => {
     return habitsOnSelectedDay.filter(h => trackingMap.get(`${h.id}_${selectedDayStr}`) === true).length;
