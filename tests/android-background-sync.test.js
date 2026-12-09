@@ -8,9 +8,11 @@ import {
   deleteAction,
   updateActionStatus,
   getPendingActions,
+  getQueueStats,
   reconcileSyncedActions,
   __resetOfflineDbForTests,
 } from '../src/lib/offlineDb.js';
+import { resolveOfflineBannerKind } from '../src/lib/offlineBannerState.js';
 import {
   mirrorPendingActionsSnapshot,
   mirrorSyncConfig,
@@ -823,5 +825,106 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
     const rawSession = await customStorage.getItem('sb-proj-auth-token');
     assert.equal(peekCalledAfterRelease, true, 'Must wait for worker lease release before peeking tokens');
     assert.equal(JSON.parse(rawSession).refresh_token, 'newest-after-wait-refresh');
+  });
+
+  await t.test('FIX 5: KEEP immediate work policy, worker cancellation support, and 4xx failed items shown in failed-items banner', async () => {
+    const schedulerSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/SyncScheduler.kt'),
+      'utf8'
+    );
+    const workerSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/OfflineSyncWorker.kt'),
+      'utf8'
+    );
+    const bannerSrc = fs.readFileSync(
+      path.join(ROOT, 'src/components/OfflineStatusBanner.jsx'),
+      'utf8'
+    );
+
+    assert.match(schedulerSrc, /ExistingWorkPolicy\.KEEP/);
+    assert.equal(/ExistingWorkPolicy\.REPLACE/.test(schedulerSrc), false, 'Immediate work must not use REPLACE');
+    assert.match(workerSrc, /isStopped/);
+
+    // Verify 4xx validation error dropped by worker surfaces in getQueueStats, getPendingActions & banner state
+    const idb = createInMemoryIndexedDb();
+    globalThis.indexedDB = idb;
+    globalThis.IDBKeyRange = { only: (onlyVal) => ({ onlyVal }) };
+    const events = [];
+    globalThis.window = {
+      indexedDB: idb,
+      localStorage: createMemoryStorage(),
+      dispatchEvent: (ev) => events.push(ev.type),
+    };
+    Capacitor.isNativePlatform = () => true;
+    __resetOfflineDbForTests();
+    __resetSyncStateForTests();
+
+    const pluginMirrors = [];
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        setPendingActions: async (arg) => {
+          pluginMirrors.push(structuredClone(arg));
+          return { ok: true, count: arg.actions.length };
+        },
+        drainSyncResults: async () => ({
+          uploadedKeys: [],
+          uploadedItems: [],
+          failedActions: [
+            {
+              idempotencyKey: 'u-f5:TRACK_HABIT:hab-paused:2026-12-08',
+              actionId: 'id-f5',
+              actionType: 'TRACK_HABIT',
+              error: 'Habit is paused',
+              status: 400,
+              failedAt: Date.now(),
+            },
+          ],
+          refreshedTokens: null,
+        }),
+      },
+    });
+
+    await enqueueOfflineAction('u-f5', 'TRACK_HABIT', {
+      habit_id: 'hab-paused',
+      completion_date: '2026-12-08',
+      status: true,
+    });
+    await waitTicks();
+
+    const rec = await reconcileBackgroundSync({
+      reconcileQueueFn: reconcileSyncedActions,
+      windowObj: globalThis.window,
+    });
+    await waitTicks();
+
+    assert.equal(rec.failedCount, 1);
+    assert.ok(events.includes('habiz-offline-queue-changed'));
+
+    const stats = await getQueueStats('u-f5');
+    assert.equal(stats.failed, 1);
+    assert.equal(stats.pending, 0);
+    assert.equal(stats.total, 1);
+
+    const bannerKind = resolveOfflineBannerKind({
+      isOnline: true,
+      isSyncing: false,
+      totalQueued: stats.total,
+      failedCount: stats.failed,
+      stuckCount: stats.stuck,
+    });
+    assert.equal(bannerKind, 'failed');
+    assert.match(bannerSrc, /failedCount\s*>\s*0/);
+    assert.match(bannerSrc, /Sync Issue:/);
+
+    // Failed item carries validation error detail & is excluded from automatic pending mirror/ticks until manual retry
+    const allFailedAndPending = await getPendingActions('u-f5');
+    assert.equal(allFailedAndPending.length, 1);
+    assert.equal(allFailedAndPending[0].status, 'failed');
+    assert.equal(allFailedAndPending[0].lastError, 'Habit is paused');
+
+    const pendingOnly = await getPendingActions('u-f5', { includeFailed: false });
+    assert.equal(pendingOnly.length, 0);
+    assert.equal(pluginMirrors[pluginMirrors.length - 1].actions.length, 0);
   });
 });

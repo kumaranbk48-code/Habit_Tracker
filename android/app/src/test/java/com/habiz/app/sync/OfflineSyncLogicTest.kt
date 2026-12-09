@@ -696,4 +696,40 @@ class OfflineSyncLogicTest {
         assertNull("Worker tokens must be dropped when liveConfig.refreshToken != startedConfig.refreshToken", drained.refreshedTokens)
         assertEquals("js-new-refresh", SyncStorage.readSyncConfig(prefs)?.refreshToken)
     }
+
+    @Test
+    fun testFix5CancellationBetweenItemsStopsCleanlyAndPreservesAlreadyUploadedItems() {
+        val prefs = InMemorySharedPreferences()
+        val now = 1_750_000_000_000L
+        val a1 = MirroredAction("a1", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h1", "completion_date" to "2026-12-08", "status" to true), "k-1", "2026-12-08T08:00:00Z")
+        val a2 = MirroredAction("a2", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h2", "completion_date" to "2026-12-08", "status" to true), "k-2", "2026-12-08T08:01:00Z")
+        val a3 = MirroredAction("a3", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h3", "completion_date" to "2026-12-08", "status" to true), "k-3", "2026-12-08T08:02:00Z")
+
+        SyncStorage.saveSyncConfig(prefs, baseConfig)
+        SyncStorage.savePendingActions(prefs, "user-123", listOf(a1, a2, a3), now)
+
+        var stopped = false
+        val sentKeys = ArrayList<String>()
+        val result = SyncStorage.executeWorkerCycle(
+            prefs = prefs,
+            timezoneId = "UTC",
+            nowMillisProvider = { now },
+            isStoppedProvider = { stopped }
+        ) { _, _, headers, _ ->
+            sentKeys.add(headers["X-Client-Idempotency-Key"]!!)
+            // Cancel worker right after item 1 completes
+            stopped = true
+            HttpResult.Response(200, """{"ok":true}""")
+        }
+
+        assertEquals(listOf("k-1"), sentKeys)
+        assertTrue(result.outcome.wasCancelled)
+        assertFalse(result.outcome.shouldRetryLater)
+        assertEquals(listOf("k-1"), result.outcome.uploadedItems.map { it.idempotencyKey })
+        assertEquals(listOf("k-2", "k-3"), SyncStorage.readPendingActions(prefs).map { it.idempotencyKey })
+        assertNull("Lease must be released after cancellation", SyncStorage.readReplayLease(prefs))
+
+        val drained = SyncStorage.drainSyncResults(prefs)
+        assertEquals(listOf("k-1"), drained.uploadedKeys)
+    }
 }

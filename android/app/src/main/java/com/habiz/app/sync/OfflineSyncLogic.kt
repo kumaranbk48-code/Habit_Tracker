@@ -93,7 +93,8 @@ data class ReplayOutcome(
     val failedActions: List<FailedActionRecord>,
     val refreshedTokens: RefreshedTokens?,
     val shouldRetryLater: Boolean,
-    val authRefreshRejected: Boolean
+    val authRefreshRejected: Boolean,
+    val wasCancelled: Boolean = false
 )
 
 object OfflineSyncLogic {
@@ -483,6 +484,7 @@ object OfflineSyncLogic {
         isActionStillPending = { true },
         onItemCompleted = {},
         readLiveConfig = { config },
+        shouldStop = { false },
         executor = executor
     )
 
@@ -495,6 +497,7 @@ object OfflineSyncLogic {
         isActionStillPending: (MirroredAction) -> Boolean = { true },
         onItemCompleted: () -> Unit = {},
         readLiveConfig: () -> SyncConfig? = { config },
+        shouldStop: () -> Boolean = { false },
         executor: HttpExecutor
     ): ReplayOutcome {
         val sortedAll = sortOldestFirst(actions)
@@ -543,9 +546,15 @@ object OfflineSyncLogic {
         var hasAttemptedRefresh = false
         var shouldRetryLater = false
         var authRefreshRejected = false
+        var wasCancelled = false
 
         var i = 0
         while (i < sorted.size) {
+            if (shouldStop()) {
+                remaining.addAll(sorted.subList(i, sorted.size))
+                wasCancelled = true
+                break
+            }
             if (!hasLease()) {
                 remaining.addAll(sorted.subList(i, sorted.size))
                 break
@@ -743,7 +752,8 @@ object OfflineSyncLogic {
             failedActions = failed,
             refreshedTokens = latestRefreshedTokens,
             shouldRetryLater = shouldRetryLater,
-            authRefreshRejected = authRefreshRejected
+            authRefreshRejected = authRefreshRejected,
+            wasCancelled = wasCancelled
         )
     }
 

@@ -244,6 +244,7 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
   const fetchImpl = deps.fetchImpl || (typeof fetch === 'function' ? fetch : null);
   const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
   const staleLockMs = deps.staleLockMs ?? SYNC_STALE_LOCK_MS;
+  const includeFailed = deps.includeFailed ?? true;
   const acquireReplayLeaseFn = deps.acquireReplayLease || acquireNativeReplayLease;
   const renewReplayLeaseFn = deps.renewReplayLease || acquireReplayLeaseFn;
   const releaseReplayLeaseFn = deps.releaseReplayLease || releaseNativeReplayLease;
@@ -301,7 +302,7 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
       currentToken = reconcileRes.adoptedAccessToken;
     }
 
-    const pendingActions = await getPendingActionsFn(userId);
+    const pendingActions = await getPendingActionsFn(userId, { includeFailed });
     if (!pendingActions || pendingActions.length === 0) {
       isSyncRunning = false;
       syncStartedAt = 0;
@@ -538,7 +539,7 @@ async function attemptAutoSync() {
       const sessionData = JSON.parse(localStorage.getItem(stored) || '{}');
       if (sessionData?.access_token && sessionData?.user?.id) {
         await resetNetworkStuckActions(sessionData.user.id).catch(() => {});
-        await syncOfflineQueue(sessionData.user.id, sessionData.access_token);
+        await syncOfflineQueue(sessionData.user.id, sessionData.access_token, { includeFailed: false });
       }
     }
   } catch {}

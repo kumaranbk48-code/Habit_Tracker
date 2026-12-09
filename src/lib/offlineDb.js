@@ -243,10 +243,11 @@ export async function enqueueOfflineAction(userId, actionType, payload) {
 /**
  * Retrieves all pending actions for a user, sorted oldest first.
  */
-export async function getPendingActions(userId) {
+export async function getPendingActions(userId, options = {}) {
   if (!userId) return [];
   const db = await openOfflineDb();
   if (!db) return [];
+  const includeFailed = options?.includeFailed !== false;
 
   return new Promise((resolve) => {
     try {
@@ -257,7 +258,7 @@ export async function getPendingActions(userId) {
 
       req.onsuccess = () => {
         const items = (req.result || [])
-          .filter((item) => item.status === 'pending' || item.status === 'failed')
+          .filter((item) => item.status === 'pending' || (includeFailed && item.status === 'failed'))
           .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
         resolve(items);
       };

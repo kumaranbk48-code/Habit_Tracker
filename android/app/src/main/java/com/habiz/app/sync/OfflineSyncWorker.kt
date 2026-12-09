@@ -29,10 +29,14 @@ class OfflineSyncWorker(
 
     override fun doWork(): Result {
         synchronized(workerLock) {
+            if (isStopped) {
+                return Result.success()
+            }
             val timezoneId = TimeZone.getDefault().id ?: "UTC"
             val cycleResult = SyncStorage.executeWorkerCycle(
                 context = applicationContext,
                 timezoneId = timezoneId,
+                isStoppedProvider = { isStopped },
                 executor = { url, method, headers, bodyJson ->
                     executeHttpsRequest(url, method, headers, bodyJson)
                 }
@@ -46,10 +50,10 @@ class OfflineSyncWorker(
             val outcome = cycleResult.outcome
             Log.i(
                 TAG,
-                "Background sync cycle finished: uploaded=${outcome.uploadedItems.size}, failed=${outcome.failedActions.size}, remaining=${outcome.remainingActions.size}, retryLater=${outcome.shouldRetryLater}"
+                "Background sync cycle finished: uploaded=${outcome.uploadedItems.size}, failed=${outcome.failedActions.size}, remaining=${outcome.remainingActions.size}, cancelled=${outcome.wasCancelled}, retryLater=${outcome.shouldRetryLater}"
             )
 
-            return if (outcome.shouldRetryLater) {
+            return if (outcome.shouldRetryLater && !outcome.wasCancelled) {
                 Result.retry()
             } else {
                 Result.success()

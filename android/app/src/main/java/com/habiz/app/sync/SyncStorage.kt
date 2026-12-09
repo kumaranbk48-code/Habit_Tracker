@@ -374,15 +374,31 @@ object SyncStorage {
         context: Context,
         timezoneId: String,
         nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+        isStoppedProvider: () -> Boolean = { false },
         executor: HttpExecutor
-    ): WorkerCycleResult = executeWorkerCycle(getPrefs(context), timezoneId, nowMillisProvider, executor)
+    ): WorkerCycleResult = executeWorkerCycle(getPrefs(context), timezoneId, nowMillisProvider, isStoppedProvider, executor)
 
     internal fun executeWorkerCycle(
         prefs: SharedPreferences,
         timezoneId: String,
         nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+        isStoppedProvider: () -> Boolean = { false },
         executor: HttpExecutor
     ): WorkerCycleResult {
+        if (isStoppedProvider()) {
+            return WorkerCycleResult(
+                skippedForLease = false,
+                outcome = ReplayOutcome(
+                    remainingActions = emptyList(),
+                    uploadedItems = emptyList(),
+                    failedActions = emptyList(),
+                    refreshedTokens = null,
+                    shouldRetryLater = false,
+                    authRefreshRejected = false,
+                    wasCancelled = true
+                )
+            )
+        }
         val startNow = nowMillisProvider()
         if (!tryAcquireReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER, OfflineSyncLogic.WORKER_LEASE_DURATION_MS, startNow)) {
             return WorkerCycleResult(
@@ -447,6 +463,7 @@ object SyncStorage {
                 readLiveConfig = {
                     readSyncConfig(prefs)
                 },
+                shouldStop = isStoppedProvider,
                 executor = executor
             )
 
