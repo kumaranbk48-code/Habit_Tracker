@@ -8,6 +8,7 @@ import {
   getHabitCreatedDateStr,
   getHabitArchivedDateStr,
   computeDayHabitStats,
+  computeWeeklyCompletionSummary,
 } from '../../src/lib/habitEligibility.js';
 
 export function toHabitDateInTimeZone(value, timeZone = 'UTC') {
@@ -165,6 +166,10 @@ export default async function handler(req, res) {
       last7.push({ date: d, completed: dayStats.completed, total: dayStats.possible });
     }
 
+    const weeklySummary = computeWeeklyCompletionSummary(allHabits, allTracking, today, {
+      timeZone,
+    });
+
     return res.status(200).json({
       totalHabits,
       completedToday,
@@ -173,6 +178,10 @@ export default async function handler(req, res) {
       longestStreak,
       totalConsistencyDays: dateSet.size,
       completionPercentage: todayStats.percent,
+      weeklyCompletionRate: weeklySummary.rate,
+      weeklyCompleted: weeklySummary.done,
+      weeklyPossible: weeklySummary.possible,
+      weeklyDelta: weeklySummary.delta,
       totalGoals,
       activeGoals,
       completedGoals,

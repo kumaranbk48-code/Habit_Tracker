@@ -383,3 +383,76 @@ export function computeSeasonDayState(season, todayYMD = formatLocalDateYMD()) {
     isEndedByDate,
   };
 }
+
+function parseYMDParts(ymd) {
+  const [y, m, d] = String(ymd || '').split('-').map(Number);
+  return { y: y || 1970, m: m || 1, d: d || 1 };
+}
+
+function addDaysYMD(ymd, deltaDays) {
+  const { y, m, d } = parseYMDParts(ymd);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function computeWeeklyCompletionSummary(
+  habits = [],
+  trackingLogs = [],
+  todayYMD = formatLocalDateYMD(),
+  options = {}
+) {
+  const { timeZone = null, activeSeasonHabitIds = null } = options || {};
+  const { y, m, d } = parseYMDParts(todayYMD);
+  const todayUtc = new Date(Date.UTC(y, m - 1, d));
+  const dayOfWeek = todayUtc.getUTCDay(); // 0 = Sunday .. 6 = Saturday
+
+  const weekStart = addDaysYMD(todayYMD, -dayOfWeek);
+  let done = 0;
+  let possible = 0;
+  for (let i = 0; i <= dayOfWeek; i++) {
+    const dateStr = addDaysYMD(weekStart, i);
+    const dayStats = computeDayHabitStats(habits, trackingLogs, dateStr, {
+      timeZone,
+      includePaused: false,
+      activeSeasonHabitIds,
+    });
+    done += dayStats.completed;
+    possible += dayStats.possible;
+  }
+
+  const rate = possible > 0
+    ? calculateCappedPercent(done, possible)
+    : (done > 0 ? 100 : 0);
+
+  const prevWeekStart = addDaysYMD(weekStart, -7);
+  let prevDone = 0;
+  let prevPossible = 0;
+  for (let i = 0; i < 7; i++) {
+    const dateStr = addDaysYMD(prevWeekStart, i);
+    const dayStats = computeDayHabitStats(habits, trackingLogs, dateStr, {
+      timeZone,
+      includePaused: false,
+      activeSeasonHabitIds,
+    });
+    prevDone += dayStats.completed;
+    prevPossible += dayStats.possible;
+  }
+
+  const previousRate = prevPossible > 0
+    ? calculateCappedPercent(prevDone, prevPossible)
+    : (prevDone > 0 ? 100 : null);
+  const delta = previousRate !== null ? rate - previousRate : null;
+
+  return {
+    done,
+    possible,
+    rate,
+    previousRate,
+    delta,
+    weekStart,
+    endDate: todayYMD,
+  };
+}

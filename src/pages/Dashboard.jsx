@@ -32,7 +32,12 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
-import { computeDayHabitStats, calculateCappedPercent, computeSeasonDayState } from '../lib/habitEligibility';
+import {
+  computeDayHabitStats,
+  calculateCappedPercent,
+  computeSeasonDayState,
+  computeWeeklyCompletionSummary,
+} from '../lib/habitEligibility';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
   <motion.div
@@ -753,8 +758,6 @@ export default function Dashboard() {
   }
 
   const xp = calculateXP(stats);
-  const completionRate = stats?.totalHabits > 0
-    ? calculateCappedPercent(stats.completedToday, stats.totalHabits) : 0;
   const isPerfectDay = stats?.totalHabits > 0 && stats.completedToday >= stats.totalHabits;
   const chartData = (stats?.weeklyData || []).map(d => {
     let name = 'Day';
@@ -808,6 +811,17 @@ export default function Dashboard() {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   })();
+
+  const weeklySourceHabits = allHabitsList.length > 0 ? allHabitsList : habitsList;
+  const weeklySummary = weeklySourceHabits.length > 0
+    ? computeWeeklyCompletionSummary(weeklySourceHabits, allTracking, today)
+    : {
+        rate: stats?.weeklyCompletionRate ?? 0,
+        done: stats?.weeklyCompleted ?? 0,
+        possible: stats?.weeklyPossible ?? 0,
+        delta: stats?.weeklyDelta ?? null,
+      };
+  const weeklyCompletionRate = weeklySummary.rate;
   const todayCompletedIds = new Set(
     allTracking.filter(t => t.completion_date === today && t.status === true).map(t => t.habit_id)
   );
@@ -1201,11 +1215,21 @@ export default function Dashboard() {
                 className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.05] hover:border-teal-500/30 transition-all cursor-pointer group"
               >
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Weekly Completion</div>
-                <div className="text-xl font-extrabold text-white mt-1">
-                  {completionRate}% <span className="text-xs text-teal-400 font-normal">↑ 12%</span>
+                <div className="text-xl font-extrabold text-white mt-1 flex items-baseline gap-1.5 flex-wrap">
+                  <span>{weeklyCompletionRate}%</span>
+                  {weeklySummary.delta !== null && weeklySummary.delta !== 0 && (
+                    <span className={`text-xs font-normal ${weeklySummary.delta > 0 ? 'text-teal-400' : 'text-rose-400'}`}>
+                      {weeklySummary.delta > 0 ? `↑ ${weeklySummary.delta}%` : `↓ ${Math.abs(weeklySummary.delta)}%`}
+                    </span>
+                  )}
+                  {weeklySummary.possible > 0 && (
+                    <span className="text-[11px] text-slate-400 font-normal">
+                      ({weeklySummary.done}/{weeklySummary.possible})
+                    </span>
+                  )}
                 </div>
                 <div className="w-full bg-slate-800 h-1.5 rounded-full mt-2 overflow-hidden">
-                  <div className="bg-teal-400 h-full rounded-full transition-all duration-500" style={{ width: `${completionRate}%` }} />
+                  <div className="bg-teal-400 h-full rounded-full transition-all duration-500" style={{ width: `${weeklyCompletionRate}%` }} />
                 </div>
               </div>
 
