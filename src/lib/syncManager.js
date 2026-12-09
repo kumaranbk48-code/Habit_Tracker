@@ -18,7 +18,11 @@ import {
 import { getOnlineStatus, verifyServerReachability } from './networkStatus.js';
 import refreshSessionOnce from './refreshSessionOnce.js';
 import supabase from './supabase.js';
-import { reconcileBackgroundSync } from './backgroundSync.js';
+import {
+  reconcileBackgroundSync,
+  acquireNativeReplayLease,
+  releaseNativeReplayLease,
+} from './backgroundSync.js';
 
 export const MAX_RETRY_ATTEMPTS = 5;
 export const FETCH_TIMEOUT_MS = 20000;
@@ -240,6 +244,16 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
   const fetchImpl = deps.fetchImpl || (typeof fetch === 'function' ? fetch : null);
   const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
   const staleLockMs = deps.staleLockMs ?? SYNC_STALE_LOCK_MS;
+  const acquireReplayLeaseFn = deps.acquireReplayLease || acquireNativeReplayLease;
+  const renewReplayLeaseFn = deps.renewReplayLease || acquireReplayLeaseFn;
+  const releaseReplayLeaseFn = deps.releaseReplayLease || releaseNativeReplayLease;
+  const reconcileBackgroundSyncFn =
+    deps.reconcileBackgroundSync ||
+    (() =>
+      reconcileBackgroundSync({
+        supabaseClient: supabase,
+        reconcileQueueFn: deps.reconcileSyncedActions || reconcileSyncedActions,
+      }));
 
   if (!userId || !accessToken) {
     return { success: false, syncedCount: 0, errorCount: 0 };
@@ -272,8 +286,21 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
   let syncedCount = 0;
   let errorCount = 0;
   let currentToken = accessToken;
+  let leaseAcquired = false;
 
   try {
+    const leaseGranted = await acquireReplayLeaseFn();
+    if (!leaseGranted) {
+      console.log('[SyncManager] Native worker holds replay lease; skipping foreground cycle.');
+      return { success: true, syncedCount: 0, errorCount: 0, skippedForLease: true };
+    }
+    leaseAcquired = true;
+
+    const reconcileRes = await reconcileBackgroundSyncFn().catch(() => null);
+    if (reconcileRes?.adoptedAccessToken) {
+      currentToken = reconcileRes.adoptedAccessToken;
+    }
+
     const pendingActions = await getPendingActionsFn(userId);
     if (!pendingActions || pendingActions.length === 0) {
       isSyncRunning = false;
@@ -424,6 +451,9 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
         errorCount++;
         break;
       }
+
+      // Renew JS replay lease after each item so worker waits while large foreground syncs run
+      await renewReplayLeaseFn().catch(() => {});
     }
 
     lastSyncTimestamp = new Date();
@@ -431,6 +461,9 @@ export async function syncOfflineQueue(userId, accessToken, deps = {}) {
     console.warn('[SyncManager] Sync cycle aborted unexpectedly:', err);
     errorCount++;
   } finally {
+    if (leaseAcquired) {
+      await releaseReplayLeaseFn().catch(() => {});
+    }
     isSyncRunning = false;
     syncStartedAt = 0;
     await notifySyncListeners(userId, { lastCycleSyncedCount: syncedCount }, getQueueStatsFn);

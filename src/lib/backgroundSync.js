@@ -202,6 +202,41 @@ export async function clearMirroredSyncConfig({ clearQueue = false, isNativeOver
   }
 }
 
+export async function acquireNativeReplayLease({ isNativeOverride, plugin } = {}) {
+  if (!isNativeBackgroundSyncEnabled(isNativeOverride)) {
+    return true;
+  }
+  try {
+    const activePlugin = getActivePlugin(plugin);
+    if (typeof activePlugin?.acquireReplayLease !== 'function') {
+      return true;
+    }
+    const res = await activePlugin.acquireReplayLease();
+    if (res && typeof res.granted === 'boolean') {
+      return res.granted;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export async function releaseNativeReplayLease({ isNativeOverride, plugin } = {}) {
+  if (!isNativeBackgroundSyncEnabled(isNativeOverride)) {
+    return false;
+  }
+  try {
+    const activePlugin = getActivePlugin(plugin);
+    if (typeof activePlugin?.releaseReplayLease !== 'function') {
+      return false;
+    }
+    await activePlugin.releaseReplayLease();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function runReconciliation({
   supabaseClient = null,
   reconcileQueueFn = null,
@@ -287,6 +322,7 @@ async function runReconciliation({
     uploadedCount: uploadedKeys.length,
     failedCount: failedActions.length,
     adoptedTokens,
+    adoptedAccessToken: adoptedTokens && refreshedTokens?.accessToken ? refreshedTokens.accessToken : null,
     queueStats,
   };
 }

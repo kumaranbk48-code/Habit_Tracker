@@ -489,4 +489,69 @@ class OfflineSyncLogicTest {
         assertNull(drainedAfterSwitch.refreshedTokens)
         assertEquals("user-B", SyncStorage.readSyncConfig(prefs)?.userId)
     }
+
+    @Test
+    fun testFix2WorkerSkipsWhenJsHoldsLiveLeaseAndReleasesWorkerLease() {
+        val prefs = InMemorySharedPreferences()
+        val action = MirroredAction(
+            id = "a1",
+            userId = "user-123",
+            actionType = "TRACK_HABIT",
+            payload = mapOf("habit_id" to "hab-1", "completion_date" to "2026-12-08", "status" to true),
+            idempotencyKey = "k-1",
+            createdAt = "2026-12-08T08:00:00Z"
+        )
+        SyncStorage.saveSyncConfig(prefs, baseConfig)
+        SyncStorage.savePendingActions(prefs, "user-123", listOf(action))
+
+        var now = 1_750_000_000_000L
+        assertTrue(SyncStorage.tryAcquireReplayLease(prefs, OfflineSyncLogic.OWNER_JS, OfflineSyncLogic.JS_LEASE_DURATION_MS, now))
+
+        var httpCalls = 0
+        val skipped = SyncStorage.executeWorkerCycle(prefs, "UTC", { now }) { _, _, _, _ ->
+            httpCalls++
+            HttpResult.Response(200, "{}")
+        }
+        assertTrue("Worker must skip when JS holds live lease", skipped.skippedForLease)
+        assertEquals(0, httpCalls)
+        assertEquals(OfflineSyncLogic.OWNER_JS, SyncStorage.readReplayLease(prefs)?.owner)
+
+        // Release JS lease -> worker runs, renews lease, uploads item, and releases lease in finally
+        SyncStorage.releaseReplayLease(prefs, OfflineSyncLogic.OWNER_JS)
+        assertNull(SyncStorage.readReplayLease(prefs))
+
+        var leaseDuringUpload: ReplayLease? = null
+        val completed = SyncStorage.executeWorkerCycle(prefs, "UTC", { now }) { _, _, _, _ ->
+            httpCalls++
+            leaseDuringUpload = SyncStorage.readReplayLease(prefs)
+            now += 1000L
+            HttpResult.Response(200, "{}")
+        }
+        assertFalse(completed.skippedForLease)
+        assertEquals(1, httpCalls)
+        assertEquals(OfflineSyncLogic.OWNER_WORKER, leaseDuringUpload?.owner)
+        assertNull("Worker must release its lease in finally", SyncStorage.readReplayLease(prefs))
+    }
+
+    @Test
+    fun testFix2WorkerSkipsItemRemovedFromLivePendingMidRun() {
+        val prefs = InMemorySharedPreferences()
+        val a1 = MirroredAction("a1", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h1", "completion_date" to "2026-12-08", "status" to true), "k-1", "2026-12-08T08:00:00Z")
+        val a2 = MirroredAction("a2", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h2", "completion_date" to "2026-12-08", "status" to true), "k-2", "2026-12-08T08:01:00Z")
+        SyncStorage.saveSyncConfig(prefs, baseConfig)
+        SyncStorage.savePendingActions(prefs, "user-123", listOf(a1, a2))
+
+        val sentKeys = ArrayList<String>()
+        val result = SyncStorage.executeWorkerCycle(prefs, "UTC", { 1_750_000_000_000L }) { _, _, headers, _ ->
+            val key = headers["X-Client-Idempotency-Key"]!!
+            sentKeys.add(key)
+            // Simulate JS removing a2 from live mirrored pending while worker was sending a1
+            SyncStorage.savePendingActions(prefs, "user-123", listOf(a1))
+            HttpResult.Response(200, "{}")
+        }
+
+        assertEquals(listOf("k-1"), sentKeys)
+        assertEquals(listOf("k-1"), result.outcome.uploadedItems.map { it.idempotencyKey })
+        assertEquals(0, SyncStorage.readPendingActions(prefs).size)
+    }
 }

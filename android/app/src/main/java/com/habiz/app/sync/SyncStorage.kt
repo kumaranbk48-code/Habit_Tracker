@@ -14,8 +14,14 @@ object SyncStorage {
     private const val KEY_PENDING_ACTIONS = "pending_actions"
     private const val KEY_SYNC_RESULTS = "sync_results"
     private const val KEY_SNAPSHOT_USER_ID = "snapshot_user_id"
+    private const val KEY_REPLAY_LEASE = "replay_lease"
 
     private val storageLock = Any()
+
+    data class WorkerCycleResult(
+        val skippedForLease: Boolean,
+        val outcome: ReplayOutcome
+    )
 
     data class SavePendingOutcome(
         val count: Int,
@@ -216,6 +222,196 @@ object SyncStorage {
 
             editor.apply()
         }
+    }
+
+    fun tryAcquireReplayLease(
+        context: Context,
+        owner: String,
+        durationMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = tryAcquireReplayLease(getPrefs(context), owner, durationMillis, nowMillis)
+
+    internal fun tryAcquireReplayLease(
+        prefs: SharedPreferences,
+        owner: String,
+        durationMillis: Long,
+        nowMillis: Long
+    ): Boolean {
+        synchronized(storageLock) {
+            val current = readLeaseLocked(prefs)
+            val next = OfflineSyncLogic.acquireOrRenewLease(current, owner, durationMillis, nowMillis) ?: return false
+            prefs.edit().putString(KEY_REPLAY_LEASE, serializeLease(next)).apply()
+            return true
+        }
+    }
+
+    fun renewReplayLease(
+        context: Context,
+        owner: String,
+        durationMillis: Long,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = tryAcquireReplayLease(getPrefs(context), owner, durationMillis, nowMillis)
+
+    internal fun renewReplayLease(
+        prefs: SharedPreferences,
+        owner: String,
+        durationMillis: Long,
+        nowMillis: Long
+    ): Boolean = tryAcquireReplayLease(prefs, owner, durationMillis, nowMillis)
+
+    fun releaseReplayLease(context: Context, owner: String) = releaseReplayLease(getPrefs(context), owner)
+
+    internal fun releaseReplayLease(prefs: SharedPreferences, owner: String) {
+        synchronized(storageLock) {
+            val current = readLeaseLocked(prefs)
+            if (current != null && current.owner == owner) {
+                prefs.edit().remove(KEY_REPLAY_LEASE).apply()
+            }
+        }
+    }
+
+    fun isReplayLeaseHeldBy(
+        context: Context,
+        owner: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = isReplayLeaseHeldBy(getPrefs(context), owner, nowMillis)
+
+    internal fun isReplayLeaseHeldBy(prefs: SharedPreferences, owner: String, nowMillis: Long): Boolean {
+        synchronized(storageLock) {
+            return OfflineSyncLogic.isLeaseHeldBy(readLeaseLocked(prefs), owner, nowMillis)
+        }
+    }
+
+    fun readReplayLease(context: Context): ReplayLease? = readReplayLease(getPrefs(context))
+
+    internal fun readReplayLease(prefs: SharedPreferences): ReplayLease? {
+        synchronized(storageLock) {
+            return readLeaseLocked(prefs)
+        }
+    }
+
+    internal fun isActionStillPendingForUser(
+        prefs: SharedPreferences,
+        userId: String,
+        action: MirroredAction
+    ): Boolean {
+        val targetKey = OfflineSyncLogic.effectiveKey(action)
+        synchronized(storageLock) {
+            return readPendingActionsLocked(prefs).any {
+                it.userId == userId && OfflineSyncLogic.effectiveKey(it) == targetKey
+            }
+        }
+    }
+
+    fun executeWorkerCycle(
+        context: Context,
+        timezoneId: String,
+        nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+        executor: HttpExecutor
+    ): WorkerCycleResult = executeWorkerCycle(getPrefs(context), timezoneId, nowMillisProvider, executor)
+
+    internal fun executeWorkerCycle(
+        prefs: SharedPreferences,
+        timezoneId: String,
+        nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+        executor: HttpExecutor
+    ): WorkerCycleResult {
+        val startNow = nowMillisProvider()
+        if (!tryAcquireReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER, OfflineSyncLogic.WORKER_LEASE_DURATION_MS, startNow)) {
+            return WorkerCycleResult(
+                skippedForLease = true,
+                outcome = ReplayOutcome(
+                    remainingActions = emptyList(),
+                    uploadedItems = emptyList(),
+                    failedActions = emptyList(),
+                    refreshedTokens = null,
+                    shouldRetryLater = false,
+                    authRefreshRejected = false
+                )
+            )
+        }
+
+        try {
+            val snapshot = readWorkerSnapshot(prefs)
+            val config = snapshot.config
+            if (config == null || config.userId.isBlank() || config.apiBaseUrl.isBlank()) {
+                return WorkerCycleResult(
+                    skippedForLease = false,
+                    outcome = ReplayOutcome(
+                        remainingActions = snapshot.actions,
+                        uploadedItems = emptyList(),
+                        failedActions = emptyList(),
+                        refreshedTokens = null,
+                        shouldRetryLater = false,
+                        authRefreshRejected = false
+                    )
+                )
+            }
+
+            val currentUserActions = snapshot.actions.filter { it.userId == config.userId }
+            if (currentUserActions.isEmpty()) {
+                return WorkerCycleResult(
+                    skippedForLease = false,
+                    outcome = ReplayOutcome(
+                        remainingActions = snapshot.actions,
+                        uploadedItems = emptyList(),
+                        failedActions = emptyList(),
+                        refreshedTokens = null,
+                        shouldRetryLater = false,
+                        authRefreshRejected = false
+                    )
+                )
+            }
+
+            val outcome = OfflineSyncLogic.replayActions(
+                actions = currentUserActions,
+                config = config,
+                timezoneId = timezoneId,
+                nowMillis = nowMillisProvider(),
+                hasLease = {
+                    isReplayLeaseHeldBy(prefs, OfflineSyncLogic.OWNER_WORKER, nowMillisProvider())
+                },
+                isActionStillPending = { act ->
+                    isActionStillPendingForUser(prefs, config.userId, act)
+                },
+                onItemCompleted = {
+                    renewReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER, OfflineSyncLogic.WORKER_LEASE_DURATION_MS, nowMillisProvider())
+                },
+                executor = executor
+            )
+
+            applyWorkerOutcome(
+                prefs = prefs,
+                startedConfig = config,
+                processedSnapshot = currentUserActions,
+                outcome = outcome
+            )
+
+            return WorkerCycleResult(skippedForLease = false, outcome = outcome)
+        } finally {
+            releaseReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER)
+        }
+    }
+
+    private fun readLeaseLocked(prefs: SharedPreferences): ReplayLease? {
+        val raw = prefs.getString(KEY_REPLAY_LEASE, null) ?: return null
+        return try {
+            val map = MiniJson.parseObject(raw)
+            val owner = (map["owner"] as? String).orEmpty()
+            val expiresAt = (map["expiresAtMillis"] as? Number)?.toLong() ?: 0L
+            if (owner.isEmpty()) null else ReplayLease(owner = owner, expiresAtMillis = expiresAt)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun serializeLease(lease: ReplayLease): String {
+        return MiniJson.stringify(
+            linkedMapOf<String, Any?>(
+                "owner" to lease.owner,
+                "expiresAtMillis" to lease.expiresAtMillis
+            )
+        )
     }
 
     private fun readSyncConfigLocked(prefs: SharedPreferences): SyncConfig? {

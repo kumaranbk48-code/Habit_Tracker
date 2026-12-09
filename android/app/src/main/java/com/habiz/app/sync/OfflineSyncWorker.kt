@@ -29,38 +29,21 @@ class OfflineSyncWorker(
 
     override fun doWork(): Result {
         synchronized(workerLock) {
-            val snapshot = SyncStorage.readWorkerSnapshot(applicationContext)
-            val config = snapshot.config
-            if (config == null || config.userId.isBlank() || config.apiBaseUrl.isBlank()) {
-                Log.i(TAG, "No active sync configuration; leaving ${snapshot.actions.size} action(s) pending.")
-                return Result.success()
-            }
-
-            val actions = snapshot.actions.filter { it.userId == config.userId }
-            if (actions.isEmpty()) {
-                return Result.success()
-            }
-
             val timezoneId = TimeZone.getDefault().id ?: "UTC"
-            Log.i(TAG, "Replaying ${actions.size} mirrored offline action(s) in tz=$timezoneId")
-
-            val outcome = OfflineSyncLogic.replayActions(
-                actions = actions,
-                config = config,
+            val cycleResult = SyncStorage.executeWorkerCycle(
+                context = applicationContext,
                 timezoneId = timezoneId,
-                nowMillis = System.currentTimeMillis(),
                 executor = { url, method, headers, bodyJson ->
                     executeHttpsRequest(url, method, headers, bodyJson)
                 }
             )
 
-            SyncStorage.applyWorkerOutcome(
-                context = applicationContext,
-                startedConfig = config,
-                processedSnapshot = actions,
-                outcome = outcome
-            )
+            if (cycleResult.skippedForLease) {
+                Log.i(TAG, "Foreground JS holds replay lease; skipping worker run.")
+                return Result.success()
+            }
 
+            val outcome = cycleResult.outcome
             Log.i(
                 TAG,
                 "Background sync cycle finished: uploaded=${outcome.uploadedItems.size}, failed=${outcome.failedActions.size}, remaining=${outcome.remainingActions.size}, retryLater=${outcome.shouldRetryLater}"

@@ -18,9 +18,15 @@ import {
   peekNativeRefreshedTokens,
   reconcileBackgroundSync,
   patchStoredSupabaseSession,
+  acquireNativeReplayLease,
+  releaseNativeReplayLease,
   __setBackgroundSyncTestOverrides,
   __resetBackgroundSyncStateForTests,
 } from '../src/lib/backgroundSync.js';
+import {
+  syncOfflineQueue,
+  __resetSyncStateForTests,
+} from '../src/lib/syncManager.js';
 
 const ROOT = process.cwd();
 
@@ -546,7 +552,8 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
       path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/SyncStorage.kt'),
       'utf8'
     );
-    assert.match(workerSrc, /snapshot\.actions\.filter\s*\{\s*it\.userId\s*==\s*config\.userId\s*\}/);
+    assert.match(workerSrc, /SyncStorage\.executeWorkerCycle\(/);
+    assert.match(storageSrc, /filter\s*\{\s*it\.userId\s*==\s*config\.userId\s*\}/);
     assert.match(storageSrc, /userChanged/);
     const setSyncConfigBody = pluginSrc.slice(pluginSrc.indexOf('fun setSyncConfig('));
     assert.ok(
@@ -554,5 +561,99 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
       setSyncConfigBody.indexOf('SyncStorage.saveSyncConfig(') < setSyncConfigBody.indexOf('enqueueImmediateSync('),
       'setSyncConfig must run user-switch check in SyncStorage.saveSyncConfig before enqueueImmediateSync'
     );
+  });
+
+  await t.test('FIX 2: JS skips sync cycle when worker holds lease, awaits reconcile first, and releases lease in finally', async () => {
+    __resetSyncStateForTests();
+    const callOrder = [];
+
+    // Case A: worker holds lease -> acquireReplayLease returns false -> skip without HTTP or release
+    let fetchesCalled = 0;
+    let releaseCalledWhenDenied = false;
+    const deniedRes = await syncOfflineQueue('u-lease', 'tok-1', {
+      getOnlineStatus: () => true,
+      acquireReplayLease: async () => {
+        callOrder.push('acquireDenied');
+        return false;
+      },
+      releaseReplayLease: async () => {
+        releaseCalledWhenDenied = true;
+      },
+      reconcileBackgroundSync: async () => {
+        callOrder.push('reconcileShouldNotRun');
+        return { reconciled: true };
+      },
+      getPendingActions: async () => [{ id: 'a1', actionType: 'TRACK_HABIT', payload: {} }],
+      fetchImpl: async () => {
+        fetchesCalled++;
+        return new Response('{}', { status: 200 });
+      },
+    });
+    assert.equal(deniedRes.skippedForLease, true);
+    assert.equal(fetchesCalled, 0);
+    assert.equal(releaseCalledWhenDenied, false);
+    assert.deepEqual(callOrder, ['acquireDenied']);
+
+    // Case B: lease granted -> reconcile awaits BEFORE getPendingActions -> renews per item -> releases in finally
+    const trace = [];
+    const grantedRes = await syncOfflineQueue('u-lease', 'tok-1', {
+      getOnlineStatus: () => true,
+      acquireReplayLease: async () => {
+        trace.push('acquire');
+        return true;
+      },
+      renewReplayLease: async () => {
+        trace.push('renew');
+        return true;
+      },
+      releaseReplayLease: async () => {
+        trace.push('release');
+        return true;
+      },
+      reconcileBackgroundSync: async () => {
+        trace.push('reconcile');
+        return { reconciled: true, uploadedCount: 1, failedCount: 0, adoptedTokens: false };
+      },
+      getPendingActions: async () => {
+        trace.push('getPendingActions');
+        return [
+          {
+            id: 'a2',
+            actionType: 'TRACK_HABIT',
+            payload: { habit_id: 'h2', completion_date: '2026-12-08', status: true },
+            idempotencyKey: 'k-2',
+          },
+        ];
+      },
+      updateActionStatus: async () => {},
+      deleteAction: async () => { trace.push('deleteAction'); },
+      getQueueStats: async () => ({ pending: 0, syncing: 0, failed: 0, stuck: 0, total: 0 }),
+      fetchImpl: async () => {
+        trace.push('fetch');
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    });
+    assert.equal(grantedRes.syncedCount, 1);
+    assert.ok(trace.indexOf('acquire') < trace.indexOf('reconcile'));
+    assert.ok(trace.indexOf('reconcile') < trace.indexOf('getPendingActions'));
+    assert.ok(trace.indexOf('fetch') < trace.indexOf('renew'));
+    assert.ok(trace.indexOf('renew') < trace.indexOf('release'));
+
+    // Also test native bridge helpers + SyncScheduler enqueue guard source
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        acquireReplayLease: async () => ({ granted: false }),
+        releaseReplayLease: async () => ({ ok: true }),
+      },
+    });
+    assert.equal(await acquireNativeReplayLease(), false);
+    assert.equal(await releaseNativeReplayLease(), true);
+
+    const schedulerSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/SyncScheduler.kt'),
+      'utf8'
+    );
+    assert.match(schedulerSrc, /isReplayLeaseHeldBy\([^)]*OWNER_JS/);
   });
 });

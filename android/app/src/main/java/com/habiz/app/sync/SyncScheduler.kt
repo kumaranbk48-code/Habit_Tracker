@@ -51,6 +51,9 @@ object SyncScheduler {
 
     fun enqueueImmediateSync(context: Context) {
         try {
+            if (SyncStorage.isReplayLeaseHeldBy(context, OfflineSyncLogic.OWNER_JS, System.currentTimeMillis())) {
+                return
+            }
             val request = OneTimeWorkRequestBuilder<OfflineSyncWorker>()
                 .setConstraints(connectedConstraints())
                 .setBackoffCriteria(

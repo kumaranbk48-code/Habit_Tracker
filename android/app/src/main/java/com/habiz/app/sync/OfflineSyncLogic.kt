@@ -77,6 +77,11 @@ fun interface HttpExecutor {
     fun execute(url: String, method: String, headers: Map<String, String>, bodyJson: String): HttpResult
 }
 
+data class ReplayLease(
+    val owner: String,
+    val expiresAtMillis: Long
+)
+
 data class ReplayOutcome(
     val remainingActions: List<MirroredAction>,
     val uploadedItems: List<UploadedActionRecord>,
@@ -89,6 +94,30 @@ data class ReplayOutcome(
 object OfflineSyncLogic {
 
     const val MAX_ACTIONS_SNAPSHOT = 500
+    const val OWNER_JS = "js"
+    const val OWNER_WORKER = "worker"
+    const val WORKER_LEASE_DURATION_MS = 3L * 60L * 1000L
+    const val JS_LEASE_DURATION_MS = 2L * 60L * 1000L
+
+    fun canAcquireLease(current: ReplayLease?, requestedOwner: String, nowMillis: Long): Boolean {
+        if (current == null || current.owner.isEmpty()) return true
+        if (current.expiresAtMillis <= nowMillis) return true
+        return current.owner == requestedOwner
+    }
+
+    fun acquireOrRenewLease(
+        current: ReplayLease?,
+        requestedOwner: String,
+        durationMillis: Long,
+        nowMillis: Long
+    ): ReplayLease? {
+        if (!canAcquireLease(current, requestedOwner, nowMillis)) return null
+        return ReplayLease(owner = requestedOwner, expiresAtMillis = nowMillis + durationMillis)
+    }
+
+    fun isLeaseHeldBy(current: ReplayLease?, owner: String, nowMillis: Long): Boolean {
+        return current != null && current.owner == owner && current.expiresAtMillis > nowMillis
+    }
 
     fun effectiveKey(action: MirroredAction): String {
         return action.idempotencyKey.ifEmpty { action.id }
@@ -377,6 +406,26 @@ object OfflineSyncLogic {
         timezoneId: String,
         nowMillis: Long,
         executor: HttpExecutor
+    ): ReplayOutcome = replayActions(
+        actions = actions,
+        config = config,
+        timezoneId = timezoneId,
+        nowMillis = nowMillis,
+        hasLease = { true },
+        isActionStillPending = { true },
+        onItemCompleted = {},
+        executor = executor
+    )
+
+    fun replayActions(
+        actions: List<MirroredAction>,
+        config: SyncConfig,
+        timezoneId: String,
+        nowMillis: Long,
+        hasLease: () -> Boolean = { true },
+        isActionStillPending: (MirroredAction) -> Boolean = { true },
+        onItemCompleted: () -> Unit = {},
+        executor: HttpExecutor
     ): ReplayOutcome {
         val sortedAll = sortOldestFirst(actions)
         if (sortedAll.isEmpty()) {
@@ -427,7 +476,18 @@ object OfflineSyncLogic {
 
         var i = 0
         while (i < sorted.size) {
+            if (!hasLease()) {
+                remaining.addAll(sorted.subList(i, sorted.size))
+                break
+            }
+
             val action = sorted[i]
+            if (!isActionStillPending(action)) {
+                onItemCompleted()
+                i++
+                continue
+            }
+
             val key = effectiveKey(action)
             val built = buildRequest(action, currentAccessToken, config.apiBaseUrl, timezoneId)
 
@@ -447,6 +507,7 @@ object OfflineSyncLogic {
                             failedAt = nowMillis
                         )
                     )
+                    onItemCompleted()
                     i++
                     continue
                 }
@@ -544,6 +605,7 @@ object OfflineSyncLogic {
                                 syncedAt = nowMillis
                             )
                         )
+                        onItemCompleted()
                         i++
                     } else if (status == 401) {
                         remaining.addAll(sorted.subList(i, sorted.size))
@@ -564,6 +626,7 @@ object OfflineSyncLogic {
                                 failedAt = nowMillis
                             )
                         )
+                        onItemCompleted()
                         i++
                     } else {
                         remaining.addAll(sorted.subList(i, sorted.size))

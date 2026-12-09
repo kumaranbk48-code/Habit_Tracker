@@ -189,6 +189,37 @@ class BackgroundSyncPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun acquireReplayLease(call: PluginCall) {
+        try {
+            val granted = SyncStorage.tryAcquireReplayLease(
+                context,
+                OfflineSyncLogic.OWNER_JS,
+                OfflineSyncLogic.JS_LEASE_DURATION_MS,
+                System.currentTimeMillis()
+            )
+            val ret = JSObject()
+            ret.put("granted", granted)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "acquireReplayLease failed: ${e.message}")
+            call.reject("Failed to acquire replay lease: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun releaseReplayLease(call: PluginCall) {
+        try {
+            SyncStorage.releaseReplayLease(context, OfflineSyncLogic.OWNER_JS)
+            val ret = JSObject()
+            ret.put("ok", true)
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "releaseReplayLease failed: ${e.message}")
+            call.reject("Failed to release replay lease: ${e.message}")
+        }
+    }
+
+    @PluginMethod
     fun drainSyncResults(call: PluginCall) {
         try {
             val results = SyncStorage.drainSyncResults(context)
