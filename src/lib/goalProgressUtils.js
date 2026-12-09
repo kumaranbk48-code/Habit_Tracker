@@ -66,6 +66,33 @@ export function resolveGoalProgressUpdate({ goal, newValue, confirmedReopen = fa
   };
 }
 
+export function parseGoalDateLocal(value, fallback = new Date()) {
+  const fb = fallback instanceof Date && !Number.isNaN(fallback.getTime()) ? fallback : new Date();
+  const fbLocal = new Date(fb.getFullYear(), fb.getMonth(), fb.getDate());
+  if (!value) return fbLocal;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime())
+      ? fbLocal
+      : new Date(value.getFullYear(), value.getMonth(), value.getDate());
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymd) {
+      return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+    }
+  }
+  return fbLocal;
+}
+
+function getLocalDayIndex(date) {
+  return Math.round(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000);
+}
+
 export function computeGoalPaceMetrics(goal, today = new Date()) {
   const hasQuantity = hasGoalNumericTarget(goal);
   const currentVal = Number(goal?.current_value) || 0;
@@ -73,18 +100,19 @@ export function computeGoalPaceMetrics(goal, today = new Date()) {
   const startVal = Number(goal?.start_value) || 0;
   const downward = hasQuantity && targetVal < startVal;
 
-  const startDate = goal?.start_date ? new Date(goal.start_date) : new Date(today);
-  const targetDate = goal?.target_date ? new Date(goal.target_date) : new Date(today);
+  const todayLocal = parseGoalDateLocal(today, new Date());
+  const startDate = goal?.start_date ? parseGoalDateLocal(goal.start_date, todayLocal) : todayLocal;
+  const targetDate = goal?.target_date ? parseGoalDateLocal(goal.target_date, todayLocal) : todayLocal;
 
-  const totalTime = Math.max(1, targetDate.getTime() - startDate.getTime());
-  const elapsedTime = Math.max(0, today.getTime() - startDate.getTime());
-  const progressRatio = Math.min(1, Math.max(0, elapsedTime / totalTime));
+  const totalDaysSpan = Math.max(1, getLocalDayIndex(targetDate) - getLocalDayIndex(startDate));
+  const elapsedDays = Math.max(0, getLocalDayIndex(todayLocal) - getLocalDayIndex(startDate));
+  const progressRatio = Math.min(1, Math.max(0, elapsedDays / totalDaysSpan));
 
   const totalDiff = hasQuantity ? targetVal - startVal : 0;
   const expectedPaceVal = hasQuantity ? startVal + (totalDiff * progressRatio) : 0;
 
   const isAhead = hasQuantity && (downward ? currentVal <= expectedPaceVal : currentVal >= expectedPaceVal);
-  const daysLeft = Math.max(0, Math.ceil((targetDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)));
+  const daysLeft = Math.max(0, getLocalDayIndex(targetDate) - getLocalDayIndex(todayLocal));
   const remainingVal = hasQuantity
     ? (downward ? Math.max(0, currentVal - targetVal) : Math.max(0, targetVal - currentVal))
     : 0;
