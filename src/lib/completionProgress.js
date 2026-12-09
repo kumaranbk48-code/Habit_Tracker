@@ -8,13 +8,23 @@
  * - Only when zero children exist does parent status === 'Completed' imply 100%.
  */
 
+import { hasGoalNumericTarget } from './goalProgressUtils.js';
+
+export function computeNumericGoalPct(goal) {
+  if (!hasGoalNumericTarget(goal)) return 0;
+  const startVal = Number(goal?.start_value) || 0;
+  const targetVal = Number(goal?.target_value);
+  const currentVal = Number(goal?.current_value) || 0;
+  const totalDiff = targetVal - startVal;
+  if (totalDiff === 0) {
+    return currentVal >= targetVal ? 100 : 0;
+  }
+  return Math.min(100, Math.max(0, Math.round(((currentVal - startVal) / totalDiff) * 100)));
+}
+
 export function computeGoalProgress(goal, milestones = []) {
   const msList = Array.isArray(milestones) ? milestones : [];
-  const startVal = Number(goal?.start_value) || 0;
-  const targetVal = Number(goal?.target_value) || 0;
-  const currentVal = Number(goal?.current_value) || 0;
-  const hasQuantity = goal?.target_value !== null && goal?.target_value !== undefined && targetVal > 0;
-  const totalDiff = hasQuantity ? targetVal - startVal : 0;
+  const hasQuantity = hasGoalNumericTarget(goal);
 
   if (msList.length > 0) {
     const done = msList.filter((m) => Boolean(m?.completed)).length;
@@ -35,8 +45,8 @@ export function computeGoalProgress(goal, milestones = []) {
   let pct = 0;
   if (isCompleted) {
     pct = 100;
-  } else if (hasQuantity && totalDiff > 0) {
-    pct = Math.min(100, Math.max(0, Math.round(((currentVal - startVal) / totalDiff) * 100)));
+  } else if (hasQuantity) {
+    pct = computeNumericGoalPct(goal);
   } else if (goal?.status === 'In Progress') {
     pct = 50;
   }

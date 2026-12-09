@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { computeGoalProgress } from '../lib/completionProgress';
+import { computeGoalPaceMetrics } from '../lib/goalProgressUtils';
 
 const statusColors = {
   Pending: 'bg-[#f5ecdb] text-[#8a5a24] dark:bg-[#3a2c14] dark:text-[#dcb579] border border-[#c99a52]/40',
@@ -51,35 +52,16 @@ export default function GoalCard({
   const IconComponent = goalTypeIcons[goalType] || Target;
   const isBadHabit = Boolean(goal.bad_habit);
 
-  // Check whether quantity was given / set
-  const hasQuantity = goal.target_value !== null &&
-    goal.target_value !== undefined &&
-    goal.target_value !== '' &&
-    !isNaN(Number(goal.target_value)) &&
-    Number(goal.target_value) > 0;
-
-  // Numeric tracking values
-  const currentVal = Number(goal.current_value) || 0;
-  const targetVal = hasQuantity ? Number(goal.target_value) : null;
-  const startVal = Number(goal.start_value) || 0;
+  const paceMetrics = computeGoalPaceMetrics(goal);
+  const {
+    hasQuantity,
+    currentVal,
+    targetVal,
+    isAhead,
+    daysLeft,
+    dailyNeeded,
+  } = paceMetrics;
   const unit = goal.unit || '';
-
-  // Pace calculations for Target goals (only when quantity is set)
-  const today = new Date();
-  const startDate = goal.start_date ? new Date(goal.start_date) : new Date();
-  const targetDate = goal.target_date ? new Date(goal.target_date) : new Date();
-
-  const totalTime = Math.max(1, targetDate.getTime() - startDate.getTime());
-  const elapsedTime = Math.max(0, today.getTime() - startDate.getTime());
-  const progressRatio = Math.min(1, Math.max(0, elapsedTime / totalTime));
-
-  const totalDiff = hasQuantity ? targetVal - startVal : 0;
-  const expectedPaceVal = hasQuantity ? startVal + (totalDiff * progressRatio) : 0;
-
-  const isAhead = hasQuantity && currentVal >= expectedPaceVal;
-  const daysLeft = Math.max(0, Math.ceil((targetDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)));
-  const remainingVal = hasQuantity ? Math.max(0, targetVal - currentVal) : 0;
-  const dailyNeeded = (hasQuantity && daysLeft > 0) ? (remainingVal / daysLeft).toFixed(1) : 0;
 
   const goalProgress = computeGoalProgress(goal, milestones);
   const pct = goalProgress.pct;

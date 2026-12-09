@@ -95,8 +95,8 @@ export default async function handler(req, res) {
       if (parsedCurrentVal < 0) {
         return res.status(400).json({ error: 'current_value cannot be negative' });
       }
-      if (parsedTargetVal !== null && parsedTargetVal <= 0) {
-        return res.status(400).json({ error: 'target_value must be greater than 0' });
+      if (parsedTargetVal !== null && (parsedTargetVal < 0 || (parsedTargetVal === 0 && parsedStartVal <= 0))) {
+        return res.status(400).json({ error: 'target_value must be positive unless starting higher than target' });
       }
 
       const rawPayload = {

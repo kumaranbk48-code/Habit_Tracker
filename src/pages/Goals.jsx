@@ -194,7 +194,7 @@ export default function Goals() {
     setFormLoading(true);
     try {
       const method = editing ? 'PUT' : 'POST';
-      const hasQty = form.target_value !== '' && form.target_value !== null && form.target_value !== undefined && !isNaN(Number(form.target_value)) && Number(form.target_value) > 0;
+      const hasQty = form.target_value !== '' && form.target_value !== null && form.target_value !== undefined && !isNaN(Number(form.target_value)) && (Number(form.target_value) > 0 || (Number(form.start_value) || 0) > Number(form.target_value));
       const cleanForm = {
         ...form,
         target_value: hasQty ? Number(form.target_value) : null,
