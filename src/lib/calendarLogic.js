@@ -1,11 +1,11 @@
 import {
   getHabitCreatedDateStr,
   getHabitArchivedDateStr as getSharedHabitArchivedDateStr,
+  isHabitScheduledOnDate as sharedIsHabitScheduledOnDate,
   calculateCappedPercent,
 } from './habitEligibility.js';
 
-const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const FULL_WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+export { sharedIsHabitScheduledOnDate as isHabitScheduledOnDate };
 
 /**
  * Safely extracts the local YYYY-MM-DD start date for a habit from start_date, created_at, or aliases.
@@ -16,55 +16,6 @@ export function getHabitStartDateStr(habit) {
 
 export function getHabitArchivedDateStr(habit) {
   return getSharedHabitArchivedDateStr(habit);
-}
-
-/**
- * Determines whether a habit is scheduled to run on a specific date.
- * Habits are NEVER scheduled on dates prior to their creation or after archive date.
- */
-export function isHabitScheduledOnDate(habit, dateStr) {
-  if (!habit || !dateStr) return false;
-
-  // A habit cannot be scheduled before it was created / started
-  const startDateStr = getHabitStartDateStr(habit);
-  if (startDateStr && dateStr < startDateStr) {
-    return false;
-  }
-
-  // Archived habits never appear after their archive date
-  const archivedDateStr = getHabitArchivedDateStr(habit);
-  if (archivedDateStr && dateStr > archivedDateStr) {
-    return false;
-  }
-
-  const d = new Date(dateStr + 'T00:00:00');
-  const dayIndex = d.getDay(); // 0 = Sun, 1 = Mon ...
-  const dayNameShort = WEEKDAY_NAMES[dayIndex];
-  const dayNameFull = FULL_WEEKDAY_NAMES[dayIndex];
-
-  // Custom days of week array check if defined
-  if (Array.isArray(habit.days_of_week) && habit.days_of_week.length > 0) {
-    const customDays = habit.days_of_week.map(day => String(day).toLowerCase());
-    return customDays.includes(dayNameShort.toLowerCase()) ||
-           customDays.includes(dayNameFull.toLowerCase()) ||
-           customDays.includes(String(dayIndex));
-  }
-
-  const freq = habit.target_frequency || 'Daily';
-
-  if (freq === 'Daily') return true;
-
-  if (freq === 'Weekly') {
-    // Default weekly habit schedule to Monday unless days_of_week specified
-    return dayIndex === 1;
-  }
-
-  if (freq === 'Monthly') {
-    // Default monthly habit schedule to the 1st of the month
-    return d.getDate() === 1;
-  }
-
-  return true;
 }
 
 /**
@@ -116,7 +67,7 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
 
   // 2. Future Dates
   if (isFuture) {
-    const scheduled = isHabitScheduledOnDate(habit, dateStr);
+    const scheduled = sharedIsHabitScheduledOnDate(habit, dateStr);
     return {
       type: 'FUTURE',
       symbol: '',
@@ -151,7 +102,7 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
     };
   }
 
-  const scheduled = isHabitScheduledOnDate(habit, dateStr);
+  const scheduled = sharedIsHabitScheduledOnDate(habit, dateStr);
   if (!scheduled) {
     return {
       type: 'NOT_SCHEDULED',
@@ -293,7 +244,7 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
         continue;
       }
 
-      if (isHabitScheduledOnDate(habit, dateStr)) {
+      if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
         const status = getCellStatus(habit, dateStr, log, todayStr);
         if (status.type === 'PAUSED' || status.type === 'NOT_CREATED' || status.type === 'ARCHIVED') {
@@ -339,7 +290,7 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
         return;
       }
 
-      if (isHabitScheduledOnDate(habit, dateStr)) {
+      if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
         const status = getCellStatus(habit, dateStr, log, todayStr);
         if (status.type !== 'PAUSED' && status.type !== 'NOT_CREATED' && status.type !== 'ARCHIVED') {

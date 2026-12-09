@@ -6,7 +6,7 @@ import {
   CheckCircle2, XCircle, Clock, Info
 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { calculateMonthlyAnalytics, isHabitScheduledOnDate, getHabitStartDateStr, getHabitArchivedDateStr } from '../lib/calendarLogic';
+import { calculateMonthlyAnalytics, getHabitStartDateStr } from '../lib/calendarLogic';
 import { isHabitEligibleOnDate } from '../lib/habitEligibility';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import HabizLoader from '../components/HabizLoader';
@@ -130,12 +130,13 @@ export default function CalendarPage() {
 
   // Habits scheduled on selected day (never display habits before creation, while paused, or after archive date)
   const habitsOnSelectedDay = useMemo(() => {
-    return habits.filter(h => {
-      if (!isHabitEligibleOnDate(h, selectedDayStr, { defaultCreatedToday: true, includePaused: false })) {
-        return false;
-      }
-      return isHabitScheduledOnDate(h, selectedDayStr);
-    });
+    return habits.filter((h) =>
+      isHabitEligibleOnDate(h, selectedDayStr, {
+        defaultCreatedToday: true,
+        includePaused: false,
+        respectSchedule: true,
+      })
+    );
   }, [habits, selectedDayStr]);
 
   const completedOnSelectedDayCount = useMemo(() => {

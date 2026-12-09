@@ -106,6 +106,70 @@ export function isHabitPaused(habit) {
   return Boolean(habit && habit.status === 'paused');
 }
 
+const SCHEDULE_WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SCHEDULE_WEEKDAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export function matchesHabitScheduleOnDate(habit, dateStr) {
+  if (!habit || !dateStr) return false;
+  const parts = String(dateStr).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return false;
+  const [y, m, dayOfMonth] = parts;
+  const dt = new Date(Date.UTC(y, m - 1, dayOfMonth));
+  const dayIndex = dt.getUTCDay();
+  const dayNameShort = SCHEDULE_WEEKDAY_SHORT[dayIndex].toLowerCase();
+  const dayNameFull = SCHEDULE_WEEKDAY_FULL[dayIndex].toLowerCase();
+
+  if (Array.isArray(habit.days_of_week) && habit.days_of_week.length > 0) {
+    const customDays = habit.days_of_week.map((day) => String(day).trim().toLowerCase());
+    return (
+      customDays.includes(dayNameShort) ||
+      customDays.includes(dayNameFull) ||
+      customDays.includes(String(dayIndex))
+    );
+  }
+
+  const freq = habit.target_frequency || 'Daily';
+  if (freq === 'Daily') return true;
+
+  if (freq === 'Weekly') {
+    const rawWeekday = habit.scheduled_weekday ?? habit.weekday ?? habit.day_of_week;
+    if (rawWeekday !== undefined && rawWeekday !== null && rawWeekday !== '') {
+      const normalized = String(rawWeekday).trim().toLowerCase();
+      return (
+        normalized === dayNameShort ||
+        normalized === dayNameFull ||
+        normalized === String(dayIndex)
+      );
+    }
+    // Default weekly schedule to Monday when no custom weekday is set
+    return dayIndex === 1;
+  }
+
+  if (freq === 'Monthly') {
+    const rawMonthDay = habit.day_of_month ?? habit.target_day ?? habit.monthly_day;
+    if (rawMonthDay !== undefined && rawMonthDay !== null && rawMonthDay !== '') {
+      const targetDay = Number(rawMonthDay);
+      if (Number.isFinite(targetDay) && targetDay >= 1 && targetDay <= 31) {
+        const lastDayOfMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const effectiveTarget = Math.min(targetDay, lastDayOfMonth);
+        return dayOfMonth === effectiveTarget;
+      }
+    }
+    // Default monthly schedule to the 1st of the month
+    return dayOfMonth === 1;
+  }
+
+  return true;
+}
+
+export function isHabitScheduledOnDate(habit, dateStr, options = {}) {
+  const { defaultCreatedToday = true, timeZone = null } = options || {};
+  if (!isHabitWithinDateBounds(habit, dateStr, { defaultCreatedToday, timeZone })) {
+    return false;
+  }
+  return matchesHabitScheduleOnDate(habit, dateStr);
+}
+
 export function calculateCappedPercent(completed, possible) {
   const numDone = Number(completed) || 0;
   const numPossible = Number(possible) || 0;
@@ -128,10 +192,15 @@ export function isHabitEligibleOnDate(habit, dateStr, options = {}) {
 
   const {
     includePaused = false,
+    respectSchedule = true,
     activeSeasonHabitIds = null,
   } = options || {};
 
   if (!includePaused && isHabitPaused(habit)) {
+    return false;
+  }
+
+  if (respectSchedule && !matchesHabitScheduleOnDate(habit, dateStr)) {
     return false;
   }
 
@@ -169,6 +238,7 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
     timeZone = null,
     defaultCreatedToday = false,
     includePaused = false,
+    respectSchedule = true,
     matchRowsWithoutDate = false,
     activeSeasonHabitIds = null,
   } = options || {};
@@ -178,15 +248,25 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
       timeZone,
       defaultCreatedToday,
       includePaused,
+      respectSchedule,
       activeSeasonHabitIds,
     })
   );
   const possible = eligibleHabits.length;
 
+  const eligibleHabitIds = new Set();
+  for (const h of eligibleHabits) {
+    if (h.id !== undefined && h.id !== null) {
+      eligibleHabitIds.add(h.id);
+    }
+  }
+
+  const habitById = new Map();
   const pausedHabitIds = new Set();
-  if (!includePaused) {
-    for (const h of habits || []) {
-      if (isHabitPaused(h) && h.id !== undefined && h.id !== null) {
+  for (const h of habits || []) {
+    if (h && h.id !== undefined && h.id !== null) {
+      habitById.set(h.id, h);
+      if (!includePaused && isHabitPaused(h)) {
         pausedHabitIds.add(h.id);
       }
     }
@@ -205,6 +285,11 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
 
     if (row.habit_id !== undefined && row.habit_id !== null) {
       if (!includePaused && pausedHabitIds.has(row.habit_id)) continue;
+      const habit = habitById.get(row.habit_id);
+      const isArchivedHabit = Boolean(habit?.archived_at);
+      if (!eligibleHabitIds.has(row.habit_id) && !isArchivedHabit) {
+        continue;
+      }
       completedHabitIds.add(row.habit_id);
     } else {
       anonymousCompleted += 1;
