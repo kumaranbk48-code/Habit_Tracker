@@ -378,8 +378,8 @@ object OfflineSyncLogic {
         nowMillis: Long,
         executor: HttpExecutor
     ): ReplayOutcome {
-        val sorted = sortOldestFirst(actions)
-        if (sorted.isEmpty()) {
+        val sortedAll = sortOldestFirst(actions)
+        if (sortedAll.isEmpty()) {
             return ReplayOutcome(
                 remainingActions = emptyList(),
                 uploadedItems = emptyList(),
@@ -391,7 +391,20 @@ object OfflineSyncLogic {
         }
         if (config.userId.isBlank() || config.apiBaseUrl.isBlank()) {
             return ReplayOutcome(
-                remainingActions = sorted,
+                remainingActions = sortedAll,
+                uploadedItems = emptyList(),
+                failedActions = emptyList(),
+                refreshedTokens = null,
+                shouldRetryLater = false,
+                authRefreshRejected = false
+            )
+        }
+
+        val sorted = sortedAll.filter { it.userId == config.userId }
+        val otherUsersActions = sortedAll.filter { it.userId != config.userId }
+        if (sorted.isEmpty()) {
+            return ReplayOutcome(
+                remainingActions = sortedAll,
                 uploadedItems = emptyList(),
                 failedActions = emptyList(),
                 refreshedTokens = null,
@@ -562,7 +575,7 @@ object OfflineSyncLogic {
         }
 
         return ReplayOutcome(
-            remainingActions = remaining,
+            remainingActions = sortOldestFirst(remaining + otherUsersActions),
             uploadedItems = uploaded,
             failedActions = failed,
             refreshedTokens = latestRefreshedTokens,

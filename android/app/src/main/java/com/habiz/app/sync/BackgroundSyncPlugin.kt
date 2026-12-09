@@ -117,7 +117,7 @@ class BackgroundSyncPlugin : Plugin() {
                 return
             }
 
-            SyncStorage.saveSyncConfig(
+            val hasPendingForUser = SyncStorage.saveSyncConfig(
                 context,
                 SyncConfig(
                     userId = userId,
@@ -131,8 +131,10 @@ class BackgroundSyncPlugin : Plugin() {
             )
 
             SyncScheduler.ensurePeriodicSyncScheduled(context)
-            if (SyncStorage.readPendingActions(context).isNotEmpty()) {
+            if (hasPendingForUser) {
                 SyncScheduler.enqueueImmediateSync(context)
+            } else {
+                SyncScheduler.cancelImmediateSync(context)
             }
 
             val ret = JSObject()

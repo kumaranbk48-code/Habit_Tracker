@@ -30,14 +30,14 @@ class OfflineSyncWorker(
     override fun doWork(): Result {
         synchronized(workerLock) {
             val snapshot = SyncStorage.readWorkerSnapshot(applicationContext)
-            val actions = snapshot.actions
-            if (actions.isEmpty()) {
+            val config = snapshot.config
+            if (config == null || config.userId.isBlank() || config.apiBaseUrl.isBlank()) {
+                Log.i(TAG, "No active sync configuration; leaving ${snapshot.actions.size} action(s) pending.")
                 return Result.success()
             }
 
-            val config = snapshot.config
-            if (config == null || config.userId.isBlank() || config.apiBaseUrl.isBlank()) {
-                Log.i(TAG, "No active sync configuration; leaving ${actions.size} action(s) pending.")
+            val actions = snapshot.actions.filter { it.userId == config.userId }
+            if (actions.isEmpty()) {
                 return Result.success()
             }
 

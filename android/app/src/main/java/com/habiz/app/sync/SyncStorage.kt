@@ -35,6 +35,12 @@ object SyncStorage {
         context: Context,
         userId: String,
         actions: List<MirroredAction>
+    ): SavePendingOutcome = savePendingActions(getPrefs(context), userId, actions)
+
+    internal fun savePendingActions(
+        prefs: SharedPreferences,
+        userId: String,
+        actions: List<MirroredAction>
     ): SavePendingOutcome {
         val cleanUserId = userId.trim()
         val capped = OfflineSyncLogic.sortOldestFirst(
@@ -42,7 +48,6 @@ object SyncStorage {
         ).take(OfflineSyncLogic.MAX_ACTIONS_SNAPSHOT)
 
         synchronized(storageLock) {
-            val prefs = getPrefs(context)
             val prevActions = readPendingActionsLocked(prefs)
             val prevByKey = HashMap<String, MirroredAction>(prevActions.size)
             for (prev in prevActions) {
@@ -71,29 +76,60 @@ object SyncStorage {
         }
     }
 
-    fun readPendingActions(context: Context): List<MirroredAction> {
+    fun readPendingActions(context: Context): List<MirroredAction> = readPendingActions(getPrefs(context))
+
+    internal fun readPendingActions(prefs: SharedPreferences): List<MirroredAction> {
         synchronized(storageLock) {
-            return readPendingActionsLocked(getPrefs(context))
+            return readPendingActionsLocked(prefs)
         }
     }
 
-    fun saveSyncConfig(context: Context, config: SyncConfig) {
+    /**
+     * Saves active sync configuration. If the authenticated user changed relative to the stored
+     * snapshot user or previous config user, drops mirrored pending actions and sync results in
+     * the same locked write before any sync work is scheduled.
+     *
+     * @return true when there is at least one pending action belonging to [config.userId].
+     */
+    fun saveSyncConfig(context: Context, config: SyncConfig): Boolean = saveSyncConfig(getPrefs(context), config)
+
+    internal fun saveSyncConfig(prefs: SharedPreferences, config: SyncConfig): Boolean {
         synchronized(storageLock) {
-            val prefs = getPrefs(context)
-            val serialized = serializeConfig(config)
-            prefs.edit().putString(KEY_SYNC_CONFIG, serialized).apply()
+            val previousConfigUserId = readSyncConfigLocked(prefs)?.userId.orEmpty()
+            val storedSnapshotUserId = prefs.getString(KEY_SNAPSHOT_USER_ID, "").orEmpty()
+            val userChanged =
+                (previousConfigUserId.isNotEmpty() && previousConfigUserId != config.userId) ||
+                (storedSnapshotUserId.isNotEmpty() && storedSnapshotUserId != config.userId)
+
+            val editor = prefs.edit().putString(KEY_SYNC_CONFIG, serializeConfig(config))
+            val hasPendingForUser = if (userChanged) {
+                editor
+                    .remove(KEY_PENDING_ACTIONS)
+                    .remove(KEY_SNAPSHOT_USER_ID)
+                    .remove(KEY_SYNC_RESULTS)
+                false
+            } else {
+                readPendingActionsLocked(prefs).any { it.userId == config.userId }
+            }
+            editor.apply()
+            return hasPendingForUser
         }
     }
 
-    fun readSyncConfig(context: Context): SyncConfig? {
+    fun readSyncConfig(context: Context): SyncConfig? = readSyncConfig(getPrefs(context))
+
+    internal fun readSyncConfig(prefs: SharedPreferences): SyncConfig? {
         synchronized(storageLock) {
-            return readSyncConfigLocked(getPrefs(context))
+            return readSyncConfigLocked(prefs)
         }
     }
 
-    fun clearSyncConfig(context: Context, clearQueue: Boolean) {
+    fun clearSyncConfig(context: Context, clearQueue: Boolean) =
+        clearSyncConfig(getPrefs(context), clearQueue)
+
+    internal fun clearSyncConfig(prefs: SharedPreferences, clearQueue: Boolean) {
         synchronized(storageLock) {
-            val editor = getPrefs(context).edit()
+            val editor = prefs.edit()
                 .remove(KEY_SYNC_CONFIG)
                 .remove(KEY_SYNC_RESULTS)
             if (clearQueue) {
@@ -104,25 +140,29 @@ object SyncStorage {
         }
     }
 
-    fun readWorkerSnapshot(context: Context): WorkerSnapshot {
+    fun readWorkerSnapshot(context: Context): WorkerSnapshot = readWorkerSnapshot(getPrefs(context))
+
+    internal fun readWorkerSnapshot(prefs: SharedPreferences): WorkerSnapshot {
         synchronized(storageLock) {
-            val prefs = getPrefs(context)
             val config = readSyncConfigLocked(prefs)
             val actions = readPendingActionsLocked(prefs)
             return WorkerSnapshot(config = config, actions = actions)
         }
     }
 
-    fun peekRefreshedTokens(context: Context): RefreshedTokens? {
+    fun peekRefreshedTokens(context: Context): RefreshedTokens? = peekRefreshedTokens(getPrefs(context))
+
+    internal fun peekRefreshedTokens(prefs: SharedPreferences): RefreshedTokens? {
         synchronized(storageLock) {
-            val results = readSyncResultsLocked(getPrefs(context))
+            val results = readSyncResultsLocked(prefs)
             return results.refreshedTokens
         }
     }
 
-    fun drainSyncResults(context: Context): SyncResults {
+    fun drainSyncResults(context: Context): SyncResults = drainSyncResults(getPrefs(context))
+
+    internal fun drainSyncResults(prefs: SharedPreferences): SyncResults {
         synchronized(storageLock) {
-            val prefs = getPrefs(context)
             val results = readSyncResultsLocked(prefs)
             prefs.edit().remove(KEY_SYNC_RESULTS).apply()
             return results
@@ -134,9 +174,15 @@ object SyncStorage {
         startedConfig: SyncConfig,
         processedSnapshot: List<MirroredAction>,
         outcome: ReplayOutcome
+    ) = applyWorkerOutcome(getPrefs(context), startedConfig, processedSnapshot, outcome)
+
+    internal fun applyWorkerOutcome(
+        prefs: SharedPreferences,
+        startedConfig: SyncConfig,
+        processedSnapshot: List<MirroredAction>,
+        outcome: ReplayOutcome
     ) {
         synchronized(storageLock) {
-            val prefs = getPrefs(context)
             val liveConfig = readSyncConfigLocked(prefs)
             // If user signed out or switched account while worker was running, do not overwrite.
             if (liveConfig == null || liveConfig.userId != startedConfig.userId) {

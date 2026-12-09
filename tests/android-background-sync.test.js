@@ -532,4 +532,27 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
     assert.match(authCtxSrc, /mirrorSyncConfig/);
     assert.match(authCtxSrc, /clearMirroredSyncConfig/);
   });
+
+  await t.test('FIX 1: worker filters actions by config userId and saveSyncConfig clears prior user before immediate enqueue', () => {
+    const workerSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/OfflineSyncWorker.kt'),
+      'utf8'
+    );
+    const pluginSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/BackgroundSyncPlugin.kt'),
+      'utf8'
+    );
+    const storageSrc = fs.readFileSync(
+      path.join(ROOT, 'android/app/src/main/java/com/habiz/app/sync/SyncStorage.kt'),
+      'utf8'
+    );
+    assert.match(workerSrc, /snapshot\.actions\.filter\s*\{\s*it\.userId\s*==\s*config\.userId\s*\}/);
+    assert.match(storageSrc, /userChanged/);
+    const setSyncConfigBody = pluginSrc.slice(pluginSrc.indexOf('fun setSyncConfig('));
+    assert.ok(
+      setSyncConfigBody.indexOf('SyncStorage.saveSyncConfig(') !== -1 &&
+      setSyncConfigBody.indexOf('SyncStorage.saveSyncConfig(') < setSyncConfigBody.indexOf('enqueueImmediateSync('),
+      'setSyncConfig must run user-switch check in SyncStorage.saveSyncConfig before enqueueImmediateSync'
+    );
+  });
 });

@@ -1,11 +1,69 @@
 package com.habiz.app.sync
 
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private class InMemorySharedPreferences : SharedPreferences {
+    private val store = LinkedHashMap<String, Any?>()
+
+    override fun getAll(): MutableMap<String, *> = LinkedHashMap(store)
+    override fun getString(key: String?, defValue: String?): String? =
+        if (key != null && store.containsKey(key)) store[key] as? String ?: defValue else defValue
+
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        if (key != null && store.containsKey(key)) (store[key] as? Set<String>)?.toMutableSet() ?: defValues else defValues
+
+    override fun getInt(key: String?, defValue: Int): Int = (store[key] as? Int) ?: defValue
+    override fun getLong(key: String?, defValue: Long): Long = (store[key] as? Long) ?: defValue
+    override fun getFloat(key: String?, defValue: Float): Float = (store[key] as? Float) ?: defValue
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = (store[key] as? Boolean) ?: defValue
+    override fun contains(key: String?): Boolean = key != null && store.containsKey(key)
+
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+        private val pending = LinkedHashMap<String, Any?>()
+        private val removals = LinkedHashSet<String>()
+        private var clearAll = false
+
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+            if (key != null) {
+                if (value == null) removals.add(key) else pending[key] = value
+            }
+            return this
+        }
+
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+            if (key != null) pending[key] = values?.toSet()
+            return this
+        }
+
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor { if (key != null) pending[key] = value; return this }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor { if (key != null) pending[key] = value; return this }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor { if (key != null) pending[key] = value; return this }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor { if (key != null) pending[key] = value; return this }
+        override fun remove(key: String?): SharedPreferences.Editor { if (key != null) removals.add(key); return this }
+        override fun clear(): SharedPreferences.Editor { clearAll = true; return this }
+
+        override fun commit(): Boolean {
+            apply()
+            return true
+        }
+
+        override fun apply() {
+            if (clearAll) store.clear()
+            for (k in removals) store.remove(k)
+            for ((k, v) in pending) store[k] = v
+        }
+    }
+
+    override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+    override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) {}
+}
 
 class OfflineSyncLogicTest {
 
@@ -360,5 +418,75 @@ class OfflineSyncLogicTest {
         )
         val mergedResults = OfflineSyncLogic.mergeSyncResults(existing, outcome)
         assertEquals(listOf("k0", "k1"), mergedResults.uploadedKeys)
+    }
+
+    @Test
+    fun testFix1WorkerFiltersToCurrentUserOnlyAndPreservesOtherUsers() {
+        val userAAction = MirroredAction(
+            id = "a-userA",
+            userId = "user-A",
+            actionType = "TRACK_HABIT",
+            payload = mapOf("habit_id" to "hab-a", "completion_date" to "2026-12-08", "status" to true),
+            idempotencyKey = "user-A:TRACK_HABIT:hab-a:2026-12-08",
+            createdAt = "2026-12-08T08:00:00Z"
+        )
+        val userBConfig = baseConfig.copy(userId = "user-B")
+        var httpCalls = 0
+        val outcomeOnlyA = OfflineSyncLogic.replayActions(
+            actions = listOf(userAAction),
+            config = userBConfig,
+            timezoneId = "UTC",
+            nowMillis = 1_750_000_000_000L
+        ) { _, _, _, _ ->
+            httpCalls++
+            HttpResult.Response(200, "{}")
+        }
+
+        assertEquals("Queue of user A + config of user B must make zero HTTP calls", 0, httpCalls)
+        assertEquals(1, outcomeOnlyA.remainingActions.size)
+        assertEquals("user-A", outcomeOnlyA.remainingActions[0].userId)
+        assertEquals(0, outcomeOnlyA.uploadedItems.size)
+    }
+
+    @Test
+    fun testFix1SwitchingSyncConfigFromUserAToUserBClearsUserAMirroredQueueAndResults() {
+        val prefs = InMemorySharedPreferences()
+        val actionA = MirroredAction(
+            id = "a-userA",
+            userId = "user-A",
+            actionType = "TRACK_HABIT",
+            payload = mapOf("habit_id" to "hab-a", "completion_date" to "2026-12-08", "status" to true),
+            idempotencyKey = "user-A:TRACK_HABIT:hab-a:2026-12-08",
+            createdAt = "2026-12-08T08:00:00Z"
+        )
+        val configA = baseConfig.copy(userId = "user-A")
+        assertFalse(SyncStorage.saveSyncConfig(prefs, configA))
+        SyncStorage.savePendingActions(prefs, "user-A", listOf(actionA))
+        assertEquals(1, SyncStorage.readPendingActions(prefs).size)
+
+        // Simulate existing result for user A before switch
+        SyncStorage.applyWorkerOutcome(
+            prefs = prefs,
+            startedConfig = configA,
+            processedSnapshot = listOf(actionA),
+            outcome = ReplayOutcome(
+                remainingActions = emptyList(),
+                uploadedItems = listOf(UploadedActionRecord("k-a", "a-userA", "TRACK_HABIT", 1000L)),
+                failedActions = emptyList(),
+                refreshedTokens = RefreshedTokens("user-A", "tok-a", "ref-a", 9999L),
+                shouldRetryLater = false,
+                authRefreshRejected = false
+            )
+        )
+
+        // Switching config from A -> B must drop A's mirrored queue & results in the same write
+        val configB = baseConfig.copy(userId = "user-B")
+        val hasPendingForB = SyncStorage.saveSyncConfig(prefs, configB)
+        assertFalse("Switching from A to B must return false (no pending actions for B)", hasPendingForB)
+        assertEquals("User A mirrored queue must be cleared when switching to B", 0, SyncStorage.readPendingActions(prefs).size)
+        val drainedAfterSwitch = SyncStorage.drainSyncResults(prefs)
+        assertEquals(0, drainedAfterSwitch.uploadedKeys.size)
+        assertNull(drainedAfterSwitch.refreshedTokens)
+        assertEquals("user-B", SyncStorage.readSyncConfig(prefs)?.userId)
     }
 }
