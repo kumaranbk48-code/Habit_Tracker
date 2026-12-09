@@ -220,6 +220,26 @@ class BackgroundSyncPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun getReplayLeaseStatus(call: PluginCall) {
+        try {
+            val now = System.currentTimeMillis()
+            val lease = SyncStorage.readReplayLease(context)
+            val isHeld = lease != null && lease.owner.isNotEmpty() && lease.expiresAtMillis > now
+            val ret = JSObject().apply {
+                put("owner", lease?.owner ?: "")
+                put("expiresAtMillis", lease?.expiresAtMillis ?: 0L)
+                put("isHeld", isHeld)
+                put("isHeldByWorker", isHeld && lease?.owner == OfflineSyncLogic.OWNER_WORKER)
+                put("isHeldByJs", isHeld && lease?.owner == OfflineSyncLogic.OWNER_JS)
+            }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            Log.e(TAG, "getReplayLeaseStatus failed: ${e.message}")
+            call.reject("Failed to read replay lease status: ${e.message}")
+        }
+    }
+
+    @PluginMethod
     fun removeRecentlyUploadedKeys(call: PluginCall) {
         try {
             val keysArr = call.getArray("keys")

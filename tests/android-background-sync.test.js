@@ -20,9 +20,13 @@ import {
   patchStoredSupabaseSession,
   acquireNativeReplayLease,
   releaseNativeReplayLease,
+  shouldAdoptWorkerTokens,
+  readStoredSupabaseSession,
+  waitForWorkerLeaseToFinish,
   __setBackgroundSyncTestOverrides,
   __resetBackgroundSyncStateForTests,
 } from '../src/lib/backgroundSync.js';
+import { createNativeAuthStorage } from '../src/lib/supabase.js';
 import {
   syncOfflineQueue,
   __resetSyncStateForTests,
@@ -713,5 +717,111 @@ test('Android Background Sync: native mirroring, reconciliation, token adoption 
       windowObj: globalThis.window,
     });
     assert.equal(removedKeyCalls.length, 0);
+  });
+
+  await t.test('FIX 4: skips older worker tokens, adopts strictly newer worker tokens, and blocks auth storage while worker lease active', async () => {
+    const storage = createMemoryStorage({
+      'sb-proj-auth-token': JSON.stringify({
+        access_token: 'js-current-access',
+        refresh_token: 'js-current-refresh',
+        expires_at: 2000000000,
+        user: { id: 'u-f4' },
+      }),
+    });
+    globalThis.window = { localStorage: storage, dispatchEvent: () => {} };
+    Capacitor.isNativePlatform = () => true;
+
+    // 1. Worker tokens older than stored JS session are NOT adopted
+    assert.equal(
+      shouldAdoptWorkerTokens(
+        { userId: 'u-f4', accessToken: 'old-w', refreshToken: 'old-r', expiresAt: 1500000000 },
+        JSON.parse(storage.getItem('sb-proj-auth-token'))
+      ),
+      false
+    );
+    let setSessionCalls = 0;
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        drainSyncResults: async () => ({
+          uploadedKeys: [],
+          uploadedItems: [],
+          failedActions: [],
+          refreshedTokens: {
+            userId: 'u-f4',
+            accessToken: 'older-worker-access',
+            refreshToken: 'older-worker-refresh',
+            expiresAt: 1500000000,
+          },
+        }),
+      },
+    });
+    const skipRes = await reconcileBackgroundSync({
+      supabaseClient: { auth: { setSession: async () => { setSessionCalls++; } } },
+      storage,
+      windowObj: globalThis.window,
+    });
+    assert.equal(skipRes.adoptedTokens, false);
+    assert.equal(setSessionCalls, 0);
+    assert.equal(JSON.parse(storage.getItem('sb-proj-auth-token')).refresh_token, 'js-current-refresh');
+
+    // 2. Worker tokens strictly newer ARE adopted
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        drainSyncResults: async () => ({
+          uploadedKeys: [],
+          uploadedItems: [],
+          failedActions: [],
+          refreshedTokens: {
+            userId: 'u-f4',
+            accessToken: 'newer-worker-access',
+            refreshToken: 'newer-worker-refresh',
+            expiresAt: 2500000000,
+          },
+        }),
+      },
+    });
+    const adoptRes = await reconcileBackgroundSync({
+      supabaseClient: { auth: { setSession: async () => { setSessionCalls++; } } },
+      storage,
+      windowObj: globalThis.window,
+    });
+    assert.equal(adoptRes.adoptedTokens, true);
+    assert.equal(setSessionCalls, 1);
+    assert.equal(readStoredSupabaseSession(storage).refresh_token, 'newer-worker-refresh');
+
+    // 3. createNativeAuthStorage.getItem waits for worker lease to finish before peeking & patching
+    let pollCount = 0;
+    let peekCalledAfterRelease = false;
+    __setBackgroundSyncTestOverrides({
+      isNative: true,
+      plugin: {
+        getReplayLeaseStatus: async () => {
+          pollCount++;
+          return { isHeldByWorker: pollCount < 3, owner: pollCount < 3 ? 'worker' : '' };
+        },
+        peekRefreshedTokens: async () => {
+          peekCalledAfterRelease = pollCount >= 3;
+          return {
+            refreshedTokens: {
+              userId: 'u-f4',
+              accessToken: 'newest-after-wait-access',
+              refreshToken: 'newest-after-wait-refresh',
+              expiresAt: 2900000000,
+            },
+          };
+        },
+      },
+    });
+
+    const customStorage = createNativeAuthStorage({
+      storage,
+      waitForWorkerLeaseToFinish: () =>
+        waitForWorkerLeaseToFinish({ timeoutMs: 2000, pollIntervalMs: 15 }),
+    });
+    const rawSession = await customStorage.getItem('sb-proj-auth-token');
+    assert.equal(peekCalledAfterRelease, true, 'Must wait for worker lease release before peeking tokens');
+    assert.equal(JSON.parse(rawSession).refresh_token, 'newest-after-wait-refresh');
   });
 });

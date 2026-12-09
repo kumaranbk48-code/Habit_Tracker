@@ -111,7 +111,8 @@ object SyncStorage {
 
     internal fun saveSyncConfig(prefs: SharedPreferences, config: SyncConfig): Boolean {
         synchronized(storageLock) {
-            val previousConfigUserId = readSyncConfigLocked(prefs)?.userId.orEmpty()
+            val previousConfig = readSyncConfigLocked(prefs)
+            val previousConfigUserId = previousConfig?.userId.orEmpty()
             val storedSnapshotUserId = prefs.getString(KEY_SNAPSHOT_USER_ID, "").orEmpty()
             val userChanged =
                 (previousConfigUserId.isNotEmpty() && previousConfigUserId != config.userId) ||
@@ -126,6 +127,16 @@ object SyncStorage {
                     .remove(KEY_RECENTLY_UPLOADED)
                 false
             } else {
+                // If JS mirrored a newer refresh token for the same user, drop any stale worker refreshedTokens
+                if (previousConfig != null && config.refreshToken.isNotEmpty() && previousConfig.refreshToken != config.refreshToken) {
+                    val existingResults = readSyncResultsLocked(prefs)
+                    if (existingResults.refreshedTokens != null) {
+                        editor.putString(
+                            KEY_SYNC_RESULTS,
+                            serializeSyncResults(existingResults.copy(refreshedTokens = null))
+                        )
+                    }
+                }
                 readPendingActionsLocked(prefs).any { it.userId == config.userId }
             }
             editor.apply()
@@ -217,7 +228,12 @@ object SyncStorage {
             )
 
             val existingResults = readSyncResultsLocked(prefs)
-            val mergedResults = OfflineSyncLogic.mergeSyncResults(existingResults, outcome)
+            val tokensStillMatch = liveConfig.refreshToken == startedConfig.refreshToken
+            val mergedResults = OfflineSyncLogic.mergeSyncResults(
+                existing = existingResults,
+                outcome = outcome,
+                allowRefreshedTokens = tokensStillMatch
+            )
             val uploadedNow = outcome.uploadedItems.map { it.idempotencyKey }
             val updatedRecent = OfflineSyncLogic.recordRecentlyUploaded(
                 existing = readRecentlyUploadedLocked(prefs),
@@ -232,7 +248,7 @@ object SyncStorage {
 
             // Only update mirrored tokens if JS hasn't already written a newer refresh token
             val refreshed = outcome.refreshedTokens
-            if (refreshed != null && liveConfig.refreshToken == startedConfig.refreshToken) {
+            if (refreshed != null && tokensStillMatch) {
                 val updatedConfig = liveConfig.copy(
                     accessToken = refreshed.accessToken,
                     refreshToken = refreshed.refreshToken,
@@ -427,6 +443,9 @@ object SyncStorage {
                 },
                 onItemCompleted = {
                     renewReplayLease(prefs, OfflineSyncLogic.OWNER_WORKER, OfflineSyncLogic.WORKER_LEASE_DURATION_MS, nowMillisProvider())
+                },
+                readLiveConfig = {
+                    readSyncConfig(prefs)
                 },
                 executor = executor
             )

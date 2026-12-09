@@ -623,4 +623,77 @@ class OfflineSyncLogicTest {
         assertEquals(0, SyncStorage.readPendingActions(prefs).size)
         assertEquals(0, SyncStorage.readRecentlyUploadedEntries(prefs, now + 5000L).size)
     }
+
+    @Test
+    fun testFix4RefreshTokenMismatchSkipsWorkerRefreshAndUsesMirroredNewConfig() {
+        val prefs = InMemorySharedPreferences()
+        val now = 1_750_000_000_000L
+        val a1 = MirroredAction("a1", "user-123", "TRACK_HABIT", mapOf("habit_id" to "h1", "completion_date" to "2026-12-08", "status" to true), "k-1", "2026-12-08T08:00:00Z")
+
+        val startedConfig = baseConfig.copy(accessToken = "old-access", refreshToken = "old-refresh", expiresAt = 1000L)
+        SyncStorage.saveSyncConfig(prefs, startedConfig)
+        SyncStorage.savePendingActions(prefs, "user-123", listOf(a1), now)
+
+        var refreshEndpointCalled = false
+        val usedAuthHeaders = ArrayList<String>()
+        val result = SyncStorage.executeWorkerCycle(prefs, "UTC", { now }) { url, _, headers, _ ->
+            if (url.contains("/auth/v1/token")) {
+                refreshEndpointCalled = true
+                return@executeWorkerCycle HttpResult.Response(200, "{}")
+            }
+            val auth = headers["Authorization"]!!
+            usedAuthHeaders.add(auth)
+            if (auth == "Bearer old-access") {
+                // While worker started with old-access, JS already refreshed and mirrored new-js-access/refresh
+                SyncStorage.saveSyncConfig(
+                    prefs,
+                    startedConfig.copy(
+                        accessToken = "new-js-access",
+                        refreshToken = "new-js-refresh",
+                        expiresAt = 9999999999L
+                    )
+                )
+                HttpResult.Response(401, """{"error":"Expired"}""")
+            } else {
+                HttpResult.Response(200, """{"ok":true}""")
+            }
+        }
+
+        assertFalse("Worker must NOT call refresh endpoint when mirrored refreshToken changed", refreshEndpointCalled)
+        assertEquals(listOf("Bearer old-access", "Bearer new-js-access"), usedAuthHeaders)
+        assertEquals(listOf("k-1"), result.outcome.uploadedItems.map { it.idempotencyKey })
+        assertNull(result.outcome.refreshedTokens)
+        assertEquals("new-js-refresh", SyncStorage.readSyncConfig(prefs)?.refreshToken)
+    }
+
+    @Test
+    fun testFix4ApplyWorkerOutcomeDropsWorkerTokensIfJsAlreadyMirroredNewerRefreshToken() {
+        val prefs = InMemorySharedPreferences()
+        val now = 1_750_000_000_000L
+        val startedConfig = baseConfig.copy(accessToken = "old-access", refreshToken = "old-refresh", expiresAt = 1000L)
+        val jsNewerConfig = baseConfig.copy(accessToken = "js-new-access", refreshToken = "js-new-refresh", expiresAt = 9999999999L)
+        SyncStorage.saveSyncConfig(prefs, jsNewerConfig)
+
+        val workerOutcome = ReplayOutcome(
+            remainingActions = emptyList(),
+            uploadedItems = listOf(UploadedActionRecord("k-done", "a1", "TRACK_HABIT", now)),
+            failedActions = emptyList(),
+            refreshedTokens = RefreshedTokens("user-123", "worker-access", "worker-refresh", 5000L),
+            shouldRetryLater = false,
+            authRefreshRejected = false
+        )
+
+        SyncStorage.applyWorkerOutcome(
+            prefs = prefs,
+            startedConfig = startedConfig,
+            processedSnapshot = emptyList(),
+            outcome = workerOutcome,
+            nowMillis = now
+        )
+
+        val drained = SyncStorage.drainSyncResults(prefs)
+        assertEquals("Uploaded keys must still be preserved", listOf("k-done"), drained.uploadedKeys)
+        assertNull("Worker tokens must be dropped when liveConfig.refreshToken != startedConfig.refreshToken", drained.refreshedTokens)
+        assertEquals("js-new-refresh", SyncStorage.readSyncConfig(prefs)?.refreshToken)
+    }
 }

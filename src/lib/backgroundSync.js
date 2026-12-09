@@ -60,6 +60,86 @@ export function resolveSupabaseConfig(env = import.meta?.env) {
   };
 }
 
+function parseJwtExpSeconds(token) {
+  if (!token || typeof token !== 'string') return 0;
+  const parts = token.split('.');
+  if (parts.length !== 3) return 0;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const jsonStr =
+      typeof atob === 'function'
+        ? atob(pad)
+        : typeof globalThis?.Buffer !== 'undefined'
+          ? globalThis.Buffer.from(pad, 'base64').toString('utf8')
+          : '';
+    if (!jsonStr) return 0;
+    const payload = JSON.parse(jsonStr);
+    return Number(payload?.exp) > 0 ? Number(payload.exp) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function normalizeExpiresAtSec(rawExpiresAt, accessToken = null) {
+  const num = Number(rawExpiresAt || 0);
+  if (Number.isFinite(num) && num > 0) {
+    return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+  }
+  return parseJwtExpSeconds(accessToken);
+}
+
+/**
+ * Reads the currently stored Supabase auth token JSON object from storage.
+ */
+export function readStoredSupabaseSession(storageOverride) {
+  const storage = safeLocalStorage(storageOverride);
+  if (!storage || typeof storage.length !== 'number' || typeof storage.key !== 'function') {
+    return null;
+  }
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith('sb-') || !key.endsWith('-auth-token')) continue;
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Decides whether worker-refreshed tokens are strictly newer than the stored JS session
+ * so JS never overwrites a newer active session with older worker tokens.
+ */
+export function shouldAdoptWorkerTokens(refreshedTokens, storedSession) {
+  if (!refreshedTokens?.accessToken || !refreshedTokens?.refreshToken) {
+    return false;
+  }
+  if (
+    refreshedTokens.userId &&
+    storedSession?.user?.id &&
+    refreshedTokens.userId !== storedSession.user.id
+  ) {
+    return false;
+  }
+  if (!storedSession || !storedSession.access_token) {
+    return true;
+  }
+  const workerExp = normalizeExpiresAtSec(refreshedTokens.expiresAt, refreshedTokens.accessToken);
+  const storedExp = normalizeExpiresAtSec(storedSession.expires_at, storedSession.access_token);
+  if (storedExp > 0) {
+    return workerExp > storedExp;
+  }
+  return workerExp > 0 || refreshedTokens.accessToken !== storedSession.access_token;
+}
+
 /**
  * Patches the Supabase auth token JSON in localStorage when background sync rotated
  * the refresh token while the app was closed, preventing stale-token refresh errors.
@@ -237,6 +317,53 @@ export async function releaseNativeReplayLease({ isNativeOverride, plugin } = {}
   }
 }
 
+/**
+ * Waits up to [timeoutMs] (default 5s) when the native worker currently holds the replay lease,
+ * preventing JS auto-refresh from racing with an active worker token refresh.
+ */
+export async function waitForWorkerLeaseToFinish({
+  timeoutMs = 5000,
+  pollIntervalMs = 200,
+  isNativeOverride,
+  plugin,
+  getLeaseStatusFn,
+} = {}) {
+  if (!isNativeBackgroundSyncEnabled(isNativeOverride)) {
+    return { waited: false, timedOut: false };
+  }
+  const readStatus = async () => {
+    if (typeof getLeaseStatusFn === 'function') {
+      return await getLeaseStatusFn();
+    }
+    const activePlugin = getActivePlugin(plugin);
+    if (typeof activePlugin?.getReplayLeaseStatus !== 'function') {
+      return null;
+    }
+    return await activePlugin.getReplayLeaseStatus();
+  };
+
+  let waited = false;
+  const started = Date.now();
+  try {
+    while (true) {
+      const status = await readStatus();
+      const heldByWorker = Boolean(
+        status && (status.isHeldByWorker === true || (status.isHeld === true && status.owner === 'worker'))
+      );
+      if (!heldByWorker) {
+        return { waited, timedOut: false };
+      }
+      if (Date.now() - started >= timeoutMs) {
+        return { waited, timedOut: true };
+      }
+      waited = true;
+      await new Promise((r) => setTimeout(r, Math.min(pollIntervalMs, Math.max(10, timeoutMs - (Date.now() - started)))));
+    }
+  } catch {
+    return { waited, timedOut: false };
+  }
+}
+
 async function runReconciliation({
   supabaseClient = null,
   reconcileQueueFn = null,
@@ -272,7 +399,8 @@ async function runReconciliation({
   const refreshedTokens = drained?.refreshedTokens || null;
 
   let adoptedTokens = false;
-  if (refreshedTokens?.accessToken && refreshedTokens?.refreshToken) {
+  const storedSession = readStoredSupabaseSession(storage);
+  if (shouldAdoptWorkerTokens(refreshedTokens, storedSession)) {
     patchStoredSupabaseSession(refreshedTokens, storage);
     if (supabaseClient?.auth && typeof supabaseClient.auth.setSession === 'function') {
       try {

@@ -482,6 +482,7 @@ object OfflineSyncLogic {
         hasLease = { true },
         isActionStillPending = { true },
         onItemCompleted = {},
+        readLiveConfig = { config },
         executor = executor
     )
 
@@ -493,6 +494,7 @@ object OfflineSyncLogic {
         hasLease: () -> Boolean = { true },
         isActionStillPending: (MirroredAction) -> Boolean = { true },
         onItemCompleted: () -> Unit = {},
+        readLiveConfig: () -> SyncConfig? = { config },
         executor: HttpExecutor
     ): ReplayOutcome {
         val sortedAll = sortOldestFirst(actions)
@@ -586,71 +588,101 @@ object OfflineSyncLogic {
             var result = executor.execute(spec.url, spec.method, spec.headers, spec.bodyJson)
 
             if (result is HttpResult.Response && result.status == 401) {
-                if (hasAttemptedRefresh) {
+                if (!hasLease()) {
                     remaining.addAll(sorted.subList(i, sorted.size))
-                    authRefreshRejected = true
+                    shouldRetryLater = true
                     break
                 }
-                hasAttemptedRefresh = true
-                val refreshConfig = config.copy(
-                    accessToken = currentAccessToken,
-                    refreshToken = currentRefreshToken,
-                    expiresAt = currentExpiresAt
-                )
-                val refreshSpec = buildRefreshTokenRequest(refreshConfig)
-                if (refreshSpec == null) {
+
+                // Re-read mirrored config right before calling refresh endpoint: if JS already mirrored
+                // a newer refresh token, switch to that session instead of double-refreshing.
+                val liveConfigNow = readLiveConfig()
+                if (liveConfigNow == null || liveConfigNow.userId != config.userId) {
                     remaining.addAll(sorted.subList(i, sorted.size))
                     authRefreshRejected = true
                     break
                 }
 
-                val refreshResult = executor.execute(
-                    refreshSpec.url,
-                    refreshSpec.method,
-                    refreshSpec.headers,
-                    refreshSpec.bodyJson
-                )
-                when (refreshResult) {
-                    is HttpResult.NetworkError -> {
+                if (liveConfigNow.refreshToken != currentRefreshToken && liveConfigNow.accessToken.isNotBlank()) {
+                    currentAccessToken = liveConfigNow.accessToken
+                    currentRefreshToken = liveConfigNow.refreshToken
+                    if (liveConfigNow.expiresAt > 0L) {
+                        currentExpiresAt = liveConfigNow.expiresAt
+                    }
+                    val retriedLive = buildRequest(action, currentAccessToken, config.apiBaseUrl, timezoneId)
+                    if (retriedLive !is BuildRequestResult.Valid) {
                         remaining.addAll(sorted.subList(i, sorted.size))
-                        shouldRetryLater = true
                         break
                     }
-                    is HttpResult.Response -> {
-                        if (refreshResult.status in 200..299) {
-                            val parsed = parseRefreshResponse(
-                                body = refreshResult.body,
-                                fallbackRefreshToken = currentRefreshToken,
-                                userId = config.userId,
-                                nowMillis = nowMillis
-                            )
-                            if (parsed == null) {
+                    spec = retriedLive.spec
+                    result = executor.execute(spec.url, spec.method, spec.headers, spec.bodyJson)
+                } else {
+                    if (hasAttemptedRefresh) {
+                        remaining.addAll(sorted.subList(i, sorted.size))
+                        authRefreshRejected = true
+                        break
+                    }
+                    hasAttemptedRefresh = true
+                    val refreshConfig = config.copy(
+                        accessToken = currentAccessToken,
+                        refreshToken = currentRefreshToken,
+                        expiresAt = currentExpiresAt
+                    )
+                    val refreshSpec = buildRefreshTokenRequest(refreshConfig)
+                    if (refreshSpec == null) {
+                        remaining.addAll(sorted.subList(i, sorted.size))
+                        authRefreshRejected = true
+                        break
+                    }
+
+                    val refreshResult = executor.execute(
+                        refreshSpec.url,
+                        refreshSpec.method,
+                        refreshSpec.headers,
+                        refreshSpec.bodyJson
+                    )
+                    when (refreshResult) {
+                        is HttpResult.NetworkError -> {
+                            remaining.addAll(sorted.subList(i, sorted.size))
+                            shouldRetryLater = true
+                            break
+                        }
+                        is HttpResult.Response -> {
+                            if (refreshResult.status in 200..299) {
+                                val parsed = parseRefreshResponse(
+                                    body = refreshResult.body,
+                                    fallbackRefreshToken = currentRefreshToken,
+                                    userId = config.userId,
+                                    nowMillis = nowMillis
+                                )
+                                if (parsed == null) {
+                                    remaining.addAll(sorted.subList(i, sorted.size))
+                                    authRefreshRejected = true
+                                    break
+                                }
+                                currentAccessToken = parsed.accessToken
+                                currentRefreshToken = parsed.refreshToken
+                                if (parsed.expiresAt > 0L) {
+                                    currentExpiresAt = parsed.expiresAt
+                                }
+                                latestRefreshedTokens = parsed
+
+                                val retried = buildRequest(action, currentAccessToken, config.apiBaseUrl, timezoneId)
+                                if (retried !is BuildRequestResult.Valid) {
+                                    remaining.addAll(sorted.subList(i, sorted.size))
+                                    break
+                                }
+                                spec = retried.spec
+                                result = executor.execute(spec.url, spec.method, spec.headers, spec.bodyJson)
+                            } else if (refreshResult.status == 429 || refreshResult.status == 408 || refreshResult.status >= 500) {
+                                remaining.addAll(sorted.subList(i, sorted.size))
+                                shouldRetryLater = true
+                                break
+                            } else {
                                 remaining.addAll(sorted.subList(i, sorted.size))
                                 authRefreshRejected = true
                                 break
                             }
-                            currentAccessToken = parsed.accessToken
-                            currentRefreshToken = parsed.refreshToken
-                            if (parsed.expiresAt > 0L) {
-                                currentExpiresAt = parsed.expiresAt
-                            }
-                            latestRefreshedTokens = parsed
-
-                            val retried = buildRequest(action, currentAccessToken, config.apiBaseUrl, timezoneId)
-                            if (retried !is BuildRequestResult.Valid) {
-                                remaining.addAll(sorted.subList(i, sorted.size))
-                                break
-                            }
-                            spec = retried.spec
-                            result = executor.execute(spec.url, spec.method, spec.headers, spec.bodyJson)
-                        } else if (refreshResult.status == 429 || refreshResult.status == 408 || refreshResult.status >= 500) {
-                            remaining.addAll(sorted.subList(i, sorted.size))
-                            shouldRetryLater = true
-                            break
-                        } else {
-                            remaining.addAll(sorted.subList(i, sorted.size))
-                            authRefreshRejected = true
-                            break
                         }
                     }
                 }
@@ -743,7 +775,11 @@ object OfflineSyncLogic {
         }.take(MAX_ACTIONS_SNAPSHOT)
     }
 
-    fun mergeSyncResults(existing: SyncResults, outcome: ReplayOutcome): SyncResults {
+    fun mergeSyncResults(
+        existing: SyncResults,
+        outcome: ReplayOutcome,
+        allowRefreshedTokens: Boolean = true
+    ): SyncResults {
         val uploadedKeySet = LinkedHashSet<String>(existing.uploadedKeys)
         val uploadedByKey = LinkedHashMap<String, UploadedActionRecord>()
         for (item in existing.uploadedItems) {
@@ -759,8 +795,6 @@ object OfflineSyncLogic {
             failedByKey[item.idempotencyKey] = item
         }
         for (item in outcome.failedActions) {
-            // If an action later failed after somehow uploading previously, keep failed record clean;
-            // if previously failed and now retried & uploaded cleanly, uploaded wins below.
             failedByKey[item.idempotencyKey] = item
         }
         for (item in outcome.uploadedItems) {
@@ -771,7 +805,7 @@ object OfflineSyncLogic {
             uploadedKeys = uploadedKeySet.toList(),
             uploadedItems = uploadedByKey.values.toList(),
             failedActions = failedByKey.values.toList(),
-            refreshedTokens = outcome.refreshedTokens ?: existing.refreshedTokens
+            refreshedTokens = if (allowRefreshedTokens) (outcome.refreshedTokens ?: existing.refreshedTokens) else null
         )
     }
 
