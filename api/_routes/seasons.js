@@ -3,7 +3,7 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { countHabitEligibleDaysInRange, calculateCappedPercent } from '../../src/lib/habitEligibility.js';
+import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState } from '../../src/lib/habitEligibility.js';
 
 function parseUTCDate(ymd) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -143,16 +143,14 @@ export default async function handler(req, res) {
 
         if (seasonHabits.length === 0) {
           try {
-            const hRes = await supabase
-              .from('habits')
-              .select('*')
-              .eq('user_id', user_id);
-            const allHabits = hRes.data || [];
             const activeIds = season.active_habit_ids || season.activeHabitIds || [];
             if (activeIds.length > 0) {
+              const hRes = await supabase
+                .from('habits')
+                .select('*')
+                .eq('user_id', user_id);
+              const allHabits = hRes.data || [];
               seasonHabits = allHabits.filter(h => activeIds.includes(h.id));
-            } else {
-              seasonHabits = allHabits;
             }
           } catch {}
         }
@@ -160,15 +158,18 @@ export default async function handler(req, res) {
         const habitIds = seasonHabits.map(h => h.id);
         const startDate = season.start_date;
         const endDate = season.end_date;
+        const seasonState = computeSeasonDayState(season, today);
+        const hasStarted = seasonState.hasStarted;
+        const daysUntilStart = seasonState.daysUntilStart;
         const effectiveEnd = today < endDate ? today : endDate;
 
         const startD = parseUTCDate(startDate);
         const endD = parseUTCDate(effectiveEnd);
-        const totalDurationDays = Math.max(1, Math.round((parseUTCDate(endDate) - startD) / 86400000) + 1);
-        const daysElapsed = Math.max(1, Math.round((endD - startD) / 86400000) + 1);
+        const totalDurationDays = seasonState.totalDays;
+        const daysElapsed = hasStarted ? Math.max(1, Math.round((endD - startD) / 86400000) + 1) : 0;
 
         let trackingLogs = [];
-        if (habitIds.length > 0) {
+        if (hasStarted && habitIds.length > 0) {
           try {
             const { data: tData } = await fetchAllSupabaseRows(() =>
               supabase
@@ -191,25 +192,29 @@ export default async function handler(req, res) {
 
         let bestStreak = 0;
         let currentStreak = 0;
-        for (let ts = startD.getTime(); ts <= endD.getTime(); ts += 86400000) {
-          const dateStr = formatUTCYMD(new Date(ts));
-          if (completedDates.has(dateStr)) {
-            currentStreak++;
-            if (currentStreak > bestStreak) bestStreak = currentStreak;
-          } else {
-            currentStreak = 0;
+        if (hasStarted) {
+          for (let ts = startD.getTime(); ts <= endD.getTime(); ts += 86400000) {
+            const dateStr = formatUTCYMD(new Date(ts));
+            if (completedDates.has(dateStr)) {
+              currentStreak++;
+              if (currentStreak > bestStreak) bestStreak = currentStreak;
+            } else {
+              currentStreak = 0;
+            }
           }
         }
 
         const habitStats = seasonHabits.map(h => {
           const habitLogs = trackingLogs.filter(t => t.habit_id === h.id);
           const completions = habitLogs.length;
-          const expectedDays = countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {
-            timeZone,
-            includePaused: false,
-          });
+          const expectedDays = hasStarted
+            ? countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {
+                timeZone,
+                includePaused: false,
+              })
+            : 0;
           const rate = calculateCappedPercent(completions, expectedDays);
-          const stuck = rate >= 70;
+          const stuck = expectedDays > 0 && rate >= 70;
           return {
             id: h.id,
             habit_name: h.habit_name,
@@ -227,10 +232,13 @@ export default async function handler(req, res) {
 
         const stuckCount = habitStats.filter(h => h.stuck).length;
         const totalPossibleCompletions = habitStats.reduce((sum, s) => sum + s.expectedDays, 0);
-        const overallRate = calculateCappedPercent(trackingLogs.length, totalPossibleCompletions);
+        const totalValidCompletions = habitStats.reduce((sum, s) => sum + (s.expectedDays > 0 ? s.completions : 0), 0);
+        const overallRate = calculateCappedPercent(totalValidCompletions, totalPossibleCompletions);
 
         let encouragingMessage = "Great job investing in your focus term! Every day counted toward building momentum.";
-        if (overallRate >= 80) {
+        if (!hasStarted) {
+          encouragingMessage = seasonState.dayLabel;
+        } else if (overallRate >= 80) {
           encouragingMessage = "Phenomenal dedication this season! You locked down your routines and proved what focused effort achieves.";
         } else if (overallRate >= 60) {
           encouragingMessage = "Strong progress this season! You showed up consistently when it counted most.";
@@ -240,6 +248,9 @@ export default async function handler(req, res) {
 
         return res.status(200).json({
           season,
+          hasStarted,
+          daysUntilStart,
+          dayLabel: seasonState.dayLabel,
           totalDurationDays,
           daysElapsed,
           daysCompleted,
@@ -274,19 +285,10 @@ export default async function handler(req, res) {
 
       // Enrich each season with day calculations
       const enrichedSeasons = seasonsData.map(s => {
-        const startD = parseUTCDate(s.start_date);
-        const endD = parseUTCDate(s.end_date);
-        const nowD = parseUTCDate(today);
-        const totalDays = Math.max(1, Math.round((endD - startD) / 86400000) + 1);
-        const dayNumber = Math.max(1, Math.min(totalDays, Math.round((nowD - startD) / 86400000) + 1));
-        const progressPct = Math.min(100, Math.round((dayNumber / totalDays) * 100));
-        const isEndedByDate = today > s.end_date;
+        const dayState = computeSeasonDayState(s, today);
         return {
           ...s,
-          totalDays,
-          dayNumber,
-          progressPct,
-          isEndedByDate,
+          ...dayState,
           activeHabitIds: s.active_habit_ids || s.activeHabitIds || [],
         };
       });

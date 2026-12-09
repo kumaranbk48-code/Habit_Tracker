@@ -16,6 +16,8 @@ export default function SeasonReviewModal({
 
   const {
     season,
+    hasStarted = true,
+    daysUntilStart = 0,
     totalDurationDays = 0,
     daysElapsed = 0,
     daysCompleted = 0,
@@ -35,7 +37,11 @@ export default function SeasonReviewModal({
             <div>
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 text-white text-xs font-semibold backdrop-blur-xs mb-2">
                 <Sparkles size={13} />
-                <span>Term Completed</span>
+                <span>
+                  {!hasStarted && daysUntilStart > 0
+                    ? `Starts in ${daysUntilStart} ${daysUntilStart === 1 ? 'day' : 'days'}`
+                    : 'Term Completed'}
+                </span>
               </div>
               <h2 className="text-2xl font-bold tracking-tight">{season?.name || 'Season Focus'}</h2>
               <p className="text-sm text-teal-100/90 mt-1 flex items-center gap-2">

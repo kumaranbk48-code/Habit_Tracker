@@ -339,3 +339,47 @@ export function computeHeatmapCellStats(dayData, fallbackTotalHabits = 0) {
     : (completed > 0 ? 100 : 0);
   return { completed, total, pct };
 }
+
+export function computeSeasonDayState(season, todayYMD = formatLocalDateYMD()) {
+  if (!season?.start_date || !season?.end_date) {
+    return {
+      totalDays: 1,
+      dayNumber: 0,
+      progressPct: 0,
+      hasStarted: false,
+      daysUntilStart: 0,
+      dayLabel: '',
+      isEndedByDate: false,
+    };
+  }
+  const parseUTC = (ymd) => {
+    const [y, m, d] = String(ymd).split('-').map(Number);
+    return Date.UTC(y || 1970, (m || 1) - 1, d || 1);
+  };
+  const startMs = parseUTC(season.start_date);
+  const endMs = parseUTC(season.end_date);
+  const nowMs = parseUTC(todayYMD);
+  const totalDays = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+  const hasStarted = todayYMD >= season.start_date;
+  const daysUntilStart = hasStarted ? 0 : Math.max(1, Math.round((startMs - nowMs) / 86400000));
+  const dayNumber = hasStarted
+    ? Math.max(1, Math.min(totalDays, Math.round((nowMs - startMs) / 86400000) + 1))
+    : 0;
+  const progressPct = hasStarted
+    ? Math.min(100, Math.round((dayNumber / totalDays) * 100))
+    : 0;
+  const dayLabel = hasStarted
+    ? `Day ${dayNumber} / ${totalDays}`
+    : `Starts in ${daysUntilStart} ${daysUntilStart === 1 ? 'day' : 'days'}`;
+  const isEndedByDate = todayYMD > season.end_date;
+
+  return {
+    totalDays,
+    dayNumber,
+    progressPct,
+    hasStarted,
+    daysUntilStart,
+    dayLabel,
+    isEndedByDate,
+  };
+}

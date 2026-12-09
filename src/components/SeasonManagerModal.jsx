@@ -4,6 +4,7 @@ import ConfirmDialog from './ConfirmDialog';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { computeSeasonDayState } from '../lib/habitEligibility';
 import {
   Calendar, Check, Plus, Pause, Play, Award, Sparkles, AlertCircle,
   Clock, ArrowRight, History, CheckCircle2, Trash2, Edit3, ShieldCheck
@@ -537,12 +538,8 @@ export default function SeasonManagerModal({
                 </div>
 
                 {effectiveActiveSeasons.map((season) => {
-                  const startD = new Date(season.start_date + 'T00:00:00');
-                  const endD = new Date(season.end_date + 'T00:00:00');
-                  const nowD = new Date(todayStr + 'T00:00:00');
-                  const totalDays = season.totalDays || Math.max(1, Math.round((endD - startD) / (1000 * 60 * 60 * 24)) + 1);
-                  const dayNumber = season.dayNumber || Math.max(1, Math.min(totalDays, Math.round((nowD - startD) / (1000 * 60 * 60 * 24)) + 1));
-                  const progressPct = season.progressPct ?? Math.min(100, Math.round((dayNumber / totalDays) * 100));
+                  const seasonState = computeSeasonDayState(season, todayStr);
+                  const { totalDays, dayNumber, progressPct, hasStarted, daysUntilStart } = seasonState;
                   const isReadyToComplete = todayStr >= season.end_date;
 
                   return (
@@ -577,7 +574,9 @@ export default function SeasonManagerModal({
 
                         <div className="text-left sm:text-right flex-shrink-0">
                           <span className="text-base font-extrabold text-[#3d7a75] dark:text-[#7fd1b9]">
-                            Day {dayNumber} <span className="text-xs font-normal text-slate-400">/ {totalDays}</span>
+                            {!hasStarted
+                              ? `Starts in ${daysUntilStart} ${daysUntilStart === 1 ? 'day' : 'days'}`
+                              : <>Day {dayNumber} <span className="text-xs font-normal text-slate-400">/ {totalDays}</span></>}
                           </span>
                           <div className="w-36 h-2 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden mt-1 sm:ml-auto">
                             <div

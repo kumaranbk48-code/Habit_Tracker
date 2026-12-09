@@ -1,4 +1,5 @@
 import { Calendar, Sparkles, ChevronRight, Play, Award, Shield } from 'lucide-react';
+import { computeSeasonDayState } from '../lib/habitEligibility';
 
 export default function SeasonBar({
   activeSeason,
@@ -63,9 +64,11 @@ export default function SeasonBar({
     );
   }
 
-  // If there is an active ongoing season
+  // If there is an active ongoing or upcoming season
   if (activeSeason) {
-    const { name, dayNumber, totalDays, progressPct } = activeSeason;
+    const seasonState = computeSeasonDayState(activeSeason);
+    const { name } = activeSeason;
+    const { totalDays, dayNumber, progressPct, hasStarted, daysUntilStart } = seasonState;
     return (
       <div
         onClick={onOpenManager}
@@ -109,11 +112,17 @@ export default function SeasonBar({
             </div>
           </div>
 
-          {/* Progress Day X of Y */}
+          {/* Progress Day X of Y or Starts in N days */}
           <div className="flex items-center gap-4 flex-shrink-0 self-start sm:self-auto sm:pl-3">
             <div className="text-left sm:text-right">
               <p className="text-xs font-bold text-white">
-                Day {dayNumber} <span className="text-[11px] font-normal text-slate-400">/ {totalDays}</span>
+                {!hasStarted ? (
+                  <span className="text-teal-300">
+                    Starts in {daysUntilStart} {daysUntilStart === 1 ? 'day' : 'days'}
+                  </span>
+                ) : (
+                  <>Day {dayNumber} <span className="text-[11px] font-normal text-slate-400">/ {totalDays}</span></>
+                )}
               </p>
               <div className="w-32 sm:w-40 h-2 bg-slate-800/80 rounded-full overflow-hidden mt-1.5 border border-white/[0.04]">
                 <div

@@ -32,7 +32,7 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
-import { computeDayHabitStats, calculateCappedPercent } from '../lib/habitEligibility';
+import { computeDayHabitStats, calculateCappedPercent, computeSeasonDayState } from '../lib/habitEligibility';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
   <motion.div
@@ -772,27 +772,17 @@ export default function Dashboard() {
   const circ = 2 * Math.PI * 52;
   const dash = (goalProgress / 100) * circ;
 
-  // Season Chapter progress computation (matching Goal Progress gauge)
-  const calculateSeasonProgress = () => {
-    if (!activeSeason?.start_date || !activeSeason?.end_date) return 0;
-    const start = new Date(activeSeason.start_date).getTime();
-    const end = new Date(activeSeason.end_date).getTime();
-    const now = Date.now();
-    if (now <= start) return 0;
-    if (now >= end) return 100;
-    const total = end - start;
-    if (total <= 0) return 100;
-    return Math.min(100, Math.max(0, Math.round(((now - start) / total) * 100)));
-  };
-  const seasonProgress = calculateSeasonProgress();
+  // Season Chapter progress computation (matching Goal Progress gauge & Starts in N days)
+  const seasonState = activeSeason ? computeSeasonDayState(activeSeason, formatLocalYMD()) : null;
+  const seasonProgress = seasonState?.progressPct ?? 0;
   const seasonCirc = 2 * Math.PI * 52;
   const seasonDash = (seasonProgress / 100) * seasonCirc;
 
   const getSeasonDaysLeft = () => {
     if (!activeSeason?.end_date) return null;
-    const end = new Date(activeSeason.end_date).getTime();
-    const now = Date.now();
-    return Math.max(0, Math.ceil((end - now) / (1000 * 60 * 60 * 24)));
+    const end = new Date(activeSeason.end_date + 'T00:00:00').getTime();
+    const now = new Date(formatLocalYMD() + 'T00:00:00').getTime();
+    return Math.max(0, Math.round((end - now) / (1000 * 60 * 60 * 24)));
   };
   const seasonDaysLeft = getSeasonDaysLeft();
 
@@ -1129,7 +1119,11 @@ export default function Dashboard() {
                       )}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      {seasonDaysLeft !== null ? `${seasonDaysLeft} days remaining in this chapter` : 'Sprint active'}
+                      {seasonState && !seasonState.hasStarted && seasonState.daysUntilStart > 0
+                        ? `Starts in ${seasonState.daysUntilStart} ${seasonState.daysUntilStart === 1 ? 'day' : 'days'}`
+                        : seasonDaysLeft !== null
+                        ? `${seasonDaysLeft} days remaining in this chapter`
+                        : 'Sprint active'}
                     </div>
                   </>
                 ) : (
