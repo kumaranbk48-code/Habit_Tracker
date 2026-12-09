@@ -3,7 +3,12 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone, addDaysInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { computeDayHabitStats, calculateCappedPercent, isHabitPaused } from '../../src/lib/habitEligibility.js';
+import {
+  computeDayHabitStats,
+  calculateCappedPercent,
+  countHabitEligibleDaysInRange,
+  getHabitCreatedDateStr,
+} from '../../src/lib/habitEligibility.js';
 
 export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) {
   let effectiveFrom = fromDate;
@@ -15,8 +20,8 @@ export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) 
     effectiveTo = temp;
   }
 
-  // FIX 8: Current month denominator includes only days up to and including today; past months keep full month
-  if (type === 'monthly' && today && effectiveFrom) {
+  // FIX 8 + F3: Current month and custom ranges include only days up to and including today; past months keep full month
+  if ((type === 'monthly' || type === 'custom') && today && effectiveFrom) {
     if (effectiveFrom > today) {
       return { fromDate: effectiveFrom, toDate: null, daysCount: 0 };
     }
@@ -105,8 +110,13 @@ export default async function handler(req, res) {
       tracking = data || [];
     }
 
+    const habitsInPeriod = (habits || []).filter((h) => {
+      const createdDate = getHabitCreatedDateStr(h, { timeZone });
+      return !createdDate || !toDate || createdDate <= toDate;
+    });
+
     const habitStats = {};
-    for (const h of habits || []) {
+    for (const h of habitsInPeriod) {
       habitStats[h.id] = {
         id: h.id,
         name: h.habit_name,
@@ -114,23 +124,32 @@ export default async function handler(req, res) {
         status: h.status || 'active',
         archived_at: h.archived_at || null,
         count: 0,
+        _habit: h,
       };
     }
     for (const t of tracking) {
       if (habitStats[t.habit_id]) habitStats[t.habit_id].count++;
     }
 
-    const unarchivedHabits = (habits || []).filter(h => !h.archived_at);
-    const activeHabits = unarchivedHabits.filter(h => !isHabitPaused(h));
-    const activeHabitsCount = activeHabits.length;
+    const unarchivedHabits = habitsInPeriod.filter(h => !h.archived_at);
 
-    // Keep all non-archived habits plus any archived habits that had completions in this period
+    // Keep non-archived habits created on or before period end + archived habits active/completed in this period
     const habitStatsList = Object.values(habitStats)
       .filter(h => !h.archived_at || h.count > 0)
-      .map(h => ({
-        ...h,
-        rate: daysCount > 0 ? calculateCappedPercent(h.count, daysCount) : 0,
-      }));
+      .map(({ _habit, ...rest }) => {
+        const eligibleDays = daysCount > 0
+          ? countHabitEligibleDaysInRange(_habit, fromDate, toDate, {
+              timeZone,
+              includePaused: false,
+              respectSchedule: true,
+            })
+          : 0;
+        return {
+          ...rest,
+          eligibleDays,
+          rate: calculateCappedPercent(rest.count, eligibleDays),
+        };
+      });
 
     // Build daily breakdown timeline using shared per-day eligibility helper
     const rowsByDate = new Map();
@@ -155,8 +174,7 @@ export default async function handler(req, res) {
         includePaused: false,
       });
       const count = dayStats.completed;
-      const dayEligibleCount = (habits || []).length > 0 ? dayStats.possible : activeHabitsCount;
-      const effectiveDayTotal = dayEligibleCount > 0 ? dayEligibleCount : activeHabitsCount;
+      const effectiveDayTotal = dayStats.possible;
       totalPossible += effectiveDayTotal;
       totalValidCompletions += count;
       const rate = calculateCappedPercent(count, effectiveDayTotal);
