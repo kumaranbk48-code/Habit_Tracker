@@ -3,6 +3,7 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
+import { countHabitEligibleDaysInRange, calculateCappedPercent } from '../../src/lib/habitEligibility.js';
 
 function parseUTCDate(ymd) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -203,7 +204,11 @@ export default async function handler(req, res) {
         const habitStats = seasonHabits.map(h => {
           const habitLogs = trackingLogs.filter(t => t.habit_id === h.id);
           const completions = habitLogs.length;
-          const rate = Math.min(100, Math.round((completions / daysElapsed) * 100));
+          const expectedDays = countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {
+            timeZone,
+            includePaused: true,
+          });
+          const rate = calculateCappedPercent(completions, expectedDays);
           const stuck = rate >= 70;
           return {
             id: h.id,
@@ -214,17 +219,15 @@ export default async function handler(req, res) {
             target_quantity: h.target_quantity,
             unit: h.unit,
             completions,
-            expectedDays: daysElapsed,
+            expectedDays,
             rate,
             stuck,
           };
         });
 
         const stuckCount = habitStats.filter(h => h.stuck).length;
-        const totalPossibleCompletions = seasonHabits.length * daysElapsed;
-        const overallRate = totalPossibleCompletions > 0
-          ? Math.round((trackingLogs.length / totalPossibleCompletions) * 100)
-          : 0;
+        const totalPossibleCompletions = habitStats.reduce((sum, s) => sum + s.expectedDays, 0);
+        const overallRate = calculateCappedPercent(trackingLogs.length, totalPossibleCompletions);
 
         let encouragingMessage = "Great job investing in your focus term! Every day counted toward building momentum.";
         if (overallRate >= 80) {

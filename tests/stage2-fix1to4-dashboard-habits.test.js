@@ -160,7 +160,7 @@ test('FIX 1: adding a new habit preserves past perfect days and XP', async (t) =
   });
   assert.equal(computePerfectDayCount(state.habits, state.habit_tracking, 'UTC'), 1);
 
-  // Archived habit still counts on days before archiveDate, not on/after archiveDate
+  // Archived habit still counts through archived_at date inclusive (Dec 4 & Dec 5), then drops out on Dec 6
   const archiveHabits = [
     { id: 'h1', created_at: '2026-12-01T00:00:00Z', archived_at: '2026-12-05T14:00:00Z' },
     { id: 'h2', created_at: '2026-12-01T00:00:00Z', archived_at: null },
@@ -168,7 +168,8 @@ test('FIX 1: adding a new habit preserves past perfect days and XP', async (t) =
   const archiveTracking = [
     { habit_id: 'h1', completion_date: '2026-12-04', status: true },
     { habit_id: 'h2', completion_date: '2026-12-04', status: true },
-    { habit_id: 'h2', completion_date: '2026-12-05', status: true },
+    { habit_id: 'h2', completion_date: '2026-12-05', status: true }, // Dec 5 has h1 still eligible (archive day inclusive) -> 1/2 not perfect
+    { habit_id: 'h2', completion_date: '2026-12-06', status: true }, // Dec 6 is after Dec 5 -> only h2 eligible -> 1/1 perfect
   ];
   assert.equal(computePerfectDayCount(archiveHabits, archiveTracking, 'UTC'), 2);
 });

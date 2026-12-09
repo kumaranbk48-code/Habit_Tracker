@@ -136,11 +136,8 @@ export default function CalendarPage() {
         return false;
       }
       const archivedDate = getHabitArchivedDateStr(h);
-      if (archivedDate) {
-        if (selectedDayStr > archivedDate) return false;
-        if (selectedDayStr === archivedDate && trackingMap.get(`${h.id}_${selectedDayStr}`) !== true) {
-          return false;
-        }
+      if (archivedDate && selectedDayStr > archivedDate) {
+        return false;
       }
       return isHabitScheduledOnDate(h, selectedDayStr);
     });

@@ -1,0 +1,323 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import supabase from '../api/_routes/db-client.js';
+import dashboardHandler from '../api/_routes/dashboard.js';
+import heatmapHandler from '../api/_routes/heatmap.js';
+import reportsHandler from '../api/_routes/reports.js';
+import seasonsHandler from '../api/_routes/seasons.js';
+import { calculateXP } from '../src/hooks/useGamification.js';
+import { computeHabitProgressSummary } from '../src/lib/habitProgress.js';
+import { calculateMonthlyAnalytics, getCellStatus } from '../src/lib/calendarLogic.js';
+import * as habitEligibility from '../src/lib/habitEligibility.js';
+
+const ROOT = process.cwd();
+
+function createMockRes() {
+  return {
+    statusCode: 0,
+    body: null,
+    headers: {},
+    setHeader(k, v) { this.headers[k] = v; },
+    getHeader(k) { return this.headers[k]; },
+    status(c) { this.statusCode = c; return this; },
+    json(d) { this.body = d; return this; },
+    end() { return this; },
+  };
+}
+
+function createDbMock(t, state, userId = 'u1', timeZone = 'UTC') {
+  t.mock.method(supabase.auth, 'getUser', async () => ({
+    data: { user: { id: userId, user_metadata: { timezone: timeZone } } },
+    error: null,
+  }));
+
+  t.mock.method(supabase, 'from', (table) => {
+    const eqFilters = [];
+    const inFilters = [];
+    const gteFilters = [];
+    const lteFilters = [];
+    const isFilters = [];
+    let updatePayload = null;
+    let wantSingle = false;
+    let wantMaybeSingle = false;
+    let rangeWindow = null;
+
+    const matches = (row) => {
+      for (const [k, v] of eqFilters) {
+        if (row[k] !== v) return false;
+      }
+      for (const [k, vals] of inFilters) {
+        if (!vals.includes(row[k])) return false;
+      }
+      for (const [k, v] of gteFilters) {
+        if (String(row[k]) < String(v)) return false;
+      }
+      for (const [k, v] of lteFilters) {
+        if (String(row[k]) > String(v)) return false;
+      }
+      for (const [k, v] of isFilters) {
+        if ((row[k] ?? null) !== v) return false;
+      }
+      return true;
+    };
+
+    const exec = async () => {
+      const rows = state[table] || [];
+      if (updatePayload) {
+        const updated = [];
+        for (const r of rows) {
+          if (matches(r)) {
+            Object.assign(r, updatePayload);
+            updated.push({ ...r });
+          }
+        }
+        return { data: wantSingle || wantMaybeSingle ? (updated[0] || null) : updated, error: null };
+      }
+
+      let result = rows.filter(matches).map((r) => ({ ...r }));
+      if (rangeWindow) {
+        result = result.slice(rangeWindow[0], rangeWindow[1] + 1);
+      }
+      if (wantSingle || wantMaybeSingle) {
+        return { data: result[0] || null, error: null };
+      }
+      return { data: result, error: null };
+    };
+
+    const chain = {
+      select() { return chain; },
+      eq(k, v) { eqFilters.push([k, v]); return chain; },
+      in(k, vals) { inFilters.push([k, vals]); return chain; },
+      gte(k, v) { gteFilters.push([k, v]); return chain; },
+      lte(k, v) { lteFilters.push([k, v]); return chain; },
+      is(k, v) { isFilters.push([k, v]); return chain; },
+      order() { return chain; },
+      range(from, to) { rangeWindow = [from, to]; return chain; },
+      update(payload) { updatePayload = payload; return chain; },
+      single() { wantSingle = true; return exec(); },
+      maybeSingle() { wantMaybeSingle = true; return exec(); },
+      then(resolve, reject) { return exec().then(resolve, reject); },
+    };
+
+    return chain;
+  });
+}
+
+function withMockedClock(isoString, fn) {
+  const OrigDate = globalThis.Date;
+  const fixedTs = new OrigDate(isoString).getTime();
+  class MockDate extends OrigDate {
+    constructor(...args) {
+      super(...(args.length === 0 ? [fixedTs] : args));
+    }
+    static now() {
+      return fixedTs;
+    }
+  }
+  globalThis.Date = MockDate;
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      globalThis.Date = OrigDate;
+    });
+}
+
+test('F19: shared habitEligibility enforces inclusive [created_at, archived_at] window and caps percentages at 100', () => {
+  assert.equal(typeof habitEligibility.isHabitEligibleOnDate, 'function');
+  assert.equal(typeof habitEligibility.computeDayHabitStats, 'function');
+
+  const archivedToday = {
+    id: 'h4',
+    status: 'active',
+    created_at: '2026-12-01T08:00:00.000Z',
+    archived_at: '2026-12-06T12:00:00.000Z',
+  };
+
+  assert.equal(habitEligibility.isHabitEligibleOnDate(archivedToday, '2026-11-30', { timeZone: 'UTC' }), false);
+  assert.equal(habitEligibility.isHabitEligibleOnDate(archivedToday, '2026-12-01', { timeZone: 'UTC' }), true);
+  assert.equal(habitEligibility.isHabitEligibleOnDate(archivedToday, '2026-12-06', { timeZone: 'UTC' }), true);
+  assert.equal(habitEligibility.isHabitEligibleOnDate(archivedToday, '2026-12-07', { timeZone: 'UTC' }), false);
+
+  // Percentage caps at 100 when completions exceed remaining possible habits
+  const live = { id: 'h1', status: 'active', created_at: '2026-12-01T00:00:00.000Z', archived_at: null };
+  const oldDeleted = { id: 'h2', status: 'active', created_at: '2026-12-01T00:00:00.000Z', archived_at: '2026-12-05T10:00:00.000Z' };
+  const stats = habitEligibility.computeDayHabitStats(
+    [live, oldDeleted],
+    [
+      { habit_id: 'h1', completion_date: '2026-12-06', status: true },
+      { habit_id: 'h2', completion_date: '2026-12-06', status: true },
+    ],
+    '2026-12-06',
+    { timeZone: 'UTC' }
+  );
+  assert.equal(stats.possible, 1);
+  assert.equal(stats.completed, 2);
+  assert.equal(stats.percent, 100);
+});
+
+test('F19 required same-day + next-day test: 3 live + 1 deleted today (1 live + deleted done = 2/4 across all pages, next day drops to /3 while preserving history/streak/XP)', async (t) => {
+  const habits = [
+    { id: 'h1', user_id: 'u1', habit_name: 'Read', status: 'active', target_frequency: 'Daily', created_at: '2026-12-01T06:00:00.000Z', archived_at: null },
+    { id: 'h2', user_id: 'u1', habit_name: 'Walk', status: 'active', target_frequency: 'Daily', created_at: '2026-12-01T06:00:00.000Z', archived_at: null },
+    { id: 'h3', user_id: 'u1', habit_name: 'Meditate', status: 'active', target_frequency: 'Daily', created_at: '2026-12-01T06:00:00.000Z', archived_at: null },
+    { id: 'h4', user_id: 'u1', habit_name: 'Journal', status: 'active', target_frequency: 'Daily', created_at: '2026-12-01T06:00:00.000Z', archived_at: '2026-12-06T12:00:00.000Z' },
+  ];
+
+  // Yesterday (Dec 5): ONLY h4 (now deleted) was completed so streak on Dec 6 depends on deleted habit's history
+  // Today (Dec 6): h1 (live) + h4 (deleted today) completed = 2 of 4
+  const tracking = [
+    { id: 't0', user_id: 'u1', habit_id: 'h4', completion_date: '2026-12-05', status: true },
+    { id: 't1', user_id: 'u1', habit_id: 'h1', completion_date: '2026-12-06', status: true },
+    { id: 't2', user_id: 'u1', habit_id: 'h4', completion_date: '2026-12-06', status: true },
+  ];
+
+  const state = {
+    habits,
+    habit_tracking: tracking,
+    goals: [],
+    seasons: [{
+      id: 's1',
+      user_id: 'u1',
+      name: 'Dec Focus',
+      start_date: '2026-12-01',
+      end_date: '2026-12-10',
+      status: 'active',
+    }],
+    season_habits: habits.map((h) => ({ season_id: 's1', habit_id: h.id, user_id: 'u1', habits: h })),
+  };
+
+  createDbMock(t, state, 'u1', 'UTC');
+
+  let xpSameDay = 0;
+
+  // --- DAY 1: 2026-12-06 (same day h4 was deleted) ---
+  await withMockedClock('2026-12-06T16:00:00.000Z', async () => {
+    // 1. Dashboard API (feeds weekly tile, XP, streak, stats)
+    const dashRes = createMockRes();
+    await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, dashRes);
+    assert.equal(dashRes.statusCode, 200);
+    assert.equal(dashRes.body.completedToday, 2, 'Dashboard API completedToday must count deleted-today habit completion');
+    assert.equal(dashRes.body.totalHabits, 4, 'Dashboard API totalHabits must include habit deleted today');
+    assert.equal(dashRes.body.completionPercentage, 50);
+    assert.equal(dashRes.body.currentStreak, 2, 'Streak preserves deleted habit tick from Dec 5 + Dec 6');
+    const dec6Week = dashRes.body.weeklyData.find((d) => d.date === '2026-12-06');
+    assert.deepEqual(dec6Week, { date: '2026-12-06', completed: 2, total: 4 });
+    xpSameDay = calculateXP(dashRes.body);
+    assert.ok(xpSameDay >= 30, 'XP must count all 3 completions including deleted habit ticks');
+
+    // 2. Dashboard tile & ring client helper (uses same shared helper as Dashboard.jsx)
+    const dashUiToday = habitEligibility.computeDayHabitStats(habits, tracking, '2026-12-06', { timeZone: 'UTC' });
+    assert.equal(dashUiToday.completed, 2);
+    assert.equal(dashUiToday.possible, 4);
+    assert.equal(dashUiToday.percent, 50);
+
+    // 3. Habits page banner (only 3 live active cards, but today progress is 2 of 4 = 50%)
+    const habitsBanner = computeHabitProgressSummary(habits, tracking, { today: '2026-12-06', timeZone: 'UTC' });
+    assert.equal(habitsBanner.activeHabits.length, 3, 'Live active list excludes archived habit');
+    assert.equal(habitsBanner.completedCount, 2);
+    assert.equal(habitsBanner.possibleCount, 4);
+    assert.equal(habitsBanner.percent, 50);
+
+    // 4. Calendar day + Monthly analytics (archive date Dec 6 inclusive even if not completed)
+    const calMonth = calculateMonthlyAnalytics(habits, tracking, 2026, 11, '2026-12-06');
+    assert.equal(calMonth.dailySummaryMap['2026-12-06'].completed, 2);
+    assert.equal(calMonth.dailySummaryMap['2026-12-06'].scheduled, 4);
+    assert.equal(calMonth.dailySummaryMap['2026-12-06'].rate, 50);
+
+    const untickedArchiveDayHabit = { ...habits[3], archived_at: '2026-12-06T12:00:00.000Z' };
+    const untickedCell = getCellStatus(untickedArchiveDayHabit, '2026-12-06', null, '2026-12-06');
+    assert.notEqual(untickedCell.type, 'ARCHIVED', 'Habit is still eligible on archive date itself even if unticked');
+    assert.equal(untickedCell.scheduled, true);
+
+    // 5. Reports weekly & monthly
+    for (const type of ['weekly', 'monthly']) {
+      const repRes = createMockRes();
+      await reportsHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: { type } }, repRes);
+      assert.equal(repRes.statusCode, 200);
+      const dec6Rep = repRes.body.dailyBreakdown.find((d) => d.date === '2026-12-06');
+      assert.equal(dec6Rep.completed, 2, `Reports ${type} completed today must be 2`);
+      assert.equal(dec6Rep.possible, 4, `Reports ${type} possible today must be 4`);
+      assert.equal(dec6Rep.rate, 50, `Reports ${type} rate today must be 50%`);
+    }
+
+    // 6. Heatmap API + Heatmap tooltip helper
+    const heatRes = createMockRes();
+    await heatmapHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, heatRes);
+    assert.equal(heatRes.statusCode, 200);
+    assert.equal(heatRes.body.totalHabits, 4);
+    assert.deepEqual(heatRes.body.data['2026-12-06'], { completed: 2, total: 4 });
+    const tooltip = habitEligibility.computeHeatmapCellStats(heatRes.body.data['2026-12-06'], heatRes.body.totalHabits);
+    assert.deepEqual(tooltip, { completed: 2, total: 4, pct: 50 });
+
+    // Confirm Dashboard.jsx, Habits.jsx, and HabitHeatmap.jsx use the shared logic
+    const dashCode = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'Dashboard.jsx'), 'utf8');
+    const habitsCode = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'Habits.jsx'), 'utf8');
+    const heatmapUiCode = fs.readFileSync(path.join(ROOT, 'src', 'components', 'HabitHeatmap.jsx'), 'utf8');
+    assert.ok(dashCode.includes('/api/habits?includeArchived=true'));
+    assert.ok(habitsCode.includes('/api/habits?includeArchived=true'));
+    assert.ok(heatmapUiCode.includes('computeHeatmapCellStats'));
+  });
+
+  // --- DAY 2: 2026-12-07 (day after h4 deletion) ---
+  await withMockedClock('2026-12-07T10:00:00.000Z', async () => {
+    const dashNext = createMockRes();
+    await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, dashNext);
+    assert.equal(dashNext.statusCode, 200);
+    assert.equal(dashNext.body.totalHabits, 3, 'Next day drops deleted habit from possible');
+    assert.equal(dashNext.body.completedToday, 0);
+    assert.equal(dashNext.body.currentStreak, 2, 'Streak from Dec 5-6 stays intact on morning of Dec 7');
+    assert.equal(calculateXP(dashNext.body), xpSameDay, 'XP preserves deleted habit ticks on next day');
+    assert.deepEqual(
+      dashNext.body.weeklyData.find((d) => d.date === '2026-12-06'),
+      { date: '2026-12-06', completed: 2, total: 4 },
+      'Dec 6 stays 2/4 in weeklyData'
+    );
+    assert.deepEqual(
+      dashNext.body.weeklyData.find((d) => d.date === '2026-12-07'),
+      { date: '2026-12-07', completed: 0, total: 3 },
+      'Dec 7 possible drops to 3'
+    );
+
+    const habitsNext = computeHabitProgressSummary(habits, tracking, { today: '2026-12-07', timeZone: 'UTC' });
+    assert.equal(habitsNext.possibleCount, 3);
+
+    const calNext = calculateMonthlyAnalytics(habits, tracking, 2026, 11, '2026-12-07');
+    assert.equal(calNext.dailySummaryMap['2026-12-06'].completed, 2);
+    assert.equal(calNext.dailySummaryMap['2026-12-06'].scheduled, 4);
+    assert.equal(calNext.dailySummaryMap['2026-12-07'].scheduled, 3);
+
+    const repNext = createMockRes();
+    await reportsHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: { type: 'weekly' } }, repNext);
+    assert.equal(repNext.statusCode, 200);
+    const dec6RepNext = repNext.body.dailyBreakdown.find((d) => d.date === '2026-12-06');
+    const dec7RepNext = repNext.body.dailyBreakdown.find((d) => d.date === '2026-12-07');
+    assert.equal(dec6RepNext.completed, 2);
+    assert.equal(dec6RepNext.possible, 4);
+    assert.equal(dec7RepNext.possible, 3);
+
+    const heatNext = createMockRes();
+    await heatmapHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, heatNext);
+    assert.equal(heatNext.statusCode, 200);
+    assert.equal(heatNext.body.totalHabits, 3);
+    assert.deepEqual(heatNext.body.data['2026-12-06'], { completed: 2, total: 4 });
+    // Even with totalHabits=3 on Dec 7, hovering Dec 6 on the heatmap MUST use Dec 6's dayData.total=4
+    assert.deepEqual(
+      habitEligibility.computeHeatmapCellStats(heatNext.body.data['2026-12-06'], heatNext.body.totalHabits),
+      { completed: 2, total: 4, pct: 50 }
+    );
+
+    // Season review also counts h4 on Dec 1..Dec 6 (6 days) instead of Dec 1..Dec 7 (7 days)
+    const seasonRes = createMockRes();
+    await seasonsHandler({
+      method: 'GET',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      query: { action: 'review', id: 's1' },
+    }, seasonRes);
+    assert.equal(seasonRes.statusCode, 200);
+    const h4Stat = seasonRes.body.habitStats.find((s) => s.id === 'h4');
+    assert.equal(h4Stat.completions, 2);
+    assert.equal(h4Stat.expectedDays, 6, 'Archived Dec 6 habit only has 6 eligible days in Dec 1..Dec 7 review');
+  });
+});

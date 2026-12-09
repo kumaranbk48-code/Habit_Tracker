@@ -32,6 +32,7 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { computeDayHabitStats, calculateCappedPercent } from '../lib/habitEligibility';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
   <motion.div
@@ -78,6 +79,7 @@ export default function Dashboard() {
 
   // Phase 3: full lists
   const [habitsList,  setHabitsList]  = useState([]);
+  const [allHabitsList, setAllHabitsList] = useState([]);
   const [allTracking, setAllTracking] = useState([]);
   const [goalsList,   setGoalsList]   = useState([]);
   const [milestonesList, setMilestonesList] = useState([]);
@@ -135,7 +137,7 @@ export default function Dashboard() {
       const [statsRes, heatmapRes, habitsRes, trackingRes, goalsRes, milestonesRes, seasonsRes, earned] = await Promise.all([
         fetch('/api/dashboard', authHeaders),
         fetch('/api/heatmap', authHeaders),
-        fetchAllPaginated('/api/habits', authHeaders),
+        fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
         fetchAllPaginated('/api/tracking', authHeaders),
         fetchAllPaginated('/api/goals', authHeaders),
         fetch('/api/milestones', authHeaders),
@@ -160,9 +162,14 @@ export default function Dashboard() {
       const milestonesData = milestonesRes.ok ? await milestonesRes.json() : [];
       const seasonsData    = (seasonsRes && seasonsRes.ok) ? await seasonsRes.json() : null;
 
+      const allHabitsArr = Array.isArray(habitsData) ? habitsData : [];
+      const liveHabitsArr = allHabitsArr.filter(h => !h.archived_at);
+      const archivedHabitsArr = allHabitsArr.filter(h => Boolean(h.archived_at));
+
       setStats(statsData);
       setHeatmap(heatmapData);
-      setHabitsList(Array.isArray(habitsData) ? habitsData.filter(h => !h.archived_at) : []);
+      setAllHabitsList(allHabitsArr);
+      setHabitsList(liveHabitsArr);
       setAllTracking(Array.isArray(trackingData) ? trackingData : []);
       setGoalsList(Array.isArray(goalsData) ? goalsData : []);
       setMilestonesList(Array.isArray(milestonesData) ? milestonesData : []);
@@ -173,7 +180,8 @@ export default function Dashboard() {
       if (user?.id) {
         saveCachedData(user.id, 'dashboard', statsData);
         saveCachedData(user.id, 'heatmap', heatmapData);
-        saveCachedData(user.id, 'habits', habitsData);
+        saveCachedData(user.id, 'habits', liveHabitsArr);
+        saveCachedData(user.id, 'archived_habits', archivedHabitsArr);
         saveCachedData(user.id, 'tracking', trackingData);
         saveCachedData(user.id, 'goals', goalsData);
         saveCachedData(user.id, 'milestones', milestonesData);
@@ -183,7 +191,7 @@ export default function Dashboard() {
       // Phase 5: Daily/Weekly/Monthly mastery streaks, computed from the same
       // data already fetched above — no extra network calls needed.
       const streaks = calculateCategoryStreaks(
-        Array.isArray(habitsData) ? habitsData : [],
+        allHabitsArr,
         Array.isArray(trackingData) ? trackingData : []
       );
       setCategoryStreaks(streaks);
@@ -203,10 +211,11 @@ export default function Dashboard() {
       console.warn('[Dashboard] Network fetch failed, falling back to cached offline data:', err);
       if (user?.id) {
         try {
-          const [cachedStats, cachedHeatmap, cachedHabits, cachedTracking, cachedGoals, cachedMilestones, cachedSeasons] = await Promise.all([
+          const [cachedStats, cachedHeatmap, cachedHabits, cachedArchivedHabits, cachedTracking, cachedGoals, cachedMilestones, cachedSeasons] = await Promise.all([
             getCachedData(user.id, 'dashboard'),
             getCachedData(user.id, 'heatmap'),
             getCachedData(user.id, 'habits'),
+            getCachedData(user.id, 'archived_habits'),
             getCachedData(user.id, 'tracking'),
             getCachedData(user.id, 'goals'),
             getCachedData(user.id, 'milestones'),
@@ -214,9 +223,12 @@ export default function Dashboard() {
           ]);
 
           if (cachedStats || cachedHabits) {
+            const liveCached = Array.isArray(cachedHabits) ? cachedHabits.filter(h => !h.archived_at) : [];
+            const archCached = Array.isArray(cachedArchivedHabits) ? cachedArchivedHabits : [];
             setStats(cachedStats || null);
             setHeatmap(cachedHeatmap || { data: {}, totalHabits: 0 });
-            setHabitsList(Array.isArray(cachedHabits) ? cachedHabits.filter(h => !h.archived_at) : []);
+            setAllHabitsList([...liveCached, ...archCached]);
+            setHabitsList(liveCached);
             setAllTracking(Array.isArray(cachedTracking) ? cachedTracking : []);
             setGoalsList(Array.isArray(cachedGoals) ? cachedGoals : []);
             setMilestonesList(Array.isArray(cachedMilestones) ? cachedMilestones : []);
@@ -293,7 +305,7 @@ export default function Dashboard() {
         ...stats,
         completedToday: nextCompleted,
         currentStreak: newStatus ? Math.max(stats.currentStreak, 1) : stats.currentStreak,
-        completionPercentage: Math.round((nextCompleted / total) * 100),
+        completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
 
@@ -447,7 +459,7 @@ export default function Dashboard() {
         ...stats,
         completedToday: nextCompleted,
         currentStreak: Math.max(stats.currentStreak, 1),
-        completionPercentage: Math.round((nextCompleted / total) * 100),
+        completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
 
@@ -557,7 +569,7 @@ export default function Dashboard() {
       setStats({
         ...stats,
         completedToday: nextCompleted,
-        completionPercentage: Math.round((nextCompleted / total) * 100),
+        completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
 
@@ -742,8 +754,8 @@ export default function Dashboard() {
 
   const xp = calculateXP(stats);
   const completionRate = stats?.totalHabits > 0
-    ? Math.round((stats.completedToday / stats.totalHabits) * 100) : 0;
-  const isPerfectDay = stats?.totalHabits > 0 && stats.completedToday === stats.totalHabits;
+    ? calculateCappedPercent(stats.completedToday, stats.totalHabits) : 0;
+  const isPerfectDay = stats?.totalHabits > 0 && stats.completedToday >= stats.totalHabits;
   const chartData = (stats?.weeklyData || []).map(d => {
     let name = 'Day';
     try {
@@ -811,6 +823,14 @@ export default function Dashboard() {
   );
   const completedHabitsToday = activeHabitsList.filter(h => todayCompletedIds.has(h.id));
   const pendingHabitsToday   = activeHabitsList.filter(h => !todayCompletedIds.has(h.id));
+  const todayStatsSummary    = computeDayHabitStats(
+    allHabitsList.length > 0 ? allHabitsList : habitsList,
+    allTracking,
+    today,
+    { activeSeasonHabitIds: activeSeasonSet }
+  );
+  const doneTodayCount       = todayStatsSummary.completed;
+  const possibleTodayCount   = todayStatsSummary.possible;
 
   // Phase 4: group milestones by goal so each row in the goal list can show
   // its own roadmap progress (e.g. "2/4 milestones").
@@ -936,12 +956,12 @@ export default function Dashboard() {
                   stroke="#1bb59c"
                   strokeWidth="4"
                   fill="none"
-                  strokeDasharray={`${Math.round(((completedHabitsToday.length / (activeHabitsList.length || 1))) * 113) || 0} 113`}
+                  strokeDasharray={`${Math.round(((doneTodayCount / (possibleTodayCount || 1))) * 113) || 0} 113`}
                   strokeLinecap="round"
                 />
               </svg>
               <span className="absolute text-[10px] sm:text-[11px] font-bold text-white">
-                {completedHabitsToday.length}/{activeHabitsList.length || 0}
+                {doneTodayCount}/{possibleTodayCount || 0}
               </span>
             </div>
             <div className="min-w-0">
@@ -1174,7 +1194,7 @@ export default function Dashboard() {
               >
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Today's Habits</div>
                 <div className="text-xl font-extrabold text-white mt-1">
-                  {completedHabitsToday.length}/{activeHabitsList.length || 0}
+                  {doneTodayCount}/{possibleTodayCount || 0}
                 </div>
                 <div className="text-[10px] text-teal-400 font-semibold mt-0.5 flex items-center gap-1">
                   <span>Completed</span>
@@ -1489,7 +1509,7 @@ export default function Dashboard() {
 
 
       {/* Heatmap */}
-      <HabitHeatmap data={heatmap.data} totalHabits={heatmap.totalHabits || habitsList.length || 0} />
+      <HabitHeatmap data={heatmap.data} totalHabits={heatmap.totalHabits ?? (possibleTodayCount || habitsList.length || 0)} />
 
       {/* Completed / Pending list modal (from clicking a stat card) */}
       <Modal

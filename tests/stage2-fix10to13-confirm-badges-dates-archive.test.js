@@ -307,11 +307,16 @@ test('FIX 13: soft-archiving a habit keeps past history/XP/heatmap/reports while
   assert.equal(dashAfter.body.perfectDayCount, 2);
   assert.equal(calculateXP(dashAfter.body), xpBefore, 'XP must remain unchanged after archiving');
 
-  // Completing only h2 on Dec 4 (archive day) IS perfect because archivedDate ('2026-12-04') is not > '2026-12-04'
+  // Under Decision F19, archived_at date (Dec 4) IS inclusive: h1+h2 are both eligible on Dec 4
   state.habit_tracking.push({ id: 't5', user_id: 'u1', habit_id: 'h2', completion_date: '2026-12-04', status: true });
-  const dashDay4 = createMockRes();
-  await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok' }, query: {} }, dashDay4);
-  assert.equal(dashDay4.body.perfectDayCount, 3);
+  const dashDay4Incomplete = createMockRes();
+  await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok' }, query: {} }, dashDay4Incomplete);
+  assert.equal(dashDay4Incomplete.body.perfectDayCount, 2, 'Only h2 done on Dec 4 archive day (1/2) is not perfect');
+  state.habit_tracking.push({ id: 't6', user_id: 'u1', habit_id: 'h1', completion_date: '2026-12-04', status: true });
+  const dashDay4Complete = createMockRes();
+  await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok' }, query: {} }, dashDay4Complete);
+  assert.equal(dashDay4Complete.body.perfectDayCount, 3, 'Dec 4 with both h1 and h2 completed is perfect');
+  state.habit_tracking.pop();
 
   // 3. Heatmap preserves old completions of archived habit
   const heatRes = createMockRes();

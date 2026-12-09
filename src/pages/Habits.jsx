@@ -45,6 +45,7 @@ export default function Habits() {
   const { session, user } = useAuth();
   const navigate = useNavigate();
   const [habits, setHabits] = useState([]);
+  const [archivedHabits, setArchivedHabits] = useState([]);
   const [tracking, setTracking] = useState([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
@@ -103,7 +104,7 @@ export default function Habits() {
     setFetchError('');
     try {
       const [habitsRes, trackingRes, seasonsRes] = await Promise.all([
-        fetch('/api/habits', { headers: { Authorization: `Bearer ${session.access_token}` } }),
+        fetch('/api/habits?includeArchived=true', { headers: { Authorization: `Bearer ${session.access_token}` } }),
         fetch(`/api/tracking?date=${today}`, { headers: { Authorization: `Bearer ${session.access_token}` } }),
         fetch('/api/seasons', { headers: { Authorization: `Bearer ${session.access_token}` } }).catch(() => null),
       ]);
@@ -121,7 +122,9 @@ export default function Habits() {
 
       if (seq !== fetchSeqRef.current) return;
 
-      const h = Array.isArray(habitsData) ? habitsData : [];
+      const allFetched = Array.isArray(habitsData) ? habitsData : [];
+      const h = allFetched.filter((item) => !item.archived_at);
+      const archived = allFetched.filter((item) => Boolean(item.archived_at));
       const t = Array.isArray(trackingData) ? trackingData : [];
       const statusMap = new Map(h.map((item) => [item.id, item.status || 'active']));
       const prevMap = prevHabitStatusRef.current;
@@ -137,11 +140,13 @@ export default function Habits() {
       prevHabitStatusRef.current = statusMap;
 
       setHabits(h);
+      setArchivedHabits(archived);
       setTracking(t);
       setActiveSeason(seasonsData?.activeSeason || null);
 
       if (user?.id) {
         saveCachedData(user.id, 'habits', h);
+        saveCachedData(user.id, 'archived_habits', archived);
         saveCachedData(user.id, 'tracking', t, today);
         if (seasonsData) saveCachedData(user.id, 'seasons', seasonsData);
         if (anyStatusChanged) {
@@ -162,16 +167,19 @@ export default function Habits() {
       console.warn('[Habits] Network error, reading cached habits from IndexedDB:', err);
       if (user?.id) {
         try {
-          const [cachedHabits, cachedTracking, cachedSeasons] = await Promise.all([
+          const [cachedHabits, cachedArchivedHabits, cachedTracking, cachedSeasons] = await Promise.all([
             getCachedData(user.id, 'habits'),
+            getCachedData(user.id, 'archived_habits'),
             getCachedData(user.id, 'tracking', today),
             getCachedData(user.id, 'seasons'),
           ]);
           if (seq !== fetchSeqRef.current) return;
           if (cachedHabits) {
             const h = (Array.isArray(cachedHabits) ? cachedHabits : []).filter((item) => !item.archived_at);
+            const arch = Array.isArray(cachedArchivedHabits) ? cachedArchivedHabits : [];
             const t = Array.isArray(cachedTracking) ? cachedTracking : [];
             setHabits(h);
+            setArchivedHabits(arch);
             setTracking(t);
             setActiveSeason(cachedSeasons?.activeSeason || null);
             setFetchError('');
@@ -413,8 +421,15 @@ export default function Habits() {
 
     const deletedHabit = habits.find((h) => h.id === id);
     const nextHabits = habits.filter((h) => h.id !== id);
-    // Optimistic removal for immediate UI feedback
+    const archiveEntry = deletedHabit
+      ? { ...deletedHabit, archived_at: new Date().toISOString() }
+      : null;
+
+    // Optimistic removal for immediate UI feedback (while keeping today's archived-today progress intact)
     setHabits((prev) => prev.filter((h) => h.id !== id));
+    if (archiveEntry) {
+      setArchivedHabits((prev) => [...prev.filter((h) => h.id !== id), archiveEntry]);
+    }
 
     // Kill alarms, snoozes & cached reminders BEFORE sending DELETE
     await cancelRemindersForEntity({ targetType: 'habit', entityId: id, session });
@@ -422,13 +437,10 @@ export default function Habits() {
     const restoreHabit = () => {
       if (deletedHabit) {
         setHabits((current) => (current.some((h) => h.id === id) ? current : [...current, deletedHabit]));
+        setArchivedHabits((current) => current.filter((h) => h.id !== id));
       }
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
     };
-
-    const archiveEntry = deletedHabit
-      ? { ...deletedHabit, archived_at: new Date().toISOString() }
-      : null;
 
     const persistArchivedHabitCache = async () => {
       if (!user?.id) return;
@@ -504,7 +516,7 @@ export default function Habits() {
     }
     setTracking(updatedTracking);
 
-    const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking);
+    const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, archivedHabits });
 
     if (newStatus) {
       if (achievedPerfect) {
@@ -611,7 +623,7 @@ export default function Habits() {
 
     const wasComplete = existing?.status === true;
     if (!wasComplete && newStatus) {
-      const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking);
+      const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, archivedHabits });
       if (achievedPerfect) {
         firePerfectDay();
       } else {
@@ -872,11 +884,12 @@ export default function Habits() {
   const {
     activeHabits,
     pausedHabits,
+    possibleCount,
     completedCount,
     percent: progressPercent,
     isPerfectDay: perfectDay,
     hasZeroActive,
-  } = computeHabitProgressSummary(habits, tracking);
+  } = computeHabitProgressSummary(habits, tracking, { today, archivedHabits });
   const categories = ['Health', 'Fitness', 'Learning', 'Productivity', 'Mindfulness', 'Other'];
   const frequencies = ['Daily', 'Weekly', 'Monthly'];
 
@@ -1106,7 +1119,7 @@ export default function Habits() {
               ) : hasZeroActive ? (
                 "Today's Routine Progress — No active habits"
               ) : (
-                `Today's Routine Progress — ${completedCount} of ${activeHabits.length} completed`
+                `Today's Routine Progress — ${completedCount} of ${possibleCount} completed`
               )}
             </span>
             <span className={`text-xs sm:text-sm font-bold ${perfectDay ? 'text-white' : 'text-teal-400'}`}>

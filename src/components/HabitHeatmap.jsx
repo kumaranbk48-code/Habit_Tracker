@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Flame, Sparkles } from 'lucide-react';
+import { computeHeatmapCellStats } from '../lib/habitEligibility';
 
 function getLevel(completed, total) {
   if (!total || completed === 0) return 0;
@@ -153,10 +154,8 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                     {week.map((date, di) => {
                       if (!date) return <div key={di} style={{ width: 11, height: 11 }} />;
                       const dayData = data[date];
-                      const completed = dayData?.completed || 0;
-                      const effectiveTotal = totalHabits || dayData?.total || 0;
+                      const { completed, total: effectiveTotal, pct } = computeHeatmapCellStats(dayData, totalHabits);
                       const level = getLevel(completed, effectiveTotal);
-                      const pct = effectiveTotal > 0 ? Math.round((completed / effectiveTotal) * 100) : 0;
                       const colorClass = getCellColorClass(level);
                       const selectCell = (el) => {
                         setTooltip({

@@ -1,44 +1,68 @@
 /**
  * Pure progress and eligibility helpers for Habits list and completion banners.
- * Excludes paused and archived habits from today's denominators and perfect-day checks.
+ * Uses the shared habitEligibility rules so archived-today habits remain in today's
+ * denominator/done counts while live active cards omit archived habits.
  */
+
+import {
+  computeDayHabitStats,
+  formatLocalDateYMD,
+  isHabitPaused,
+} from './habitEligibility.js';
 
 export function isHabitPausedOrArchived(habit) {
   if (!habit) return false;
-  return Boolean(habit.archived_at) || habit.status === 'paused';
+  return Boolean(habit.archived_at) || isHabitPaused(habit);
 }
 
 export function getActiveHabits(habits = []) {
-  return (habits || []).filter((h) => h && !h.archived_at && h.status !== 'paused');
+  return (habits || []).filter((h) => h && !h.archived_at && !isHabitPaused(h));
 }
 
 export function getPausedHabits(habits = []) {
-  return (habits || []).filter((h) => h && !h.archived_at && h.status === 'paused');
+  return (habits || []).filter((h) => h && !h.archived_at && isHabitPaused(h));
 }
 
-export function computeHabitProgressSummary(habits = [], tracking = []) {
-  const nonArchived = (habits || []).filter((h) => h && !h.archived_at);
-  const activeHabits = nonArchived.filter((h) => h.status !== 'paused');
-  const pausedHabits = nonArchived.filter((h) => h.status === 'paused');
+export function computeHabitProgressSummary(habits = [], tracking = [], optionsOrToday = {}) {
+  const options = typeof optionsOrToday === 'string'
+    ? { today: optionsOrToday }
+    : (optionsOrToday || {});
 
-  const activeIds = new Set(activeHabits.map((h) => h.id));
-  const completedIds = new Set();
-  for (const row of tracking || []) {
-    if (row && row.status === true && activeIds.has(row.habit_id)) {
-      completedIds.add(row.habit_id);
+  const mergedById = new Map();
+  const extraNoId = [];
+  for (const h of [...(habits || []), ...(options.archivedHabits || [])]) {
+    if (!h) continue;
+    if (h.id !== undefined && h.id !== null) {
+      mergedById.set(h.id, h);
+    } else {
+      extraNoId.push(h);
     }
   }
+  const allHabits = [...mergedById.values(), ...extraNoId];
+
+  const nonArchived = allHabits.filter((h) => !h.archived_at);
+  const activeHabits = nonArchived.filter((h) => !isHabitPaused(h));
+  const pausedHabits = nonArchived.filter((h) => isHabitPaused(h));
+
+  const todayStr = options.today || formatLocalDateYMD();
+  const dayStats = computeDayHabitStats(allHabits, tracking, todayStr, {
+    timeZone: options.timeZone ?? null,
+    matchRowsWithoutDate: true,
+    includePaused: false,
+  });
 
   const activeCount = activeHabits.length;
-  const completedCount = completedIds.size;
-  const percent = activeCount > 0 ? Math.min(100, Math.round((completedCount / activeCount) * 100)) : 0;
-  const isPerfectDay = activeCount > 0 && completedCount >= activeCount;
-  const hasZeroActive = nonArchived.length > 0 && activeCount === 0;
+  const possibleCount = dayStats.possible;
+  const completedCount = dayStats.completed;
+  const percent = dayStats.percent;
+  const isPerfectDay = dayStats.isPerfectDay;
+  const hasZeroActive = nonArchived.length > 0 && possibleCount === 0;
 
   return {
     activeHabits,
     pausedHabits,
     activeCount,
+    possibleCount,
     completedCount,
     percent,
     isPerfectDay,

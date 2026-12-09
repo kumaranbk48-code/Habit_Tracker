@@ -1,3 +1,9 @@
+import {
+  getHabitCreatedDateStr,
+  getHabitArchivedDateStr as getSharedHabitArchivedDateStr,
+  calculateCappedPercent,
+} from './habitEligibility.js';
+
 const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const FULL_WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -5,74 +11,11 @@ const FULL_WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursda
  * Safely extracts the local YYYY-MM-DD start date for a habit from start_date, created_at, or aliases.
  */
 export function getHabitStartDateStr(habit) {
-  if (!habit) return null;
-
-  const raw = habit.start_date || habit.startDate || habit.created_at || habit.createdAt || habit.creation_date;
-  if (!raw) {
-    // If habit has no creation date recorded, default to today's local date so it never appears on past dates
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  }
-
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-      return trimmed;
-    }
-    try {
-      const normalized = trimmed.includes(' ') && !trimmed.includes('T')
-        ? trimmed.replace(' ', 'T')
-        : trimmed;
-      const d = new Date(normalized);
-      if (!isNaN(d.getTime())) {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
-      }
-    } catch {
-      // ignore
-    }
-    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (match) return match[1];
-  } else if (raw instanceof Date && !isNaN(raw.getTime())) {
-    const y = raw.getFullYear();
-    const m = String(raw.getMonth() + 1).padStart(2, '0');
-    const day = String(raw.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  } else if (typeof raw === 'number') {
-    const d = new Date(raw);
-    if (!isNaN(d.getTime())) {
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    }
-  }
-
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return getHabitCreatedDateStr(habit, { defaultCreatedToday: true });
 }
 
 export function getHabitArchivedDateStr(habit) {
-  if (!habit?.archived_at) return null;
-  const raw = habit.archived_at;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-    const normalized = trimmed.includes(' ') && !trimmed.includes('T')
-      ? trimmed.replace(' ', 'T')
-      : trimmed;
-    const d = new Date(normalized);
-    if (!Number.isNaN(d.getTime())) {
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    }
-    const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-    if (match) return match[1];
-  } else if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
-    return `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
-  }
-  return null;
+  return getSharedHabitArchivedDateStr(habit);
 }
 
 /**
@@ -150,10 +93,10 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
     };
   }
 
-  // 1b. Archived habits after their archive date (or on archive date without a completion) are hidden
+  // 1b. Archived habits remain eligible through archived_at inclusive; hidden only on days after archive date
   const archivedDateStr = getHabitArchivedDateStr(habit);
   const isArchived = Boolean(archivedDateStr);
-  if (archivedDateStr && (dateStr > archivedDateStr || (dateStr === archivedDateStr && log?.status !== true))) {
+  if (archivedDateStr && dateStr > archivedDateStr) {
     return {
       type: 'ARCHIVED',
       symbol: '',
@@ -367,13 +310,11 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
       }
     }
 
-    const rate = scheduledDays > 0 ? Math.round((completedDays / scheduledDays) * 100) : 0;
+    const rate = calculateCappedPercent(completedDays, scheduledDays);
     return { habit, scheduledDays, completedDays, rate };
   });
 
-  const completionRate = totalScheduledOpportunities > 0
-    ? Math.round((completedScheduledOpportunities / totalScheduledOpportunities) * 100)
-    : 0;
+  const completionRate = calculateCappedPercent(completedScheduledOpportunities, totalScheduledOpportunities);
 
   // Best performing habit (with at least 1 scheduled day)
   const sortedHabits = [...habitPerformance]
@@ -408,7 +349,7 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
       }
     });
 
-    const rate = dayScheduled > 0 ? Math.round((dayCompleted / dayScheduled) * 100) : 0;
+    const rate = calculateCappedPercent(dayCompleted, dayScheduled);
     dailySummaryMap[dateStr] = {
       scheduled: dayScheduled,
       completed: dayCompleted,
