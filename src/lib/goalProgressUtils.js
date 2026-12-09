@@ -26,17 +26,19 @@ export function isGoalTargetReached(goal, value = goal?.current_value) {
   return isDownwardGoal(goal) ? numericVal <= targetVal : numericVal >= targetVal;
 }
 
-export function resolveGoalProgressUpdate({ goal, newValue, confirmedReopen = false }) {
+export function resolveGoalProgressUpdate({ goal, newValue, confirmedReopen = false, milestones = [] }) {
   const numericNew = Number(newValue);
   const currentVal = Number(goal?.current_value) || 0;
   const hasTarget = hasGoalNumericTarget(goal);
   const targetVal = hasTarget ? Number(goal?.target_value) : 0;
   const downward = isDownwardGoal(goal);
+  const hasMilestones = Array.isArray(milestones) && milestones.length > 0;
+  const allMilestonesDone = !hasMilestones || milestones.every((m) => Boolean(m?.completed));
 
   if (goal?.status === 'Completed') {
-    const stayedCompleted = !hasTarget || (downward
+    const stayedCompleted = (!hasTarget || (downward
       ? (numericNew <= targetVal || numericNew <= currentVal)
-      : (numericNew >= targetVal || numericNew >= currentVal));
+      : (numericNew >= targetVal || numericNew >= currentVal))) && allMilestonesDone;
     if (stayedCompleted) {
       return {
         needsConfirm: false,
@@ -60,7 +62,7 @@ export function resolveGoalProgressUpdate({ goal, newValue, confirmedReopen = fa
   const reachedTarget = hasTarget && isGoalTargetReached(goal, numericNew);
   return {
     needsConfirm: false,
-    nextStatus: reachedTarget ? 'Completed' : 'In Progress',
+    nextStatus: reachedTarget && allMilestonesDone ? 'Completed' : 'In Progress',
   };
 }
 

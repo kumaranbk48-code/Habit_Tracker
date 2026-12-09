@@ -8,7 +8,7 @@
  * - Only when zero children exist does parent status === 'Completed' imply 100%.
  */
 
-import { hasGoalNumericTarget } from './goalProgressUtils.js';
+import { hasGoalNumericTarget, isGoalTargetReached } from './goalProgressUtils.js';
 
 export function computeNumericGoalPct(goal) {
   if (!hasGoalNumericTarget(goal)) return 0;
@@ -25,12 +25,43 @@ export function computeNumericGoalPct(goal) {
 export function computeGoalProgress(goal, milestones = []) {
   const msList = Array.isArray(milestones) ? milestones : [];
   const hasQuantity = hasGoalNumericTarget(goal);
+  const numericPct = hasQuantity ? computeNumericGoalPct(goal) : null;
+  const numericReached = hasQuantity ? isGoalTargetReached(goal, goal?.current_value) : true;
 
   if (msList.length > 0) {
     const done = msList.filter((m) => Boolean(m?.completed)).length;
     const total = msList.length;
-    const pct = Math.round((done / total) * 100);
-    const isCompleted = done === total;
+    const milestonesPct = Math.round((done / total) * 100);
+    const milestonesReached = done === total;
+
+    if (hasQuantity) {
+      const isCompleted = milestonesReached && numericReached;
+      const pct = isCompleted
+        ? 100
+        : Math.min(99, Math.min(numericPct ?? 0, milestonesPct));
+      const status = isCompleted
+        ? 'Completed'
+        : (done > 0 || (numericPct ?? 0) > 0 || milestonesReached || numericReached || goal?.status === 'In Progress')
+          ? 'In Progress'
+          : goal?.status === 'On Hold'
+            ? 'On Hold'
+            : 'Pending';
+      return {
+        pct,
+        done,
+        total,
+        numericPct,
+        milestonesPct,
+        numericReached,
+        milestonesReached,
+        hasQuantity: true,
+        hasChildren: true,
+        isCompleted,
+        status,
+      };
+    }
+
+    const isCompleted = milestonesReached;
     const status = isCompleted
       ? 'Completed'
       : done > 0
@@ -38,7 +69,19 @@ export function computeGoalProgress(goal, milestones = []) {
         : goal?.status === 'On Hold'
           ? 'On Hold'
           : 'Pending';
-    return { pct, done, total, hasChildren: true, isCompleted, status };
+    return {
+      pct: milestonesPct,
+      done,
+      total,
+      numericPct: null,
+      milestonesPct,
+      numericReached: true,
+      milestonesReached,
+      hasQuantity: false,
+      hasChildren: true,
+      isCompleted,
+      status,
+    };
   }
 
   const isCompleted = goal?.status === 'Completed';
@@ -46,7 +89,7 @@ export function computeGoalProgress(goal, milestones = []) {
   if (isCompleted) {
     pct = 100;
   } else if (hasQuantity) {
-    pct = computeNumericGoalPct(goal);
+    pct = numericPct;
   } else if (goal?.status === 'In Progress') {
     pct = 50;
   }
@@ -55,6 +98,11 @@ export function computeGoalProgress(goal, milestones = []) {
     pct,
     done: isCompleted ? 1 : 0,
     total: 0,
+    numericPct,
+    milestonesPct: null,
+    numericReached,
+    milestonesReached: true,
+    hasQuantity,
     hasChildren: false,
     isCompleted,
     status: goal?.status || 'Pending',

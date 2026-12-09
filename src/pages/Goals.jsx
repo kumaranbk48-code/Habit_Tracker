@@ -20,6 +20,7 @@ import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate } from '../lib/goalProgressUtils';
+import { computeGoalProgress } from '../lib/completionProgress';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 function getLocalGoalsMeta(userId) {
@@ -346,6 +347,7 @@ export default function Goals() {
       goal: targetGoal,
       newValue,
       confirmedReopen: Boolean(options?.confirmedReopen),
+      milestones: milestonesByGoal[id] || [],
     });
 
     if (needsConfirm) {
@@ -602,21 +604,56 @@ export default function Goals() {
     }
   };
 
-  const handleAddMilestone = async (goal_id, title) => {
+  const handleAddMilestone = async (goal_id, title, options = {}) => {
+    const targetGoal = goals.find((g) => g.id === goal_id);
+    if (targetGoal?.status === 'Completed' && !options?.confirmedReopen) {
+      setConfirmState({
+        type: 'add_milestone_completed',
+        goalId: goal_id,
+        title,
+        titleText: 'Reopen Completed Goal?',
+        message: 'Adding a new milestone will reopen this completed goal as In Progress. Continue?',
+        cancelLabel: 'Cancel',
+        confirmLabel: 'Add & Reopen',
+        destructive: false,
+      });
+      return false;
+    }
+
     try {
       const res = await fetch('/api/milestones', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-        body: JSON.stringify({ goal_id, title }),
+        body: JSON.stringify({
+          goal_id,
+          title,
+          ...(options?.confirmedReopen ? { reopen_confirmed: true } : {}),
+        }),
       });
       if (res.ok) {
         fetchGoals();
+        return true;
       } else {
         const e = await res.json().catch(() => ({}));
+        if (res.status === 409 && e?.requires_confirm && !options?.confirmedReopen) {
+          setConfirmState({
+            type: 'add_milestone_completed',
+            goalId: goal_id,
+            title,
+            titleText: 'Reopen Completed Goal?',
+            message: 'Adding a new milestone will reopen this completed goal as In Progress. Continue?',
+            cancelLabel: 'Cancel',
+            confirmLabel: 'Add & Reopen',
+            destructive: false,
+          });
+          return false;
+        }
         setToast({ message: e.error || 'Failed to add milestone.', type: 'error' });
+        return false;
       }
     } catch {
       setToast({ message: 'Network error — check your connection.', type: 'error' });
+      return false;
     }
   };
 
@@ -631,14 +668,13 @@ export default function Goals() {
     }
 
     const originalGoal = goals.find((g) => g.id === goal_id);
-    const goalMilestones = milestones.filter((m) => m.goal_id === goal_id);
-    const willBeDone = goalMilestones.filter((m) => (m.id === id ? completed : m.completed)).length;
-    const willComplete = completed && goalMilestones.length > 0 && willBeDone === goalMilestones.length;
-    const derivedStatus = goalMilestones.length > 0
-      ? (willBeDone === goalMilestones.length ? 'Completed' : (willBeDone > 0 ? 'In Progress' : (originalGoal?.status === 'On Hold' ? 'On Hold' : 'Pending')))
-      : originalGoal?.status;
-
     const nextMilestones = milestones.map((m) => (m.id === id ? { ...m, completed } : m));
+    const goalMilestonesNext = nextMilestones.filter((m) => m.goal_id === goal_id);
+    const goalProgressNext = originalGoal && goalMilestonesNext.length > 0
+      ? computeGoalProgress(originalGoal, goalMilestonesNext)
+      : null;
+    const derivedStatus = goalProgressNext ? goalProgressNext.status : originalGoal?.status;
+    const willComplete = derivedStatus === 'Completed' && originalGoal?.status !== 'Completed';
     const nextGoals = derivedStatus
       ? goals.map((g) => (g.id === goal_id ? { ...g, status: derivedStatus } : g))
       : goals;
@@ -1281,7 +1317,7 @@ export default function Goals() {
 
       <ConfirmDialog
         open={Boolean(confirmState)}
-        title={confirmState?.title}
+        title={confirmState?.titleText || confirmState?.title}
         message={confirmState?.message}
         cancelLabel={confirmState?.cancelLabel || 'Cancel'}
         confirmLabel={confirmState?.confirmLabel || 'Confirm'}
@@ -1292,6 +1328,8 @@ export default function Goals() {
           setConfirmState(null);
           if (pending?.type === 'reopen_goal') {
             handleUpdateProgress(pending.goalId, pending.newValue, { confirmedReopen: true });
+          } else if (pending?.type === 'add_milestone_completed') {
+            handleAddMilestone(pending.goalId, pending.title, { confirmedReopen: true });
           } else if (pending?.type === 'delete_goal') {
             executeDeleteGoal(pending.goalId);
           } else if (pending?.type === 'delete_milestone') {

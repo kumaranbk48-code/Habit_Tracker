@@ -72,8 +72,10 @@ export default function GoalCard({
     const title = newTitle.trim();
     if (!title || adding) return;
     setAdding(true);
-    await onAddMilestone(goal.id, title);
-    setNewTitle('');
+    const result = await onAddMilestone(goal.id, title);
+    if (result !== false) {
+      setNewTitle('');
+    }
     setAdding(false);
   };
 
@@ -213,10 +215,12 @@ export default function GoalCard({
 
       {/* Progress Bar & Numeric Tracker */}
       <div className="space-y-2 mb-4">
-        <div className="flex items-center justify-between text-xs font-medium">
+        <div className="flex items-center justify-between gap-2 text-xs font-medium">
           <span className="text-slate-500 dark:text-slate-400">
-            {milestones.length > 0
-              ? 'Roadmap Progress'
+            {milestones.length > 0 && hasQuantity
+              ? `${unit ? `${unit} ` : ''}${currentVal.toLocaleString()} / ${targetVal.toLocaleString()} (${goalProgress.numericPct}%) • Milestones ${goalProgress.done}/${goalProgress.total}`
+              : milestones.length > 0
+              ? `Roadmap Progress (${goalProgress.done}/${goalProgress.total})`
               : hasQuantity
               ? `${unit ? `${unit} ` : ''}${currentVal.toLocaleString()} / ${targetVal.toLocaleString()}`
               : goalType === 'Project'
@@ -225,7 +229,7 @@ export default function GoalCard({
               ? 'Habit Routine'
               : 'Goal Progress'}
           </span>
-          <span className="text-[#3d7a75] dark:text-[#5fae9e] font-bold">{pct}%</span>
+          <span className="text-[#3d7a75] dark:text-[#5fae9e] font-bold flex-shrink-0">{pct}%</span>
         </div>
 
         <div className="h-2 bg-[#f1f3f5] dark:bg-[#14181c] rounded-full overflow-hidden relative">

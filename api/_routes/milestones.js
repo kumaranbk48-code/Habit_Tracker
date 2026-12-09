@@ -2,39 +2,43 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
+import { computeGoalProgress } from '../../src/lib/completionProgress.js';
 
-// Recomputes a goal's status and % from its milestones. When milestones exist,
-// % and status strictly follow ticked / total milestones; a zero-milestone goal
-// keeps its manual status.
-async function recomputeGoalStatus(goal_id, user_id) {
-  const { data: milestones, error: fetchErr } = await supabase
-    .from('goal_milestones')
-    .select('completed')
-    .eq('goal_id', goal_id)
-    .eq('user_id', user_id);
+// Recomputes a goal's status and % from its milestones AND numeric target (when set).
+// A goal with both numeric target and milestones completes only when both are satisfied.
+async function recomputeGoalStatus(goal_id, user_id, options = {}) {
+  const [{ data: goal }, { data: milestones, error: fetchErr }] = await Promise.all([
+    supabase
+      .from('goals')
+      .select('id, status, start_value, current_value, target_value')
+      .eq('id', goal_id)
+      .eq('user_id', user_id)
+      .maybeSingle(),
+    supabase
+      .from('goal_milestones')
+      .select('completed')
+      .eq('goal_id', goal_id)
+      .eq('user_id', user_id),
+  ]);
 
   if (fetchErr) throw fetchErr;
 
   if (!milestones || milestones.length === 0) {
-    const { data: goal } = await supabase
-      .from('goals')
-      .select('status')
-      .eq('id', goal_id)
-      .eq('user_id', user_id)
-      .maybeSingle();
-    const fallbackStatus = goal?.status || 'Pending';
+    const progress = computeGoalProgress(goal, []);
+    const fallbackStatus = progress.status || 'Pending';
     return {
       goal_status: fallbackStatus,
-      goal_pct: fallbackStatus === 'Completed' ? 100 : fallbackStatus === 'In Progress' ? 50 : 0,
+      goal_pct: progress.pct,
+      numeric_pct: progress.numericPct,
       milestones_done: 0,
       milestones_total: 0,
     };
   }
 
-  const total = milestones.length;
-  const done = milestones.filter(m => m.completed).length;
-  const status = done === total ? 'Completed' : done > 0 ? 'In Progress' : 'Pending';
-  const pct = Math.round((done / total) * 100);
+  const progress = computeGoalProgress(goal, milestones);
+  const status = options?.preserveInProgress && progress.status === 'Pending'
+    ? 'In Progress'
+    : progress.status;
 
   const { error: updateErr } = await supabase
     .from('goals')
@@ -46,9 +50,10 @@ async function recomputeGoalStatus(goal_id, user_id) {
 
   return {
     goal_status: status,
-    goal_pct: pct,
-    milestones_done: done,
-    milestones_total: total,
+    goal_pct: progress.pct,
+    numeric_pct: progress.numericPct,
+    milestones_done: progress.done,
+    milestones_total: progress.total,
   };
 }
 
@@ -73,7 +78,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const { goal_id, title } = req.body ?? {};
+      const { goal_id, title, reopen_confirmed } = req.body ?? {};
       if (!goal_id) return res.status(400).json({ error: 'goal_id is required' });
       if (!title?.trim() || title.trim().length > 200) {
         return res.status(400).json({ error: 'title must be between 1 and 200 characters' });
@@ -81,8 +86,16 @@ export default async function handler(req, res) {
 
       // Verify the goal belongs to this user before attaching a milestone
       const { data: goal } = await supabase
-        .from('goals').select('id').eq('id', goal_id).eq('user_id', user_id).maybeSingle();
+        .from('goals').select('id, status').eq('id', goal_id).eq('user_id', user_id).maybeSingle();
       if (!goal) return res.status(404).json({ error: 'Goal not found or access denied' });
+
+      const wasCompletedGoal = goal.status === 'Completed';
+      if (wasCompletedGoal && !reopen_confirmed) {
+        return res.status(409).json({
+          error: 'Adding a milestone to a completed goal requires confirmation to reopen it.',
+          requires_confirm: true,
+        });
+      }
 
       const { data: existing } = await supabase
         .from('goal_milestones').select('order_index')
@@ -97,7 +110,9 @@ export default async function handler(req, res) {
         .single();
       if (error) throw error;
 
-      const goalSummary = await recomputeGoalStatus(goal_id, user_id);
+      const goalSummary = await recomputeGoalStatus(goal_id, user_id, {
+        preserveInProgress: wasCompletedGoal,
+      });
       let reopened_reminder_ids = [];
       if (goalSummary.goal_status !== 'Completed') {
         reopened_reminder_ids = await reopenDoneReminders({
