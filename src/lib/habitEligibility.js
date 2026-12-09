@@ -398,6 +398,11 @@ function addDaysYMD(ymd, deltaDays) {
   return `${yy}-${mm}-${dd}`;
 }
 
+export function computeSeasonEndDate(startYMD, durationDays) {
+  const days = Math.max(1, Math.floor(Number(durationDays) || 1));
+  return addDaysYMD(startYMD || formatLocalDateYMD(), days - 1);
+}
+
 export function computeWeeklyCompletionSummary(
   habits = [],
   trackingLogs = [],

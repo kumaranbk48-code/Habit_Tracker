@@ -4,7 +4,7 @@ import ConfirmDialog from './ConfirmDialog';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
-import { computeSeasonDayState } from '../lib/habitEligibility';
+import { computeSeasonDayState, computeSeasonEndDate } from '../lib/habitEligibility';
 import {
   Calendar, Check, Plus, Pause, Play, Award, Sparkles, AlertCircle,
   Clock, ArrowRight, History, CheckCircle2, Trash2, Edit3, ShieldCheck
@@ -38,13 +38,6 @@ export default function SeasonManagerModal({
   const [confirmState, setConfirmState] = useState(null);
 
   const todayStr = formatLocalYMD();
-
-  // Helper to add days to a date string
-  const addDaysToStr = (baseStr, days) => {
-    const d = new Date(baseStr + 'T00:00:00');
-    d.setDate(d.getDate() + days);
-    return formatLocalYMD(d);
-  };
 
   // Fetch all seasons from server
   const fetchAllSeasons = async () => {
@@ -82,7 +75,7 @@ export default function SeasonManagerModal({
       setFormDesc(initialCreateData.description || '');
       const start = initialCreateData.start_date || todayStr;
       setFormStartDate(start);
-      setFormEndDate(initialCreateData.end_date || addDaysToStr(start, 60));
+      setFormEndDate(initialCreateData.end_date || computeSeasonEndDate(start, 60));
       setSelectedHabitIds(initialCreateData.active_habit_ids || []);
       setIsEditingExisting(false);
       setEditingSeasonId(null);
@@ -91,7 +84,7 @@ export default function SeasonManagerModal({
       setFormName('');
       setFormDesc('');
       setFormStartDate(todayStr);
-      setFormEndDate(addDaysToStr(todayStr, 60));
+      setFormEndDate(computeSeasonEndDate(todayStr, 60));
       setSelectedHabitIds(allHabits.map(h => h.id));
       setIsEditingExisting(false);
       setEditingSeasonId(null);
@@ -108,7 +101,7 @@ export default function SeasonManagerModal({
 
   const handleSetDuration = (days) => {
     const base = formStartDate || todayStr;
-    setFormEndDate(addDaysToStr(base, days));
+    setFormEndDate(computeSeasonEndDate(base, days));
   };
 
   // Create or Update Season submit
@@ -460,7 +453,7 @@ export default function SeasonManagerModal({
                 setFormName('');
                 setFormDesc('');
                 setFormStartDate(todayStr);
-                setFormEndDate(addDaysToStr(todayStr, 60));
+                setFormEndDate(computeSeasonEndDate(todayStr, 60));
                 setSelectedHabitIds(allHabits.filter(h => h.status !== 'paused').map(h => h.id));
                 setEditingSeasonId(null);
               }

@@ -36,6 +36,7 @@ import {
   computeDayHabitStats,
   calculateCappedPercent,
   computeSeasonDayState,
+  computeSeasonEndDate,
   computeWeeklyCompletionSummary,
 } from '../lib/habitEligibility';
 
@@ -681,9 +682,7 @@ export default function Dashboard() {
     tom.setDate(tom.getDate() + 1);
     const startStr = formatLocalYMD(tom);
     const duration = endedSeason?.totalDurationDays || 60;
-    const endD = new Date(tom);
-    endD.setDate(endD.getDate() + duration);
-    const endStr = formatLocalYMD(endD);
+    const endStr = computeSeasonEndDate(startStr, duration);
 
     const carriedIds = habitStats.map(h => h.id);
 
