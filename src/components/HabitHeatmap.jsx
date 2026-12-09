@@ -1,16 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Flame, Sparkles } from 'lucide-react';
-import { computeHeatmapCellStats } from '../lib/habitEligibility';
-
-function getLevel(completed, total) {
-  if (!total || completed === 0) return 0;
-  const ratio = completed / total;
-  if (ratio >= 0.76) return 4;
-  if (ratio >= 0.51) return 3;
-  if (ratio >= 0.26) return 2;
-  return 1;
-}
+import { computeHeatmapCellStats, getHeatmapLevel } from '../lib/habitEligibility';
 
 function getMonthsData(today) {
   const monthsData = [];
@@ -155,7 +146,7 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                       if (!date) return <div key={di} style={{ width: 11, height: 11 }} />;
                       const dayData = data[date];
                       const { completed, total: effectiveTotal, pct } = computeHeatmapCellStats(dayData, totalHabits);
-                      const level = getLevel(completed, effectiveTotal);
+                      const level = getHeatmapLevel(completed, effectiveTotal);
                       const colorClass = getCellColorClass(level);
                       const selectCell = (el) => {
                         setTooltip({

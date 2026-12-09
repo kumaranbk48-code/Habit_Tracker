@@ -318,10 +318,24 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
   };
 }
 
+export function getHeatmapLevel(completed, total) {
+  const numDone = Number(completed) || 0;
+  const numTotal = Number(total) || 0;
+  if (numDone <= 0) return 0;
+  if (numTotal <= 0) return 4;
+  const ratio = Math.min(1, numDone / numTotal);
+  if (ratio >= 0.76) return 4;
+  if (ratio >= 0.51) return 3;
+  if (ratio >= 0.26) return 2;
+  return 1;
+}
+
 export function computeHeatmapCellStats(dayData, fallbackTotalHabits = 0) {
   const completed = Number(dayData?.completed) || 0;
   const hasDayTotal = dayData && dayData.total !== undefined && dayData.total !== null;
   const total = hasDayTotal ? (Number(dayData.total) || 0) : (Number(fallbackTotalHabits) || 0);
-  const pct = calculateCappedPercent(completed, total);
+  const pct = total > 0
+    ? calculateCappedPercent(completed, total)
+    : (completed > 0 ? 100 : 0);
   return { completed, total, pct };
 }
