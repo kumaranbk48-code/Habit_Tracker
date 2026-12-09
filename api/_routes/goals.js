@@ -2,6 +2,7 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
+import { hasGoalNumericTarget, isGoalTargetReached, resolveGoalProgressUpdate } from '../../src/lib/goalProgressUtils.js';
 
 const columnCache = new Map();
 
@@ -165,9 +166,52 @@ export default async function handler(req, res) {
       }
       if (!existingGoal) return res.status(404).json({ error: 'Goal not found or access denied' });
 
+      const parsedTarget = target_value !== undefined
+        ? (target_value !== null && target_value !== '' ? Number(target_value) : null)
+        : (existingGoal.target_value !== null && existingGoal.target_value !== undefined ? Number(existingGoal.target_value) : null);
+      const parsedStart = start_value !== undefined
+        ? (start_value !== null && start_value !== '' ? Number(start_value) : 0)
+        : (Number(existingGoal.start_value) || 0);
+      let resolvedCurrentValue = current_value !== undefined
+        ? (current_value !== null && current_value !== '' ? Number(current_value) : 0)
+        : undefined;
+
+      const goalForDirection = {
+        ...existingGoal,
+        start_value: parsedStart,
+        target_value: parsedTarget,
+        current_value: resolvedCurrentValue !== undefined ? resolvedCurrentValue : existingGoal.current_value,
+      };
+      const hasNumericTarget = hasGoalNumericTarget(goalForDirection);
+
       let finalStatus = status;
-      // Only auto-derive status from milestones if status is not explicitly specified
-      if (finalStatus === undefined) {
+      if (resolvedCurrentValue !== undefined && hasNumericTarget && status !== 'On Hold') {
+        const { data: msCheckRows } = await supabase
+          .from('goal_milestones')
+          .select('completed')
+          .eq('goal_id', id)
+          .eq('user_id', user_id);
+        const msList = Array.isArray(msCheckRows) ? msCheckRows : [];
+
+        if (status === undefined || status === 'Completed' || status === 'In Progress') {
+          const baseGoalStatus = existingGoal.status === 'Completed' && status === 'In Progress'
+            ? 'In Progress'
+            : existingGoal.status;
+          const transition = resolveGoalProgressUpdate({
+            goal: {
+              ...existingGoal,
+              start_value: parsedStart,
+              target_value: parsedTarget,
+              status: baseGoalStatus,
+            },
+            newValue: resolvedCurrentValue,
+            confirmedReopen: status === 'In Progress' || status === undefined,
+            milestones: msList,
+          });
+          finalStatus = transition.nextStatus;
+        }
+      } else if (finalStatus === undefined) {
+        // Only auto-derive status from milestones if status is not explicitly specified
         const { data: milestones } = await supabase
           .from('goal_milestones')
           .select('completed')
@@ -212,31 +256,11 @@ export default async function handler(req, res) {
         }
       }
 
-      const parsedTarget = target_value !== undefined
-        ? (target_value !== null && target_value !== '' ? Number(target_value) : null)
-        : (existingGoal.target_value !== null && existingGoal.target_value !== undefined ? Number(existingGoal.target_value) : null);
-      let resolvedCurrentValue = current_value !== undefined
-        ? (current_value !== null && current_value !== '' ? Number(current_value) : 0)
-        : undefined;
-      if (
-        finalStatus === undefined &&
-        existingGoal.status === 'Completed' &&
-        resolvedCurrentValue !== undefined &&
-        (
-          !parsedTarget ||
-          resolvedCurrentValue >= parsedTarget ||
-          resolvedCurrentValue >= Number(existingGoal.current_value || 0)
-        )
-      ) {
-        finalStatus = 'Completed';
-      }
       if (
         finalStatus === 'Completed' &&
         resolvedCurrentValue === undefined &&
-        parsedTarget !== null &&
-        Number.isFinite(parsedTarget) &&
-        parsedTarget > 0 &&
-        Number(existingGoal.current_value || 0) < parsedTarget
+        hasNumericTarget &&
+        !isGoalTargetReached(goalForDirection, existingGoal.current_value)
       ) {
         resolvedCurrentValue = parsedTarget;
       }
