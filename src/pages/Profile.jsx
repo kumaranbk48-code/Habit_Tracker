@@ -10,7 +10,8 @@ import BadgeGrid from '../components/BadgeGrid';
 import Modal from '../components/Modal';
 import UserAvatar from '../components/UserAvatar';
 import { motion } from 'framer-motion';
-import { calculateXP, checkNewBadges, getLevelInfo } from '../hooks/useGamification';
+import { calculateXP, checkNewBadges, getLevelInfo, calculateCategoryStreaks } from '../hooks/useGamification';
+import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   isNative,
@@ -23,6 +24,7 @@ import {
 export default function Profile() {
   const { user, signOut, signOutDirect } = useAuth();
   const [dashStats, setDashStats] = useState(null);
+  const [categoryStreaks, setCategoryStreaks] = useState({ dailyStreak: 0, weeklyStreak: 0, monthlyStreak: 0 });
   const [unlockedIds, setUnlockedIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -128,13 +130,12 @@ export default function Profile() {
         return;
       }
 
-      const [dashRes, achRes] = await Promise.all([
-        fetch('/api/dashboard', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch('/api/achievements', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }).catch(() => null),
+      const authHeaders = { headers: { Authorization: `Bearer ${session.access_token}` } };
+      const [dashRes, achRes, habitsRes, trackingRes] = await Promise.all([
+        fetch('/api/dashboard', authHeaders),
+        fetch('/api/achievements', authHeaders).catch(() => null),
+        fetchAllPaginated('/api/habits?includeArchived=true', authHeaders).catch(() => ({ ok: false, data: [] })),
+        fetchAllPaginated('/api/tracking', authHeaders).catch(() => ({ ok: false, data: [] })),
       ]);
 
       let statsData = null;
@@ -145,6 +146,11 @@ export default function Profile() {
         setLoadError(true);
       }
 
+      const allHabitsArr = habitsRes?.ok && Array.isArray(habitsRes.data) ? habitsRes.data : [];
+      const trackingArr = trackingRes?.ok && Array.isArray(trackingRes.data) ? trackingRes.data : [];
+      const streaks = calculateCategoryStreaks(allHabitsArr, trackingArr);
+      setCategoryStreaks(streaks);
+
       let earned = [];
       if (achRes && achRes.ok) {
         const achJson = await achRes.json();
@@ -154,7 +160,7 @@ export default function Profile() {
       }
 
       if (statsData) {
-        const newBadges = checkNewBadges(statsData, earned);
+        const newBadges = checkNewBadges({ ...statsData, ...streaks }, earned);
         const allUnlocked = [...new Set([...earned, ...newBadges])];
         setUnlockedIds(allUnlocked);
         if (allUnlocked.length > 0 && achRes && !achRes.ok) {
@@ -778,11 +784,7 @@ export default function Profile() {
         loading={badgesLoading || loading}
         error={badgesError || (loadError && !dashStats)}
         onRetry={fetchProfileData}
-        categoryStreaks={{
-          dailyStreak: dashStats?.currentStreak || 0,
-          weeklyStreak: Math.floor((dashStats?.currentStreak || 0) / 7),
-          monthlyStreak: Math.floor((dashStats?.currentStreak || 0) / 30),
-        }}
+        categoryStreaks={categoryStreaks}
       />
 
       {/* ── Edit Profile Modal ── */}
