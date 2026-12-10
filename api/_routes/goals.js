@@ -2,6 +2,7 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
+import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { hasGoalNumericTarget, isGoalTargetReached, resolveGoalProgressUpdate } from '../../src/lib/goalProgressUtils.js';
 
 const columnCache = new Map();
@@ -75,10 +76,12 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
+      const timeZone = getUserTimeZone(req, user);
+      const defaultStartDate = getDateInTimeZone(new Date(), timeZone);
       const {
         goal_name, target_date, status, goal_type = 'Target',
         current_value, target_value, start_value, unit = '',
-        start_date = new Date().toISOString().split('T')[0], bad_habit = false
+        start_date = defaultStartDate, bad_habit = false
       } = req.body ?? {};
 
       if (!goal_name?.trim() || goal_name.trim().length > 200) {

@@ -2,6 +2,52 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
+import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
+import { fetchAllSupabaseRows } from './paginate-query.js';
+
+function addCalendarDaysYMD(ymd, deltaDays) {
+  const [y, m, d] = String(ymd || '').split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + deltaDays));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+export function computeLearningActivityStats(activities = [], timeZone = 'UTC', nowDate = new Date()) {
+  const activityDates = new Set();
+  for (const activity of activities || []) {
+    const raw = activity?.created_at;
+    if (!raw) continue;
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      activityDates.add(trimmed);
+      continue;
+    }
+    const dt = new Date(raw);
+    if (!Number.isNaN(dt.getTime())) {
+      activityDates.add(getDateInTimeZone(dt, timeZone));
+    }
+  }
+
+  const todayStr = getDateInTimeZone(nowDate, timeZone);
+  let streak = 0;
+  if (activityDates.size > 0) {
+    const maxLookback = Math.max(365, activityDates.size + 365);
+    for (let i = 0; i < maxLookback; i += 1) {
+      const dateStr = addCalendarDaysYMD(todayStr, -i);
+      if (activityDates.has(dateStr)) {
+        streak += 1;
+      } else {
+        // Same as habits: today with no activity yet does not reset streak until the day ends
+        if (i === 0) continue;
+        break;
+      }
+    }
+  }
+
+  return {
+    streak,
+    totalActiveDays: activityDates.size,
+  };
+}
 
 const createJourneyIdempotencyCache = new Map();
 const JOURNEY_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
@@ -161,6 +207,7 @@ export default async function handler(req, res) {
   if (userErr || !user) return res.status(401).json({ error: 'Invalid or expired token' });
 
   const userId = user.id;
+  const timeZone = getUserTimeZone(req, user);
   const action = req.query.action || req.body?.action || 'dashboard';
 
   try {
@@ -171,7 +218,9 @@ export default async function handler(req, res) {
         supabase.from('learning_phases').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
         supabase.from('learning_topics').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
         supabase.from('learning_tasks').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_activities').select('*').eq('user_id', userId).order('created_at', { ascending: false }).limit(50)
+        fetchAllSupabaseRows(() =>
+          supabase.from('learning_activities').select('created_at').eq('user_id', userId).order('created_at', { ascending: false })
+        ),
       ]);
 
       if (jRes.error) {
@@ -249,25 +298,7 @@ export default async function handler(req, res) {
         journey_title: journeys.find(journey => journey.id === task.journey_id)?.title || 'Journey'
       }));
 
-      const activityDates = new Set(
-        activities
-          .filter(activity => activity.created_at)
-          .map(activity => new Date(activity.created_at).toISOString().split('T')[0])
-      );
-
-      let streak = 0;
-      const checkDate = new Date();
-      for (let index = 0; index < 365; index += 1) {
-        const date = checkDate.toISOString().split('T')[0];
-        if (activityDates.has(date)) {
-          streak += 1;
-          checkDate.setDate(checkDate.getDate() - 1);
-        } else if (index > 0) {
-          break;
-        } else {
-          break;
-        }
-      }
+      const { streak, totalActiveDays } = computeLearningActivityStats(activities, timeZone);
 
       return res.status(200).json({
         db_configured: true,
@@ -276,7 +307,7 @@ export default async function handler(req, res) {
         todaysFocus: focusTasks,
         stats: {
           streak,
-          totalActiveDays: activityDates.size,
+          totalActiveDays,
           topicsCompleted: topics.filter(topic => isTopicEffectivelyCompleted(topic, tasks)).length,
           tasksCompleted: tasks.filter(task => task.completed).length,
           activeJourneysCount: activeJourneys.length
@@ -407,6 +438,7 @@ export default async function handler(req, res) {
       }
 
       const now = new Date().toISOString();
+      const todayInUserTz = getDateInTimeZone(new Date(), timeZone);
       const journeyId = crypto.randomUUID();
       const journey = {
         id: journeyId,
@@ -418,7 +450,7 @@ export default async function handler(req, res) {
         icon: icon || 'GraduationCap',
         status: 'Active',
         structure_type,
-        start_date: now.split('T')[0],
+        start_date: todayInUserTz,
         target_date: target_date || null,
         created_at: now,
         updated_at: now
