@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Plus, RotateCcw } from 'lucide-react';
+import { getMaxQuantityForUnit } from '../lib/inputLimits';
 
 // Displays progress for a quantity-based habit (e.g. "2 / 3 liters") with a
 // small input to log more and a reset button to correct mistakes.
@@ -8,6 +9,7 @@ export default function QuantityTracker({ current = 0, target = 0, unit = '', on
 
   const safeCurrent = Number(current) || 0;
   const safeTarget   = Number(target)  || 0;
+  const maxAllowed   = getMaxQuantityForUnit(unit);
   const pct  = safeTarget > 0 ? Math.min(100, Math.round((safeCurrent / safeTarget) * 100)) : 0;
   const done = safeTarget > 0 && safeCurrent >= safeTarget;
 
@@ -20,6 +22,10 @@ export default function QuantityTracker({ current = 0, target = 0, unit = '', on
   const handleAdd = () => {
     const val = parseFloat(amount);
     if (!isNaN(val) && val > 0) {
+      if (val > maxAllowed || safeCurrent + val > maxAllowed) {
+        onAdd(val); // Delegate to Habits.handleLogQuantity so its toast surfaces the limit message
+        return;
+      }
       onAdd(val);
       setAmount('');
     }
@@ -44,6 +50,7 @@ export default function QuantityTracker({ current = 0, target = 0, unit = '', on
           type="number"
           step="any"
           min="0"
+          max={maxAllowed}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAdd(); } }}

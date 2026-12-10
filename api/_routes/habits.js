@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { validateHabitName, validateQuantityAmount } from '../../src/lib/inputLimits.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -72,8 +73,9 @@ export default async function handler(req, res) {
     if (req.method === 'POST') {
       const { habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration } = req.body ?? {};
 
-      if (!habit_name?.trim() || habit_name.trim().length > 150) {
-        return res.status(400).json({ error: 'habit_name must be between 1 and 150 characters' });
+      const nameCheck = validateHabitName(habit_name);
+      if (!nameCheck.valid) {
+        return res.status(400).json({ error: nameCheck.error });
       }
       if (timer_duration !== undefined && timer_duration !== null && timer_duration !== '' && (Number(timer_duration) < 0 || !Number.isFinite(Number(timer_duration)))) {
         return res.status(400).json({ error: 'timer_duration must be positive' });
@@ -90,6 +92,10 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'unit is required for quantity habits (e.g. liters, pages)' });
         }
         unitClean = unit.trim();
+        const qtyCheck = validateQuantityAmount(tq, unitClean);
+        if (!qtyCheck.valid) {
+          return res.status(400).json({ error: qtyCheck.error });
+        }
       }
 
       const insertObj = {
@@ -146,8 +152,11 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Deleted habit cannot be edited or resumed.' });
       }
 
-      if (habit_name !== undefined && (!habit_name.trim() || habit_name.trim().length > 150)) {
-        return res.status(400).json({ error: 'habit_name must be between 1 and 150 characters' });
+      if (habit_name !== undefined) {
+        const nameCheck = validateHabitName(habit_name);
+        if (!nameCheck.valid) {
+          return res.status(400).json({ error: nameCheck.error });
+        }
       }
       if (target_quantity !== undefined && target_quantity !== null && target_quantity !== '' && Number(target_quantity) < 0) {
         return res.status(400).json({ error: 'target_quantity cannot be negative' });
@@ -165,6 +174,16 @@ export default async function handler(req, res) {
             return res.status(400).json({ error: 'unit is required for quantity habits (e.g. liters, pages)' });
           }
           unitClean = unit.trim();
+          const qtyCheck = validateQuantityAmount(tq, unitClean);
+          if (!qtyCheck.valid) {
+            return res.status(400).json({ error: qtyCheck.error });
+          }
+        }
+      } else if (target_quantity !== undefined && target_quantity !== null && target_quantity !== '') {
+        const effUnit = unit !== undefined ? unit : (existingHabit.unit || '');
+        const qtyCheck = validateQuantityAmount(target_quantity, effUnit);
+        if (!qtyCheck.valid) {
+          return res.status(400).json({ error: qtyCheck.error });
         }
       }
 

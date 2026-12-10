@@ -1,20 +1,15 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { validateHabitName } from '../src/lib/inputLimits.js';
 
 describe('Input Validation & Boundary Rules', () => {
-  test('Habit Name Constraints: Must be 1-150 characters and not blank', () => {
-    function validateHabitName(name) {
-      if (!name || typeof name !== 'string') return false;
-      const trimmed = name.trim();
-      return trimmed.length >= 1 && trimmed.length <= 150;
-    }
-
-    assert.equal(validateHabitName('Drink 2L Water'), true);
-    assert.equal(validateHabitName(''), false);
-    assert.equal(validateHabitName('   '), false);
-    assert.equal(validateHabitName(null), false);
-    assert.equal(validateHabitName('A'.repeat(150)), true);
-    assert.equal(validateHabitName('A'.repeat(151)), false);
+  test('Habit Name Constraints: Must be 1-60 characters and not blank', () => {
+    assert.equal(validateHabitName('Drink 2L Water').valid, true);
+    assert.equal(validateHabitName('').valid, false);
+    assert.equal(validateHabitName('   ').valid, false);
+    assert.equal(validateHabitName(null).valid, false);
+    assert.equal(validateHabitName('A'.repeat(60)).valid, true);
+    assert.equal(validateHabitName('A'.repeat(61)).valid, false);
   });
 
   test('Milestone Title Constraints: Must be 1-200 characters', () => {

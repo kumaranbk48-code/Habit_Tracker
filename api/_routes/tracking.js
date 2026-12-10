@@ -2,6 +2,7 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
+import { getMaxQuantityForUnit } from '../../src/lib/inputLimits.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -71,7 +72,7 @@ export default async function handler(req, res) {
       // Verify habit belongs to this user
       let { data: habit, error: habitErr } = await supabase
         .from('habits')
-        .select('tracking_type, target_quantity, status, archived_at')
+        .select('tracking_type, target_quantity, unit, status, archived_at')
         .eq('id', habit_id)
         .eq('user_id', user_id)
         .maybeSingle();
@@ -79,7 +80,7 @@ export default async function handler(req, res) {
       if (habitErr && (habitErr.code === 'PGRST204' || habitErr.code === '42703' || String(habitErr.message || '').includes('archived_at'))) {
         const fallback = await supabase
           .from('habits')
-          .select('tracking_type, target_quantity, status')
+          .select('tracking_type, target_quantity, unit, status')
           .eq('id', habit_id)
           .eq('user_id', user_id)
           .maybeSingle();
@@ -108,6 +109,7 @@ export default async function handler(req, res) {
 
       if (habit.tracking_type === 'quantity') {
         const target = Number(habit.target_quantity) || 1;
+        const maxQty = getMaxQuantityForUnit(habit.unit || '');
         if (action === 'reset' || status === false) {
           newQuantity = 0;
           newStatus = false;
@@ -118,12 +120,22 @@ export default async function handler(req, res) {
         } else if (action === 'set' || req.body.quantity_completed !== undefined) {
           const rawVal = action === 'set' && amount !== undefined ? amount : req.body.quantity_completed;
           const val = Number(rawVal);
-          newQuantity = Number.isFinite(val) ? Math.max(0, val) : target;
+          if (!Number.isFinite(val)) {
+            newQuantity = target;
+          } else {
+            if (val > maxQty) {
+              return res.status(400).json({ error: `Quantity cannot exceed ${maxQty}${habit.unit ? ' ' + habit.unit : ''}` });
+            }
+            newQuantity = Math.max(0, val);
+          }
           newStatus = newQuantity >= target;
         } else {
           // Increment or add
           const inc = Number(amount);
           if (Number.isFinite(inc)) {
+            if (inc > maxQty || newQuantity + inc > maxQty) {
+              return res.status(400).json({ error: `Quantity cannot exceed ${maxQty}${habit.unit ? ' ' + habit.unit : ''}` });
+            }
             newQuantity = Math.max(0, newQuantity + inc);
           } else if (status === true) {
             newQuantity = target;

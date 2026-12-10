@@ -26,6 +26,12 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { computeHabitProgressSummary } from '../lib/habitProgress';
+import {
+  MAX_HABIT_NAME_LENGTH,
+  getMaxQuantityForUnit,
+  validateHabitName,
+  validateQuantityAmount,
+} from '../lib/inputLimits';
 
 const PRESET_COLORS = ['#3d7a75', '#6b8e6a', '#c99a52', '#b3574f', '#7570ab', '#b6708f', '#4a95a3', '#6b7785'];
 
@@ -351,6 +357,12 @@ export default function Habits() {
     e.preventDefault();
     if (formLoading) return;
 
+    const nameCheck = validateHabitName(form.habit_name);
+    if (!nameCheck.valid) {
+      setToast({ message: `Habit name must be 1–${MAX_HABIT_NAME_LENGTH} characters.`, type: 'error' });
+      return;
+    }
+
     if (form.tracking_type === 'quantity') {
       if (!form.target_quantity || Number(form.target_quantity) <= 0) {
         setToast({ message: 'Please enter a target amount greater than 0.', type: 'error' });
@@ -358,6 +370,11 @@ export default function Habits() {
       }
       if (!form.unit?.trim()) {
         setToast({ message: 'Please enter a unit (e.g. liters, pages, minutes).', type: 'error' });
+        return;
+      }
+      const qtyCheck = validateQuantityAmount(form.target_quantity, form.unit.trim());
+      if (!qtyCheck.valid) {
+        setToast({ message: qtyCheck.error, type: 'error' });
         return;
       }
     }
@@ -609,6 +626,13 @@ export default function Habits() {
     const existing = tracking.find((t) => t.habit_id === habitId);
     const oldQty = existing?.quantity_completed || 0;
     const newQty = reset ? 0 : Math.max(0, oldQty + Number(amount));
+    if (!reset) {
+      const qtyCheck = validateQuantityAmount(newQty, habit?.unit || '');
+      if (!qtyCheck.valid) {
+        setToast({ message: qtyCheck.error, type: 'error' });
+        return;
+      }
+    }
     const target = Number(habit?.target_quantity) || 1;
     const newStatus = newQty >= target;
 
@@ -1364,11 +1388,15 @@ export default function Habits() {
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit Habit' : 'Add New Habit'}>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Habit Name</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Habit Name</label>
+              <span className="text-[10px] text-slate-400 font-mono">{(form.habit_name || '').length}/{MAX_HABIT_NAME_LENGTH}</span>
+            </div>
             <input
               required
+              maxLength={MAX_HABIT_NAME_LENGTH}
               value={form.habit_name}
-              onChange={(e) => setForm({ ...form, habit_name: e.target.value })}
+              onChange={(e) => setForm({ ...form, habit_name: e.target.value.slice(0, MAX_HABIT_NAME_LENGTH) })}
               className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-slate-800 dark:text-slate-100"
               placeholder="e.g. Morning Exercise or Read 20 Pages"
             />
@@ -1484,6 +1512,7 @@ export default function Habits() {
                   type="number"
                   step="any"
                   min="0.01"
+                  max={getMaxQuantityForUnit(form.unit)}
                   required
                   value={form.target_quantity}
                   onChange={(e) => setForm({ ...form, target_quantity: e.target.value })}
