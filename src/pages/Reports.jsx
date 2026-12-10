@@ -14,6 +14,7 @@ import autoTable from 'jspdf-autotable';
 import { motion, AnimatePresence } from 'framer-motion';
 import HabizLoader from '../components/HabizLoader';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
+import { exportUnicodeReportToPdf } from '../lib/pdfExportUtils';
 
 function formatLocalYMD(d) {
   const year = d.getFullYear();
@@ -235,40 +236,17 @@ export default function Reports() {
 
   const isNextDisabled = reportType === 'weekly' ? weekOffset >= 0 : reportType === 'monthly' ? monthOffset >= 0 : false;
 
-  // PDF Export
+  // PDF Export (canvas-backed Unicode rendering for Hindi/Tamil & plain ASCII copy)
   const exportPDF = async () => {
     if (!data || pdfLoading) return;
     setPdfLoading(true);
     try {
-      const doc = new jsPDF();
-      doc.setFontSize(18);
-      doc.text(`HabiZ — ${reportType.charAt(0).toUpperCase() + reportType.slice(1)} Report`, 14, 20);
-      doc.setFontSize(11);
-      doc.setTextColor(120);
-      doc.text(`Period: ${data.fromDate} → ${data.toDate}`, 14, 30);
-      doc.text(`Completion Rate: ${data.completionRate}%   |   Total Completions: ${data.totalCompletions} / ${data.totalPossible}`, 14, 38);
-      doc.setTextColor(0);
-
-      autoTable(doc, {
-        startY: 46,
-        head: [['Habit', 'Category', 'Completions', 'Period Rate']],
-        body: (data.habitStats || []).map(h => [
-          h.archived_at ? `${h.name} (Deleted)` : h.status === 'paused' ? `${h.name} (Paused)` : h.name,
-          h.category,
-          h.count,
-          `${h.rate || 0}%`
-        ]),
-        headStyles: { fillColor: [23, 130, 116] },
+      await exportUnicodeReportToPdf({
+        reportType,
+        data,
+        createDoc: () => new jsPDF(),
+        autoTableImpl: autoTable,
       });
-
-      autoTable(doc, {
-        startY: (doc.lastAutoTable?.finalY ?? 46) + 10,
-        head: [['Goal', 'Target Date', 'Status']],
-        body: (data.goals || []).map(g => [g.goal_name, g.target_date, g.status]),
-        headStyles: { fillColor: [23, 130, 116] },
-      });
-
-      doc.save(`habiz-report-${reportType}-${data.fromDate}.pdf`);
     } catch (err) {
       console.error('PDF export error:', err);
       alert('PDF export failed: ' + err.message);
