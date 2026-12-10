@@ -391,6 +391,31 @@ export function calculateHabitStreaksFromDates(completionDates, todayStr) {
   return { currentStreak, longestStreak };
 }
 
+export function computeOptimisticStreak(prevTracking = [], nextTracking = [], stats = null, todayStr = '') {
+  const prevStreak = Number(stats?.currentStreak) || 0;
+  const hadDoneToday = (prevTracking || []).some(
+    (t) => t?.status === true && t?.completion_date === todayStr
+  );
+  const hasDoneTodayAfter = (nextTracking || []).some(
+    (t) => t?.status === true && t?.completion_date === todayStr
+  );
+
+  const datesAfter = new Set(
+    (nextTracking || [])
+      .filter((t) => t?.status === true && t?.completion_date)
+      .map((t) => t.completion_date)
+  );
+  const { currentStreak: computedAfter } = calculateHabitStreaksFromDates(datesAfter, todayStr);
+
+  if (!hadDoneToday && hasDoneTodayAfter) {
+    return Math.max(computedAfter, prevStreak + 1);
+  }
+  if (hadDoneToday && !hasDoneTodayAfter) {
+    return Math.min(computedAfter, Math.max(0, prevStreak - 1));
+  }
+  return Math.max(computedAfter, prevStreak);
+}
+
 // Returns array of newly unlocked badge IDs (ones earned but not yet saved)
 export function checkNewBadges(stats, alreadyUnlocked = []) {
   return BADGES

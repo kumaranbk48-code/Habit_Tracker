@@ -130,17 +130,21 @@ export default function XPLevelBar({ xp = 0, compact = false }) {
       )}
 
       {/* Mini XP Breakdown / Gain Rules */}
-      <div className="pt-3 border-t border-white/[0.05] grid grid-cols-3 gap-2.5 text-center text-xs relative z-10">
+      <div className="pt-3 border-t border-white/[0.05] grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5 text-center text-xs relative z-10">
         <div className="p-2.5 sm:p-3 rounded-2xl bg-white/[0.025] border border-white/[0.04]">
-          <span className="block font-black text-white font-mono text-sm text-teal-300">+10 XP</span>
+          <span className="block font-black font-mono text-sm text-teal-300">+10 XP</span>
           <span className="text-[10px] text-slate-400 font-medium mt-0.5">Per Habit</span>
         </div>
         <div className="p-2.5 sm:p-3 rounded-2xl bg-white/[0.025] border border-white/[0.04]">
-          <span className="block font-black text-white font-mono text-sm text-amber-300">+2 XP</span>
+          <span className="block font-black font-mono text-sm text-amber-300">+2 XP</span>
           <span className="text-[10px] text-slate-400 font-medium mt-0.5">Streak Day</span>
         </div>
         <div className="p-2.5 sm:p-3 rounded-2xl bg-white/[0.025] border border-white/[0.04]">
-          <span className="block font-black text-white font-mono text-sm text-teal-300">+100 XP</span>
+          <span className="block font-black font-mono text-sm text-emerald-300">+50 XP</span>
+          <span className="text-[10px] text-slate-400 font-medium mt-0.5">Perfect Day</span>
+        </div>
+        <div className="p-2.5 sm:p-3 rounded-2xl bg-white/[0.025] border border-white/[0.04]">
+          <span className="block font-black font-mono text-sm text-teal-300">+100 XP</span>
           <span className="text-[10px] text-slate-400 font-medium mt-0.5">Goal Hit</span>
         </div>
       </div>

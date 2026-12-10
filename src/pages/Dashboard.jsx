@@ -23,7 +23,7 @@ import SeasonReviewModal   from '../components/SeasonReviewModal';
 import PausedHabitsModal   from '../components/PausedHabitsModal';
 import HabizLoader          from '../components/HabizLoader';
 import { useConfetti } from '../hooks/useConfetti';
-import { calculateXP, checkNewBadges, calculateCategoryStreaks } from '../hooks/useGamification';
+import { calculateXP, checkNewBadges, calculateCategoryStreaks, computeOptimisticStreak } from '../hooks/useGamification';
 import { calculateOverallHabitStrength, getStrengthBadge } from '../lib/habitStrength';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
@@ -310,7 +310,7 @@ export default function Dashboard() {
       setStats({
         ...stats,
         completedToday: nextCompleted,
-        currentStreak: newStatus ? Math.max(stats.currentStreak, 1) : stats.currentStreak,
+        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
@@ -464,7 +464,7 @@ export default function Dashboard() {
       setStats({
         ...stats,
         completedToday: nextCompleted,
-        currentStreak: Math.max(stats.currentStreak, 1),
+        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
@@ -561,13 +561,12 @@ export default function Dashboard() {
     const restoreStatus = previousState ? previousState.status : false;
     const restoreQty = previousState ? (previousState.quantity_completed || 0) : 0;
 
-    setAllTracking(prev =>
-      prev.map(t =>
-        t.habit_id === habit.id && t.completion_date === today
-          ? { ...t, status: restoreStatus, quantity_completed: restoreQty }
-          : t
-      )
+    const nextTracking = allTracking.map(t =>
+      t.habit_id === habit.id && t.completion_date === today
+        ? { ...t, status: restoreStatus, quantity_completed: restoreQty }
+        : t
     );
+    setAllTracking(nextTracking);
 
     if (stats) {
       const nextCompleted = Math.max(0, (stats.completedToday || 0) - 1);
@@ -575,6 +574,7 @@ export default function Dashboard() {
       setStats({
         ...stats,
         completedToday: nextCompleted,
+        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
       });
     }
@@ -967,9 +967,9 @@ export default function Dashboard() {
                 {doneTodayCount}/{possibleTodayCount || 0}
               </span>
             </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-white group-hover:text-teal-300 transition-colors truncate">Today's Habits</div>
-              <div className="text-[10px] text-slate-400 font-medium truncate">Completed</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] sm:text-xs font-bold text-white group-hover:text-teal-300 transition-colors leading-tight">Today's Habits</div>
+              <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">Completed</div>
             </div>
           </motion.div>
 
@@ -978,17 +978,17 @@ export default function Dashboard() {
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
             onClick={() => setStreakOpen(true)}
-            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-amber-500/40 transition-colors group min-w-0"
+            className="flex items-center gap-2 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-pointer hover:border-amber-500/40 transition-colors group min-w-0"
           >
             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-amber-500/15 border border-amber-500/25 flex items-center justify-center text-lg sm:text-xl flex-shrink-0">
               🔥
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white flex items-center gap-1 group-hover:text-amber-300 transition-colors truncate">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white flex flex-wrap items-baseline gap-1 group-hover:text-amber-300 transition-colors leading-tight">
                 <span>{stats?.currentStreak || 0}</span>
-                <span className="text-[10px] text-amber-300 font-semibold truncate">Day Streak</span>
+                <span className="text-[10px] text-amber-300 font-semibold">Day Streak</span>
               </div>
-              <div className="text-[10px] text-slate-400 font-medium truncate">Keep it going</div>
+              <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">Keep it going</div>
             </div>
           </motion.div>
 
@@ -996,14 +996,14 @@ export default function Dashboard() {
           <motion.div
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
-            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
+            className="flex items-center gap-2 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
           >
             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-teal-500/15 border border-teal-500/25 flex items-center justify-center text-teal-400 flex-shrink-0">
               <Star size={18} className="fill-teal-400/40" />
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate">{xp}</div>
-              <div className="text-[10px] text-slate-400 font-medium truncate">XP • Growing</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white leading-tight">{xp}</div>
+              <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">XP • Growing</div>
             </div>
           </motion.div>
 
@@ -1011,14 +1011,14 @@ export default function Dashboard() {
           <motion.div
             whileHover={{ y: -2 }}
             transition={{ duration: 0.15 }}
-            className="flex items-center gap-2.5 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
+            className="flex items-center gap-2 sm:gap-3.5 p-2.5 sm:p-3 rounded-2xl bg-black/35 border border-white/[0.05] cursor-default min-w-0"
           >
             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400 flex-shrink-0">
               <Zap size={18} className="fill-sky-400/40" />
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-white truncate">{(overallStrength / 100).toFixed(1)}</div>
-              <div className="text-[10px] text-slate-400 font-medium truncate">Strength • {strengthBadge.label}</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-white leading-tight">{overallStrength}<span className="text-[10px] text-slate-400 font-medium">/100</span></div>
+              <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">Strength • {strengthBadge.label}</div>
             </div>
           </motion.div>
         </div>

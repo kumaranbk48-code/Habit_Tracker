@@ -70,6 +70,8 @@ export default function Reports() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
   const [pdfLoading, setPdfLoading] = useState(false);
+  const fetchSeqRef = useRef(0);
+  const abortCtrlRef = useRef(null);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -146,6 +148,13 @@ export default function Reports() {
   // Fetch report data
   const fetchReport = useCallback(async () => {
     if (!session) return;
+    const seq = ++fetchSeqRef.current;
+    if (abortCtrlRef.current) {
+      abortCtrlRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortCtrlRef.current = controller;
+
     setLoading(true);
     setFetchError('');
     try {
@@ -157,7 +166,10 @@ export default function Reports() {
 
       const res = await fetch(`/api/reports?${queryParams.toString()}`, {
         headers: { Authorization: `Bearer ${session.access_token}` },
+        signal: controller.signal,
       });
+
+      if (seq !== fetchSeqRef.current) return;
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -166,18 +178,25 @@ export default function Reports() {
         return;
       }
       const json = await res.json();
+      if (seq !== fetchSeqRef.current) return;
       setData(json);
     } catch (err) {
+      if (err?.name === 'AbortError' || seq !== fetchSeqRef.current) return;
       console.error(err);
       setFetchError('Network error — check your connection.');
       setData(null);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [session, reportType, computedFrom, computedTo]);
 
   useEffect(() => {
     if (session) fetchReport();
+    return () => {
+      if (abortCtrlRef.current) abortCtrlRef.current.abort();
+    };
   }, [session, fetchReport]);
 
   useRefreshOnConnectivity(fetchReport, { enabled: Boolean(session), delayMs: 250 });
@@ -503,6 +522,10 @@ export default function Reports() {
                   key={t.id}
                   type="button"
                   onClick={() => {
+                    if (t.id !== reportType) {
+                      setData(null);
+                      setLoading(true);
+                    }
                     setReportType(t.id);
                     if (t.id === 'weekly') setWeekOffset(0);
                     if (t.id === 'monthly') setMonthOffset(0);
