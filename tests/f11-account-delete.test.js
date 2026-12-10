@@ -62,7 +62,7 @@ test('F-11 account DELETE recent-login check', async (t) => {
 
     let deletedTable = null;
     t.mock.method(supabase, 'from', (table) => {
-      deletedTable = table;
+      if (!deletedTable) deletedTable = table;
       return {
         delete: () => ({
           eq: async () => ({ error: { message: 'simulated halt after reaching delete' } })

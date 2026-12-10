@@ -146,15 +146,21 @@ export default async function handler(req, res) {
         { table: 'profiles', col: 'id' }
       ];
 
+      const failedTables = [];
       for (const { table, col } of tablesToDelete) {
         const { error: tableDelErr } = await supabase.from(table).delete().eq(col, user_id);
         if (tableDelErr) {
           console.error(`[/api/account] Error deleting from ${table}:`, tableDelErr.message);
-          return res.status(500).json({
-            error: `Failed to delete account data from ${table}. Deletion aborted.`,
-            details: tableDelErr.message
-          });
+          failedTables.push({ table, message: tableDelErr.message });
         }
+      }
+
+      if (failedTables.length > 0) {
+        return res.status(500).json({
+          error: `Failed to delete account data from ${failedTables.map((f) => f.table).join(', ')}. Please retry.`,
+          failedTables: failedTables.map((f) => f.table),
+          details: failedTables.map((f) => f.message).join('; '),
+        });
       }
 
       // 2. Delete user authentication identity via Admin API
