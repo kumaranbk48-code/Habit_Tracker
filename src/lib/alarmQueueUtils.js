@@ -232,7 +232,7 @@ export function shouldCallHabitTrackingForTakeoverAction(item, action) {
  * Never drops alarms unless `isFreshServerFetch` is true (to protect offline/failed fetches).
  */
 export function filterValidAlarmQueueItems(queue = [], validReminders = [], { isFreshServerFetch = false } = {}) {
-  if (!Array.isArray(queue)) return [];
+  if (!Array.isArray(queue)) return { kept: [], removed: [] };
   if (!isFreshServerFetch || !Array.isArray(validReminders)) {
     return { kept: [...queue], removed: [] };
   }
@@ -248,4 +248,17 @@ export function filterValidAlarmQueueItems(queue = [], validReminders = [], { is
     }
   }
   return { kept, removed };
+}
+
+let snoozeIdSeq = Math.floor(Math.random() * 1000);
+
+/**
+ * Generates a unique positive 32-bit integer PendingIntent requestCode for snoozed native alarms
+ * so simultaneous snoozes within the same second/millisecond never collide.
+ */
+export function generateUniqueSnoozeId(nowMs = Date.now()) {
+  snoozeIdSeq = (snoozeIdSeq + 1) % 1000;
+  const resolvedMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const secondsPart = Math.floor(resolvedMs / 1000) % 2000000;
+  return 1000000 + secondsPart * 1000 + snoozeIdSeq;
 }

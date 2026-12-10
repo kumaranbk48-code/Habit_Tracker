@@ -9,7 +9,7 @@
 export function normalizeHHMM(timeStr) {
   if (!timeStr) return null;
   const cleaned = String(timeStr).replace(/[{}"'\s]/g, '').trim();
-  const match = /^(\d{1,2}):(\d{1,2})/.exec(cleaned);
+  const match = /^(\d{1,2}):(\d{1,2})(?:$|[^\d])/.exec(cleaned);
   if (!match) return null;
   const hh = Number(match[1]);
   const mm = Number(match[2]);
@@ -17,6 +17,14 @@ export function normalizeHHMM(timeStr) {
     return null;
   }
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+export function getTimeValue(val) {
+  if (!val) return '';
+  const raw = typeof val === 'object' && val !== null
+    ? (val.value || val.time || val.target?.value || '')
+    : val;
+  return normalizeHHMM(raw) || '';
 }
 
 export function getRoutineWindow(timeStr) {

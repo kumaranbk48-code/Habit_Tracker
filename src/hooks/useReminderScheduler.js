@@ -29,21 +29,9 @@ import {
 } from '../lib/goalReminderActions';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { getCachedData, saveCachedData } from '../lib/offlineDb';
+import { getTimeValue } from '../lib/reminderWindow';
 
-function getTimeValue(val) {
-  if (!val) return '';
-  if (typeof val === 'object' && val !== null) {
-    val = val.value || val.time || val.target?.value || '';
-  }
-  const clean = String(val).replace(/[{}"'\s]/g, '').trim();
-  if (clean.includes(':')) {
-    const parts = clean.split(':');
-    const cleanH = String(parseInt(parts[0], 10) || 0).padStart(2, '0');
-    const cleanM = String(parseInt(parts[1], 10) || 0).padStart(2, '0');
-    return `${cleanH}:${cleanM}`;
-  }
-  return '';
-}
+export { getTimeValue };
 
 function getReminderAlertsList(reminder) {
   let rawAlerts = reminder.alerts;

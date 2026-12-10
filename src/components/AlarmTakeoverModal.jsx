@@ -18,6 +18,7 @@ import {
 import { isNative, NativeAlarmScheduler, stopNativeAlarm, cancelNativeReminder } from '../lib/nativeNotifications';
 import {
   filterValidAlarmQueueItems,
+  generateUniqueSnoozeId,
   getAlarmDeepLink,
   makeAlarmQueueKey,
   normalizeIncomingAlarmItem,
@@ -582,7 +583,7 @@ export default function AlarmTakeoverModal() {
       // 2. Schedule native Android alarm for +10 minutes if running native
       if (isNative) {
         const snoozeTime = Date.now() + 10 * 60 * 1000;
-        const snoozeId = Math.floor((Date.now() / 1000) % 2000000000);
+        const snoozeId = generateUniqueSnoozeId();
         await NativeAlarmScheduler.schedule({
           alarms: [{
             id: snoozeId,
