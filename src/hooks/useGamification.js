@@ -332,9 +332,14 @@ export function calculateCategoryStreaks(habitsList = [], allTracking = []) {
   }
 
   let monthlyStreak = 0;
+  const nowRef = new Date();
+  const baseYear = nowRef.getFullYear();
+  const baseMonth = nowRef.getMonth();
   for (let i = 0; i < 60; i++) {
-    const d = new Date(); d.setMonth(d.getMonth() - i);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const totalMonths = baseYear * 12 + baseMonth - i;
+    const year = Math.floor(totalMonths / 12);
+    const month = (totalMonths % 12) + 1;
+    const key = `${year}-${String(month).padStart(2, '0')}`;
     if (monthlyMonths.has(key)) { monthlyStreak++; }
     else { if (i === 0) continue; break; }
   }
