@@ -203,7 +203,15 @@ export default async function handler(req, res) {
             id: t.id,
             title: t.title,
             status: t.status,
+            completion_progress: calculateTopicCompletion(t.id, tasks, t.status),
             target_date: t.target_date,
+            tasks: tasks
+              .filter(tk => tk.topic_id === t.id)
+              .map(tk => ({
+                id: tk.id,
+                topic_id: tk.topic_id,
+                completed: Boolean(tk.completed),
+              })),
           })),
         };
       });

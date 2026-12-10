@@ -146,7 +146,15 @@ export function computeJourneyProgress(journey, topics = null) {
       ? journey.topics
       : null;
 
-  if (resolvedTopics && resolvedTopics.length > 0) {
+  const hasDetailedTopicData = Array.isArray(resolvedTopics) && resolvedTopics.some(
+    (t) => Array.isArray(t?.tasks)
+      || t?.completion_progress !== undefined
+      || t?.completion_percentage !== undefined
+  );
+  const rawServerComp = journey?.completion_progress ?? journey?.completion_percentage;
+  const hasServerComp = rawServerComp !== undefined && rawServerComp !== null && rawServerComp !== '';
+
+  if (resolvedTopics && resolvedTopics.length > 0 && (topics !== null || hasDetailedTopicData || !hasServerComp)) {
     const topicProgressList = resolvedTopics.map(computeTopicProgress);
     const pct = Math.round(
       topicProgressList.reduce((sum, item) => sum + item.pct, 0) / resolvedTopics.length
@@ -168,16 +176,20 @@ export function computeJourneyProgress(journey, topics = null) {
     };
   }
 
-  const topicsCount = Number(journey?.topics_count) || 0;
-  const rawComp = journey?.completion_progress ?? journey?.completion_percentage;
-  const numericComp = rawComp !== undefined && rawComp !== null ? Number(rawComp) : 0;
+  const topicsCount = Number(journey?.topics_count) || (Array.isArray(resolvedTopics) ? resolvedTopics.length : 0);
+  const numericComp = hasServerComp ? Number(rawServerComp) : 0;
 
   if (topicsCount > 0) {
-    const pct = Math.max(0, Math.min(100, numericComp));
+    const pct = Number.isFinite(numericComp) ? Math.max(0, Math.min(100, numericComp)) : 0;
+    const doneCount = Number(journey?.topics_completed) || (
+      Array.isArray(resolvedTopics)
+        ? resolvedTopics.filter((t) => t?.status === 'Completed').length
+        : 0
+    );
     const isCompleted = journey?.status === 'Completed' && pct === 100;
     return {
       pct,
-      done: Number(journey?.topics_completed) || 0,
+      done: doneCount,
       total: topicsCount,
       hasChildren: true,
       isCompleted,
@@ -187,7 +199,7 @@ export function computeJourneyProgress(journey, topics = null) {
 
   const isCompleted = journey?.status === 'Completed';
   return {
-    pct: isCompleted ? 100 : Math.max(0, Math.min(100, numericComp)),
+    pct: isCompleted ? 100 : (Number.isFinite(numericComp) ? Math.max(0, Math.min(100, numericComp)) : 0),
     done: Number(journey?.topics_completed) || 0,
     total: 0,
     hasChildren: false,
