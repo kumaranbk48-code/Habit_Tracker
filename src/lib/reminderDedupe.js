@@ -1,6 +1,7 @@
 import { normalizeHHMM } from './reminderWindow.js';
 
 export const DUPLICATE_REMINDER_MESSAGE = 'You already have this reminder';
+export const NO_DAYS_SELECTED_MESSAGE = 'Please select at least one repeat day.';
 
 const CANONICAL_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_LOOKUP = {
@@ -47,8 +48,19 @@ export function normalizeReminderDays(daysOfWeek) {
     .map((item) => DAY_LOOKUP[String(item || '').trim().toLowerCase()])
     .filter(Boolean);
   const unique = Array.from(new Set(mapped));
-  if (unique.length === 0) return [...CANONICAL_DAYS];
+  if (unique.length === 0) return [];
   return CANONICAL_DAYS.filter((d) => unique.includes(d));
+}
+
+export function validateReminderDays(daysOfWeek, reminderMode = 'scheduled') {
+  if (reminderMode === 'deadline_proximity') {
+    return { valid: true, days: [] };
+  }
+  const normalized = normalizeReminderDays(daysOfWeek);
+  if (normalized.length === 0) {
+    return { valid: false, error: NO_DAYS_SELECTED_MESSAGE, days: [] };
+  }
+  return { valid: true, days: normalized };
 }
 
 export function normalizeReminderTimes(reminder) {

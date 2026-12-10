@@ -145,6 +145,14 @@ export default async function handler(req, res) {
     const activeUserIds = [...new Set(reminders.map((r) => r.user_id).filter(Boolean))];
     const subs = [];
     const goalsWithMilestones = new Set();
+    const completedHabitDateKeys = new Set();
+
+    const utcTodayYMD = getDateInTimeZone(now, 'UTC');
+    const candidateDates = [
+      addDaysInTimeZone(utcTodayYMD, -1, 'UTC'),
+      utcTodayYMD,
+      addDaysInTimeZone(utcTodayYMD, 1, 'UTC'),
+    ];
 
     for (let i = 0; i < activeUserIds.length; i += USER_SUB_CHUNK_SIZE) {
       const userIdChunk = activeUserIds.slice(i, i + USER_SUB_CHUNK_SIZE);
@@ -174,6 +182,24 @@ export default async function handler(req, res) {
       } catch {
         // Ignore if goal_milestones query fails on legacy schema
       }
+
+      try {
+        const { data: trackingChunk } = await supabase
+          .from('habit_tracking')
+          .select('user_id, habit_id, completion_date')
+          .eq('status', true)
+          .in('user_id', userIdChunk)
+          .in('completion_date', candidateDates);
+        if (Array.isArray(trackingChunk)) {
+          for (const row of trackingChunk) {
+            if (row?.user_id && row?.habit_id && row?.completion_date) {
+              completedHabitDateKeys.add(`${row.user_id}:${row.habit_id}:${row.completion_date}`);
+            }
+          }
+        }
+      } catch {
+        // Non-fatal if habit_tracking check fails on legacy mocks
+      }
     }
 
     if (!subs.length) {
@@ -200,6 +226,16 @@ export default async function handler(req, res) {
 
       const subTz = userSubs[0]?.timezone || req.headers['x-timezone'] || 'UTC';
       const userNow = getUserNowContext(now, subTz);
+
+      // Skip habit reminders when the habit is already completed today in user timezone
+      const reminderTargetType = String(reminder.target_type || 'habit').toLowerCase();
+      if (
+        reminderTargetType === 'habit' &&
+        reminder.habit_id &&
+        completedHabitDateKeys.has(`${reminder.user_id}:${reminder.habit_id}:${userNow.todayYMD}`)
+      ) {
+        continue;
+      }
 
       const isDeadlineMode = reminder.reminder_mode === 'deadline_proximity';
 

@@ -35,6 +35,7 @@ import {
   DUPLICATE_REMINDER_MESSAGE,
   findDuplicateReminder,
   dedupeRemindersForDisplay,
+  validateReminderDays,
 } from '../lib/reminderDedupe';
 import { hasSeenAlarmPermissionPrompt } from '../lib/alarmPermissionPrompt';
 import {
@@ -590,6 +591,13 @@ export default function Reminders() {
           return;
         }
       }
+    } else {
+      const daysCheck = validateReminderDays(form.days_of_week, effectiveMode);
+      if (!daysCheck.valid) {
+        setFormError(daysCheck.error);
+        setToast({ message: daysCheck.error, type: 'error' });
+        return;
+      }
     }
 
     setFormLoading(true);
@@ -648,7 +656,9 @@ export default function Reminders() {
         routine_window: cleanRoutine,
         days_before_deadline: customDateVal ? 0 : (Number(form.days_before_deadline) || 0),
         remind_on_date: customDateVal,
-        days_of_week: Array.isArray(form.days_of_week) && form.days_of_week.length > 0 ? form.days_of_week : WEEKDAYS,
+        days_of_week: effectiveMode === 'deadline_proximity'
+          ? (Array.isArray(form.days_of_week) && form.days_of_week.length > 0 ? form.days_of_week : WEEKDAYS)
+          : form.days_of_week,
         custom_text: form.custom_text || '',
         ...(!editing && { notification_status: form.notification_status || 'Active' }),
         is_alarm: Boolean(form.is_alarm),
@@ -1029,7 +1039,7 @@ export default function Reminders() {
       {/* ── Category Filter Tabs: All, Habits, Goals, Learning (Matching Reference) ── */}
       <div className="flex flex-wrap items-center gap-2 relative">
         {[
-          { id: 'All', label: 'All', count: reminders.length },
+          { id: 'All', label: 'All', count: displayReminders.length },
           { id: 'habit', label: 'Habits', count: habitRemindersCount },
           { id: 'goal', label: 'Goals', count: goalRemindersCount },
           { id: 'learning', label: 'Learning', count: learningRemindersCount },
@@ -1330,15 +1340,18 @@ export default function Reminders() {
                   {!isDone && (
                     <button
                       type="button"
-                      onClick={() => handleToggleAlarm(rem)}
-                      className={`text-[11px] font-medium px-2.5 py-1 rounded-lg transition-colors cursor-pointer border ${
-                        rem.is_alarm
-                          ? 'bg-red-500/15 text-red-300 border-red-500/30'
-                          : 'bg-white/[0.03] text-slate-400 border-white/[0.06] hover:text-white'
+                      disabled={!isActive}
+                      onClick={() => isActive && handleToggleAlarm(rem)}
+                      className={`text-[11px] font-medium px-2.5 py-1 rounded-lg transition-colors border ${
+                        !isActive
+                          ? 'bg-white/[0.02] text-slate-500 border-white/[0.05] opacity-60 cursor-not-allowed'
+                          : rem.is_alarm
+                          ? 'bg-red-500/15 text-red-300 border-red-500/30 cursor-pointer'
+                          : 'bg-white/[0.03] text-slate-400 border-white/[0.06] hover:text-white cursor-pointer'
                       }`}
-                      title="Toggle Full-Screen Alarm Mode"
+                      title={!isActive ? 'Reminder is inactive — activate it to toggle alarm mode' : 'Toggle Full-Screen Alarm Mode'}
                     >
-                      {rem.is_alarm ? 'Alarm: ON' : 'Alarm: OFF'}
+                      {!isActive ? 'Alarm: OFF' : (rem.is_alarm ? 'Alarm: ON' : 'Alarm: OFF')}
                     </button>
                   )}
 

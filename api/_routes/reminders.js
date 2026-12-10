@@ -2,7 +2,11 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getDateInTimeZone, getUserTimeZone } from './date-utils.js';
-import { findDuplicateReminder, DUPLICATE_REMINDER_MESSAGE } from '../../src/lib/reminderDedupe.js';
+import {
+  findDuplicateReminder,
+  DUPLICATE_REMINDER_MESSAGE,
+  validateReminderDays,
+} from '../../src/lib/reminderDedupe.js';
 
 const columnCache = new Map();
 const idempotencyCache = new Map();
@@ -429,7 +433,7 @@ export default async function handler(req, res) {
         alerts,
         custom_text,
         routine_window,
-        days_of_week = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+        days_of_week,
         is_alarm = false,
       } = req.body ?? {};
 
@@ -507,6 +511,11 @@ export default async function handler(req, res) {
         return res.status(deadlineCheck.status).json({ error: deadlineCheck.error });
       }
 
+      const dayCheck = validateReminderDays(days_of_week, effectiveMode);
+      if (!dayCheck.valid) {
+        return res.status(400).json({ error: dayCheck.error });
+      }
+
       const timeFromAlerts = Array.isArray(alerts) && alerts.length > 0 ? cleanTime(alerts[0]) : null;
       const mainTime = cleanTime(reminder_time) || timeFromAlerts || '08:00';
       const rawCleanAlerts = Array.isArray(alerts) && alerts.length > 0
@@ -538,7 +547,7 @@ export default async function handler(req, res) {
         alerts: cleanAlerts.length > 0 ? cleanAlerts : [mainTime],
         custom_text: custom_text || '',
         routine_window: derivedRoutineWindow,
-        days_of_week: Array.isArray(days_of_week) && days_of_week.length > 0 ? days_of_week : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+        days_of_week: effectiveMode === 'deadline_proximity' ? [] : dayCheck.days,
         is_alarm: Boolean(is_alarm),
       };
 
@@ -775,6 +784,15 @@ export default async function handler(req, res) {
           }))
         : routine_window;
 
+      let normalizedPutDays = days_of_week;
+      if (days_of_week !== undefined && effectiveMode !== 'deadline_proximity') {
+        const putDayCheck = validateReminderDays(days_of_week, effectiveMode);
+        if (!putDayCheck.valid) {
+          return res.status(400).json({ error: putDayCheck.error });
+        }
+        normalizedPutDays = putDayCheck.days;
+      }
+
       const rawUpdatePayload = {
         target_type: effectiveType,
         habit_id: effectiveType === 'habit' ? (effectiveHabitId || null) : null,
@@ -792,7 +810,7 @@ export default async function handler(req, res) {
         ...(putCleanAlerts !== undefined && { alerts: putCleanAlerts }),
         ...(custom_text !== undefined && { custom_text: custom_text || '' }),
         ...(putRoutineWindow !== undefined && { routine_window: putRoutineWindow }),
-        ...(days_of_week !== undefined && { days_of_week }),
+        ...(normalizedPutDays !== undefined && { days_of_week: normalizedPutDays }),
         ...(is_alarm !== undefined && { is_alarm: Boolean(is_alarm) }),
       };
 
