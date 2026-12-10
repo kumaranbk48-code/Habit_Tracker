@@ -4,6 +4,7 @@ import supabase from './db-client.js';
 import { applyCors } from './cors.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import { getDateInTimeZone, addDaysInTimeZone, isValidTimeZone } from './date-utils.js';
+import { getEffectiveDaysBeforeDeadline } from '../../src/lib/goalReminderUtils.js';
 
 const REMINDER_PAGE_SIZE = 500;
 const USER_SUB_CHUNK_SIZE = 100;
@@ -257,7 +258,7 @@ export default async function handler(req, res) {
             reminder.learning_topics?.target_date ||
             reminder.learning_journeys?.target_date;
           if (!targetDateStr) continue;
-          const days = Number(reminder.days_before_deadline) || 0;
+          const days = getEffectiveDaysBeforeDeadline(reminder);
           const checkYMD = addDaysInTimeZone(userNow.todayYMD, days, userNow.userTz);
           if (targetDateStr !== checkYMD) continue;
         }
@@ -294,7 +295,7 @@ export default async function handler(req, res) {
           title = `🎯 Goal: "${goalName}" - Milestone: "${milestoneTitle}"`;
           body = reminder.custom_text || `Time to finish Milestone "${milestoneTitle}" for Goal "${goalName}".`;
         } else if (isDeadlineMode) {
-          const days = Number(reminder.days_before_deadline) || 0;
+          const days = getEffectiveDaysBeforeDeadline(reminder);
           title = `🎯 Goal Deadline: ${goalName}`;
           body = reminder.custom_text || (reminder.remind_on_date
             ? `Goal deadline reminder for "${goalName}".`

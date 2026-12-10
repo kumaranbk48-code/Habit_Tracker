@@ -86,6 +86,20 @@ export function validateReminderDeadline({
   return { valid: true };
 }
 
+export const DEFAULT_DAYS_BEFORE_DEADLINE = 0;
+
+export function getEffectiveDaysBeforeDeadline(reminderOrDays) {
+  const raw = (reminderOrDays && typeof reminderOrDays === 'object')
+    ? reminderOrDays.days_before_deadline
+    : reminderOrDays;
+  if (raw === null || raw === undefined || raw === '') {
+    return DEFAULT_DAYS_BEFORE_DEADLINE;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_DAYS_BEFORE_DEADLINE;
+  return Math.floor(parsed);
+}
+
 /**
  * Computes the local YYYY-MM-DD date on which a deadline_proximity reminder fires.
  * When remind_on_date is present, it takes precedence and ignores days_before_deadline.
@@ -103,9 +117,23 @@ export function getDeadlineFireDateYMD(reminder) {
     null;
   const targetDate = parseLocalYMD(targetDateStr);
   if (!targetDate) return null;
-  const days = Number(reminder.days_before_deadline) || 0;
+  const days = getEffectiveDaysBeforeDeadline(reminder);
   const fireDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate() - days);
   return formatLocalYMD(fireDate);
+}
+
+export function formatDeadlineScheduleLabel(reminder, timeFormatted = '') {
+  const daysBefore = getEffectiveDaysBeforeDeadline(reminder);
+  const fireDate = getDeadlineFireDateYMD(reminder);
+  const prefix = daysBefore === 0
+    ? 'On due date'
+    : `${daysBefore} day${daysBefore > 1 ? 's' : ''} before deadline`;
+  if (!timeFormatted) {
+    return fireDate ? `${prefix} (${formatDDMonYYYY(fireDate)})` : prefix;
+  }
+  return fireDate
+    ? `${prefix} (${formatDDMonYYYY(fireDate)}) at ${timeFormatted}`
+    : `${prefix} at ${timeFormatted}`;
 }
 
 /**
@@ -251,7 +279,7 @@ export function buildReminderDisplayCopy(reminder, explicitTargetName = '') {
       };
     }
     if (isDeadlineMode) {
-      const days = Number(reminder?.days_before_deadline) || 0;
+      const days = getEffectiveDaysBeforeDeadline(reminder);
       const onCustomDate = Boolean(reminder?.remind_on_date);
       return {
         title: `🎯 Goal Deadline: ${goalName}`,

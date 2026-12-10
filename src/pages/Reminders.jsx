@@ -10,7 +10,8 @@ import CustomTimePicker from '../components/CustomTimePicker';
 import {
   formatLocalYMD,
   formatDDMonYYYY,
-  getDeadlineFireDateYMD,
+  formatDeadlineScheduleLabel,
+  getEffectiveDaysBeforeDeadline,
   isReminderDeadlineInvalidated,
   isReminderHabitArchived,
   isReminderHabitPaused,
@@ -449,7 +450,7 @@ export default function Reminders() {
       reminder_mode: ['scheduled', 'deadline_proximity', 'smart_nudge'].includes(reminder.reminder_mode)
         ? reminder.reminder_mode
         : (targetType === 'goal' ? 'deadline_proximity' : 'scheduled'),
-      days_before_deadline: reminder.days_before_deadline ?? 1,
+      days_before_deadline: getEffectiveDaysBeforeDeadline(reminder),
       remind_on_date: reminder.remind_on_date ? String(reminder.remind_on_date).slice(0, 10) : '',
       use_custom_date: Boolean(reminder.remind_on_date),
       reminder_time: mainTime,
@@ -1208,14 +1209,10 @@ export default function Reminders() {
                 if (rem.remind_on_date) {
                   scheduleText = `On ${formatDDMonYYYY(rem.remind_on_date)} at ${timeFormatted}`;
                 } else {
-                  const fireDate = getDeadlineFireDateYMD({ ...rem, target_date: entityTargetDate });
-                  const daysBefore = rem.days_before_deadline ?? 1;
-                  const prefix = daysBefore === 0
-                    ? 'On due date'
-                    : `${daysBefore} day${daysBefore > 1 ? 's' : ''} before deadline`;
-                  scheduleText = fireDate
-                    ? `${prefix} (${formatDDMonYYYY(fireDate)}) at ${timeFormatted}`
-                    : `${prefix} at ${timeFormatted}`;
+                  scheduleText = formatDeadlineScheduleLabel(
+                    { ...rem, target_date: entityTargetDate },
+                    timeFormatted
+                  );
                 }
               } else if (days.length === 7) {
                 scheduleText = `Every day at ${alertsList.map(format12Hour).join(', ')}`;
