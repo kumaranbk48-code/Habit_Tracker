@@ -132,7 +132,7 @@ async function recomputeLearningHierarchy({ topicId = null, journeyId = null, us
         } else {
           topic_pct = topicRow.status === 'Completed'
             ? 100
-            : (Number(topicRow.completion_progress) || 0);
+            : clampProgressPct(topicRow.completion_progress);
         }
       }
     }
@@ -188,11 +188,33 @@ async function recomputeLearningHierarchy({ topicId = null, journeyId = null, us
   };
 }
 
-function calculateJourneyMastery(journeyId, topics) {
+function clampProgressPct(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function parseAndClampProgressPct(value, fieldName) {
+  if (
+    value === null ||
+    typeof value === 'boolean' ||
+    typeof value === 'object' ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return { ok: false, error: `${fieldName} must be a valid number` };
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) {
+    return { ok: false, error: `${fieldName} must be a valid number` };
+  }
+  return { ok: true, value: Math.max(0, Math.min(100, Math.round(num))) };
+}
+
+export function calculateJourneyMastery(journeyId, topics) {
   const jTopics = (topics || []).filter(t => t.journey_id === journeyId);
   if (jTopics.length === 0) return 0;
   return Math.round(
-    jTopics.reduce((total, topic) => total + (Number(topic.understanding_progress) || 0), 0) /
+    jTopics.reduce((total, topic) => total + clampProgressPct(topic.understanding_progress), 0) /
       jTopics.length
   );
 }
@@ -836,7 +858,17 @@ export default async function handler(req, res) {
       const now = new Date().toISOString();
       const payload = { last_activity_at: now };
       for (const f of allowedFields) {
-        if (updates[f] !== undefined) payload[f] = updates[f];
+        if (updates[f] !== undefined) {
+          if (f === 'completion_progress' || f === 'understanding_progress') {
+            const parsed = parseAndClampProgressPct(updates[f], f);
+            if (!parsed.ok) {
+              return res.status(400).json({ error: parsed.error });
+            }
+            payload[f] = parsed.value;
+          } else {
+            payload[f] = updates[f];
+          }
+        }
       }
 
       let cascaded_task_ids = [];
