@@ -347,6 +347,50 @@ export function calculateCategoryStreaks(habitsList = [], allTracking = []) {
   return { dailyStreak, weeklyStreak, monthlyStreak };
 }
 
+export function addCalendarDaysYMD(dateStr, deltaDays) {
+  const [y, m, d] = String(dateStr || '').split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, (d || 1) + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function calculateHabitStreaksFromDates(completionDates, todayStr) {
+  const dateSet = completionDates instanceof Set
+    ? completionDates
+    : new Set((completionDates || []).filter(Boolean));
+
+  const resolvedToday = todayStr || toDateStr(new Date());
+  let currentStreak = 0;
+  const maxLookback = Math.max(365, dateSet.size + 365);
+  for (let i = 0; i < maxLookback; i++) {
+    const d = addCalendarDaysYMD(resolvedToday, -i);
+    if (dateSet.has(d)) {
+      currentStreak++;
+    } else {
+      if (i === 0) continue; // don't penalize if today is not done yet
+      break;
+    }
+  }
+
+  let longestStreak = 0;
+  let run = 0;
+  let prev = null;
+  const sorted = Array.from(dateSet).sort();
+  for (const d of sorted) {
+    if (prev) {
+      run = addCalendarDaysYMD(prev, 1) === d ? run + 1 : 1;
+    } else {
+      run = 1;
+    }
+    if (run > longestStreak) longestStreak = run;
+    prev = d;
+  }
+
+  return { currentStreak, longestStreak };
+}
+
 // Returns array of newly unlocked badge IDs (ones earned but not yet saved)
 export function checkNewBadges(stats, alreadyUnlocked = []) {
   return BADGES

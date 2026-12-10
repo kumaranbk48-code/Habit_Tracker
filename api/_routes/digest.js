@@ -5,6 +5,15 @@ import crypto from 'crypto';
 import { Resend } from 'resend';
 import supabase from './db-client.js';
 import { applyCors } from './cors.js';
+import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
+import { fetchAllSupabaseRows } from './paginate-query.js';
+import { computePerfectDayCount } from './dashboard.js';
+import {
+  calculateXP,
+  getLevelInfo,
+  calculateHabitStreaksFromDates,
+  addCalendarDaysYMD,
+} from '../../src/hooks/useGamification.js';
 
 function safeCompare(a, b) {
   if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
@@ -15,7 +24,14 @@ function safeCompare(a, b) {
 }
 
 let resendClient = null;
+let testResendClient = null;
+
+export function setResendClientForTest(client) {
+  testResendClient = client || null;
+}
+
 function getResend() {
+  if (testResendClient) return testResendClient;
   if (!resendClient && process.env.RESEND_API_KEY && !process.env.RESEND_API_KEY.includes('PLACEHOLDER')) {
     try {
       resendClient = new Resend(process.env.RESEND_API_KEY);
@@ -33,12 +49,6 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
-}
-
-function getDateDaysAgo(days) {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toISOString().split('T')[0];
 }
 
 // Beautiful HTML email template
@@ -65,7 +75,7 @@ function buildEmailHtml({ displayName, streak, longestStreak, completionsThisWee
         <div>
           <div style="font-size:36px;font-weight:800;color:#111827;line-height:1;">${streak}</div>
           <div style="font-size:14px;color:#6b7280;margin-top:2px;">Day streak${streak >= 7 ? ' — amazing!' : ''}</div>
-          ${streak > 0 ? `<div style="font-size:12px;color:#9ca3af;margin-top:1px;">Personal best: ${longestStreak} days</div>` : ''}
+          ${(streak > 0 || longestStreak > 0) ? `<div style="font-size:12px;color:#9ca3af;margin-top:1px;">Personal best: ${longestStreak} days</div>` : ''}
         </div>
       </div>
     </div>
@@ -141,55 +151,89 @@ export default async function handler(req, res) {
 
   try {
     // Fetch all users who have active (unarchived) habits
-    const { data: users, error: usersErr } = await supabase
-      .from('habits')
-      .select('user_id, archived_at')
-      .order('user_id');
+    const { data: users, error: usersErr } = await fetchAllSupabaseRows(() =>
+      supabase
+        .from('habits')
+        .select('user_id, archived_at, status')
+        .order('user_id')
+    );
     if (usersErr) throw usersErr;
 
     // Unique user IDs with at least one unarchived habit
     const userIds = [...new Set((users || []).filter(u => !u.archived_at).map(u => u.user_id))];
     if (!userIds.length) return res.status(200).json({ sent: 0, message: 'No users found' });
 
-    const weekAgo = getDateDaysAgo(7);
-    const today   = new Date().toISOString().split('T')[0];
-
     let sent = 0;
     const errors = [];
 
     for (const userId of userIds) {
       try {
-        // Get user email from auth
+        // Get user email and timezone metadata from auth
         const { data: { user } } = await supabase.auth.admin.getUserById(userId);
         if (!user?.email) continue;
 
-        // Get user stats
-        const [habitsRes, trackingRes, goalsRes] = await Promise.all([
-          supabase.from('habits').select('id, archived_at').eq('user_id', userId),
-          supabase.from('habit_tracking').select('completion_date')
-            .eq('user_id', userId).eq('status', true)
-            .gte('completion_date', weekAgo).lte('completion_date', today),
-          supabase.from('goals').select('status').eq('user_id', userId),
+        const timeZone = getUserTimeZone(null, user);
+        const today = getDateInTimeZone(new Date(), timeZone);
+        const weekAgo = addCalendarDaysYMD(today, -6);
+
+        // Fetch habits + goals across all pages
+        const [habitsRes, goalsRes] = await Promise.all([
+          fetchAllSupabaseRows(() =>
+            supabase
+              .from('habits')
+              .select('id, status, created_at, archived_at, target_frequency, days_of_week')
+              .eq('user_id', userId)
+              .order('id', { ascending: true })
+          ),
+          fetchAllSupabaseRows(() =>
+            supabase.from('goals').select('status').eq('user_id', userId).order('id', { ascending: true })
+          ),
         ]);
+        if (habitsRes.error) throw habitsRes.error;
+        if (goalsRes.error) throw goalsRes.error;
 
-        const totalHabits         = (habitsRes.data || []).filter(h => !h.archived_at).length;
-        const completionsThisWeek = trackingRes.data?.length || 0;
-        const goals               = goalsRes.data || [];
-        const completedGoals      = goals.filter(g => g.status === 'Completed').length;
+        const allHabits = habitsRes.data || [];
+        const allHabitIds = allHabits.map((h) => h.id);
 
-        // Simple streak calc from tracking dates
-        const allDates  = new Set((trackingRes.data || []).map(t => t.completion_date));
-        let streak = 0;
-        for (let i = 0; i < 365; i++) {
-          const d = getDateDaysAgo(i);
-          if (allDates.has(d)) { streak++; } else { if (i === 0) continue; break; }
+        // Fetch ALL-TIME tracking data so XP, longest streak, and perfect days match the app
+        let allTracking = [];
+        if (allHabitIds.length > 0) {
+          const trackRes = await fetchAllSupabaseRows(() =>
+            supabase
+              .from('habit_tracking')
+              .select('completion_date, habit_id')
+              .eq('user_id', userId)
+              .eq('status', true)
+              .in('habit_id', allHabitIds)
+              .order('completion_date', { ascending: false })
+              .order('id', { ascending: true })
+          );
+          if (trackRes.error) throw trackRes.error;
+          allTracking = (trackRes.data || []).map((row) => ({ ...row, status: true }));
         }
 
+        // Exclude paused & deleted/archived habits from active habits total
+        const totalHabits = allHabits.filter((h) => !h.archived_at && h.status !== 'paused').length;
+        const totalAllTimeCompletions = allTracking.length;
+        const completionsThisWeek = allTracking.filter(
+          (t) => t.completion_date && t.completion_date >= weekAgo && t.completion_date <= today
+        ).length;
+
+        const goals = goalsRes.data || [];
+        const completedGoals = goals.filter((g) => g.status === 'Completed').length;
+
+        const dateSet = new Set(allTracking.map((t) => t.completion_date).filter(Boolean));
+        const { currentStreak: streak, longestStreak } = calculateHabitStreaksFromDates(dateSet, today);
+        const perfectDayCount = computePerfectDayCount(allHabits, allTracking, timeZone);
+
         const displayName = user.user_metadata?.full_name || user.email.split('@')[0];
-        const xp = completionsThisWeek * 10 + completedGoals * 100;
-        const level = xp >= 11000 ? 10 : xp >= 8000 ? 9 : xp >= 5500 ? 8 :
-          xp >= 3500 ? 7 : xp >= 2000 ? 6 : xp >= 1000 ? 5 :
-          xp >= 500 ? 4 : xp >= 250 ? 3 : xp >= 100 ? 2 : 1;
+        const xp = calculateXP({
+          totalAllTimeCompletions,
+          currentStreak: streak,
+          completedGoals,
+          perfectDayCount,
+        });
+        const level = getLevelInfo(xp).current.level;
 
         const resend = getResend();
         if (resend) {
@@ -202,7 +246,7 @@ export default async function handler(req, res) {
             html: buildEmailHtml({
               displayName,
               streak,
-              longestStreak: streak, // simplified
+              longestStreak,
               completionsThisWeek,
               totalHabits,
               completedGoals,
