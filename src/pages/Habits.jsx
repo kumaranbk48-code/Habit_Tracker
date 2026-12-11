@@ -26,6 +26,12 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
+import {
+  createOptimisticTempItem,
+  reconcileSavedItem,
+  rollbackOptimisticTempItem,
+  rollbackOptimisticEdit,
+} from '../lib/optimisticCrud';
 import { computeHabitProgressSummary } from '../lib/habitProgress';
 import {
   MAX_HABIT_NAME_LENGTH,
@@ -386,12 +392,25 @@ export default function Habits() {
 
     setFormLoading(true);
     const originalHabit = editing ? habits.find((h) => h.id === editing.id) : null;
+    let tempHabitId = null;
 
-    // For editing, apply optimistic update immediately so the list reflects changes without delay
+    // Apply optimistic create/edit immediately so the list reflects changes without delay
     if (editing) {
       setHabits((prev) => prev.map((h) => (h.id === editing.id ? { ...h, ...form } : h)));
-      setModalOpen(false);
+    } else {
+      const draftHabit = {
+        ...form,
+        habit_name: form.habit_name.trim(),
+        target_quantity: form.tracking_type === 'quantity' ? Number(form.target_quantity) : null,
+        unit: form.tracking_type === 'quantity' ? form.unit.trim() : '',
+        status: 'active',
+        created_at: new Date().toISOString(),
+      };
+      const { nextList, tempId } = createOptimisticTempItem(habits, draftHabit, 'temp_habit');
+      tempHabitId = tempId;
+      setHabits(nextList);
     }
+    setModalOpen(false);
 
     try {
       const method = editing ? 'PUT' : 'POST';
@@ -402,13 +421,23 @@ export default function Habits() {
         body: JSON.stringify(body),
       });
       if (res.ok) {
+        const savedHabit = await res.json().catch(() => null);
+        if (savedHabit?.id) {
+          setHabits((current) => {
+            const nextList = reconcileSavedItem(current, editing ? editing.id : tempHabitId, savedHabit);
+            if (user?.id) saveCachedData(user.id, 'habits', nextList);
+            return nextList;
+          });
+        }
         setToast({ message: editing ? 'Habit updated!' : 'Habit created! 🎯', type: 'success' });
-        setModalOpen(false);
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
         invalidateSharedCache('/api/habits');
         fetchData(true);
       } else {
         if (originalHabit) {
-          setHabits((current) => current.map((h) => (h.id === editing.id ? { ...h, ...originalHabit } : h)));
+          setHabits((current) => rollbackOptimisticEdit(current, originalHabit));
+        } else if (tempHabitId) {
+          setHabits((current) => rollbackOptimisticTempItem(current, tempHabitId));
         }
         fetchData(true);
         const e = await res.json().catch(() => ({}));
@@ -416,9 +445,11 @@ export default function Habits() {
       }
     } catch {
       if (originalHabit) {
-        setHabits((current) => current.map((h) => (h.id === editing.id ? { ...h, ...originalHabit } : h)));
+        setHabits((current) => rollbackOptimisticEdit(current, originalHabit));
+      } else if (tempHabitId) {
+        setHabits((current) => rollbackOptimisticTempItem(current, tempHabitId));
       }
-      fetchData();
+      fetchData(true);
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     } finally {
       setFormLoading(false);
@@ -1568,6 +1599,12 @@ export default function Habits() {
         existingHabits={habits}
         onAddHabit={async (habitObj) => {
           if (!session) return;
+          const { nextList, tempId } = createOptimisticTempItem(
+            habits,
+            { ...habitObj, status: 'active', created_at: new Date().toISOString() },
+            'temp_tpl_habit'
+          );
+          setHabits(nextList);
           try {
             const res = await fetch('/api/habits', {
               method: 'POST',
@@ -1575,13 +1612,20 @@ export default function Habits() {
               body: JSON.stringify(habitObj),
             });
             if (res.ok) {
+              const savedHabit = await res.json().catch(() => null);
+              if (savedHabit?.id) {
+                setHabits((current) => reconcileSavedItem(current, tempId, savedHabit));
+              }
               setToast({ message: `Added "${habitObj.habit_name}"! 🎯`, type: 'success' });
-              await fetchData(true);
+              invalidateSharedCache('/api/habits');
+              fetchData(true);
             } else {
+              setHabits((current) => rollbackOptimisticTempItem(current, tempId));
               const err = await res.json().catch(() => ({}));
               setToast({ message: err.error || 'Failed to add habit.', type: 'error' });
             }
           } catch {
+            setHabits((current) => rollbackOptimisticTempItem(current, tempId));
             setToast({ message: 'Network error.', type: 'error' });
           }
         }}

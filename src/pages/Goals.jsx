@@ -17,7 +17,13 @@ import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { updateCachedGoalDone, updateCachedMilestoneDone } from '../lib/goalReminderActions';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
-import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
+import { fetchSharedJson, invalidateSharedCache, seedSharedCacheEntry } from '../lib/sharedDataStore';
+import {
+  createOptimisticTempItem,
+  reconcileSavedItem,
+  rollbackOptimisticTempItem,
+  rollbackOptimisticEdit,
+} from '../lib/optimisticCrud';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate } from '../lib/goalProgressUtils';
@@ -196,16 +202,35 @@ export default function Goals() {
     e.preventDefault();
     if (formLoading) return;
     setFormLoading(true);
+
+    const method = editing ? 'PUT' : 'POST';
+    const hasQty = form.target_value !== '' && form.target_value !== null && form.target_value !== undefined && !isNaN(Number(form.target_value)) && (Number(form.target_value) > 0 || (Number(form.start_value) || 0) > Number(form.target_value));
+    const cleanForm = {
+      ...form,
+      target_value: hasQty ? Number(form.target_value) : null,
+      current_value: hasQty ? (Number(form.current_value) || 0) : 0,
+      start_value: hasQty ? (Number(form.start_value) || 0) : 0,
+      unit: hasQty ? (form.unit?.trim() || '') : '',
+    };
+    const originalGoal = editing ? goals.find((g) => g.id === editing.id) : null;
+    let tempGoalId = null;
+
+    if (editing) {
+      setGoals((prev) => prev.map((g) => (g.id === editing.id ? { ...g, ...cleanForm } : g)));
+    } else {
+      const { nextList, tempId } = createOptimisticTempItem(goals, {
+        ...cleanForm,
+        created_at: new Date().toISOString(),
+      }, 'temp_goal');
+      tempGoalId = tempId;
+      setGoals(nextList);
+      if (activeFilter !== 'All' && activeFilter !== form.goal_type) {
+        setActiveFilter(form.goal_type);
+      }
+    }
+    setModalOpen(false);
+
     try {
-      const method = editing ? 'PUT' : 'POST';
-      const hasQty = form.target_value !== '' && form.target_value !== null && form.target_value !== undefined && !isNaN(Number(form.target_value)) && (Number(form.target_value) > 0 || (Number(form.start_value) || 0) > Number(form.target_value));
-      const cleanForm = {
-        ...form,
-        target_value: hasQty ? Number(form.target_value) : null,
-        current_value: hasQty ? (Number(form.current_value) || 0) : 0,
-        start_value: hasQty ? (Number(form.start_value) || 0) : 0,
-        unit: hasQty ? (form.unit?.trim() || '') : '',
-      };
       const body = editing ? { ...cleanForm, id: editing.id } : cleanForm;
       const res = await fetch('/api/goals', {
         method,
@@ -215,30 +240,53 @@ export default function Goals() {
       if (res.ok) {
         const savedData = await res.json().catch(() => ({}));
         const goalId = savedData?.id || editing?.id;
+        const metaEntry = {
+          goal_type: form.goal_type || 'Target',
+          target_value: hasQty ? Number(form.target_value) : null,
+          current_value: hasQty ? (Number(form.current_value) || 0) : 0,
+          start_value: hasQty ? (Number(form.start_value) || 0) : 0,
+          unit: hasQty ? (form.unit?.trim() || '') : '',
+          start_date: form.start_date,
+          bad_habit: Boolean(form.bad_habit),
+        };
         if (goalId) {
           const localMeta = getLocalGoalsMeta(user?.id);
-          localMeta[goalId] = {
-            goal_type: form.goal_type || 'Target',
-            target_value: hasQty ? Number(form.target_value) : null,
-            current_value: hasQty ? (Number(form.current_value) || 0) : 0,
-            start_value: hasQty ? (Number(form.start_value) || 0) : 0,
-            unit: hasQty ? (form.unit?.trim() || '') : '',
-            start_date: form.start_date,
-            bad_habit: Boolean(form.bad_habit),
-          };
+          localMeta[goalId] = metaEntry;
           saveLocalGoalsMeta(localMeta, user?.id);
         }
+        const mergedSaved = {
+          ...cleanForm,
+          ...(savedData || {}),
+          ...metaEntry,
+          ...(goalId ? { id: goalId } : {}),
+        };
+        setGoals((current) => {
+          const updatedList = reconcileSavedItem(current, editing ? editing.id : tempGoalId, mergedSaved);
+          if (user?.id) {
+            saveCachedData(user.id, 'goals', updatedList);
+            seedSharedCacheEntry('/api/goals', updatedList, { userId: user.id, accessToken: session.access_token });
+          }
+          return updatedList;
+        });
         setToast({ message: editing ? 'Goal updated!' : 'Goal created! 🎯', type: 'success' });
-        setModalOpen(false);
-        if (!editing && activeFilter !== 'All' && activeFilter !== form.goal_type) {
-          setActiveFilter(form.goal_type);
-        }
+        window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
+        invalidateSharedCache('/api/goals');
         fetchGoals({ force: true });
       } else {
+        if (editing) {
+          setGoals((current) => rollbackOptimisticEdit(current, originalGoal));
+        } else if (tempGoalId) {
+          setGoals((current) => rollbackOptimisticTempItem(current, tempGoalId));
+        }
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Something went wrong — please try again.', type: 'error' });
       }
     } catch {
+      if (editing) {
+        setGoals((current) => rollbackOptimisticEdit(current, originalGoal));
+      } else if (tempGoalId) {
+        setGoals((current) => rollbackOptimisticTempItem(current, tempGoalId));
+      }
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     } finally {
       setFormLoading(false);
@@ -623,6 +671,14 @@ export default function Goals() {
       return false;
     }
 
+    const { nextList: nextOptimisticMs, tempId: tempMsId } = createOptimisticTempItem(
+      milestones,
+      { goal_id, title: String(title || '').trim(), completed: false },
+      'temp_ms',
+      { append: true }
+    );
+    setMilestones(nextOptimisticMs);
+
     try {
       const res = await fetch('/api/milestones', {
         method: 'POST',
@@ -634,9 +690,26 @@ export default function Goals() {
         }),
       });
       if (res.ok) {
+        const savedMs = await res.json().catch(() => ({}));
+        setMilestones((current) => {
+          const updatedMs = reconcileSavedItem(current, tempMsId, savedMs);
+          if (user?.id) {
+            saveCachedData(user.id, 'milestones', updatedMs);
+            seedSharedCacheEntry('/api/milestones', updatedMs, { userId: user.id, accessToken: session.access_token });
+          }
+          return updatedMs;
+        });
+        if (savedMs?.goal_status) {
+          setGoals((current) =>
+            current.map((g) => (g.id === goal_id ? { ...g, status: savedMs.goal_status } : g))
+          );
+        }
+        invalidateSharedCache('/api/milestones');
+        invalidateSharedCache('/api/goals');
         fetchGoals({ force: true });
         return true;
       } else {
+        setMilestones((current) => rollbackOptimisticTempItem(current, tempMsId));
         const e = await res.json().catch(() => ({}));
         if (res.status === 409 && e?.requires_confirm && !options?.confirmedReopen) {
           setConfirmState({
@@ -655,6 +728,7 @@ export default function Goals() {
         return false;
       }
     } catch {
+      setMilestones((current) => rollbackOptimisticTempItem(current, tempMsId));
       setToast({ message: 'Network error — check your connection.', type: 'error' });
       return false;
     }

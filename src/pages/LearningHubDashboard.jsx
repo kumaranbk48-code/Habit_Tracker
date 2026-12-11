@@ -5,6 +5,7 @@ import TodaysFocusCard from '../components/learning/TodaysFocusCard';
 import LearningOnboardingModal from '../components/learning/LearningOnboardingModal';
 import CreateJourneyModal from '../components/learning/CreateJourneyModal';
 import ConfirmDialog from '../components/ConfirmDialog';
+import Toast from '../components/Toast';
 import ContextualInfo from '../components/learning/ContextualInfo';
 import {
   Compass, Plus, Sparkles, Flame, CheckCircle2, BookOpen, Layers,
@@ -21,6 +22,7 @@ import { computeJourneyProgress } from '../lib/completionProgress';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { upsertSavedJourneyInDashboard } from '../lib/optimisticCrud';
 
 export default function LearningHubDashboard() {
   const { session, user } = useAuth();
@@ -39,6 +41,7 @@ export default function LearningHubDashboard() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [fetchError, setFetchError] = useState('');
+  const [toast, setToast] = useState(null);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchTopic, setSearchTopic] = useState('');
   const initialLoadDone = useRef(false);
@@ -147,6 +150,13 @@ export default function LearningHubDashboard() {
 
     if (res.ok) {
       const result = await res.json();
+      if (result.journey) {
+        setData((prev) => {
+          const updated = upsertSavedJourneyInDashboard(prev, result.journey);
+          if (user?.id) saveCachedData(user.id, 'learning_hub', updated);
+          return updated;
+        });
+      }
       if (result.journey?.id) {
         navigate(`/learning/journey/${result.journey.id}`);
       }
@@ -188,13 +198,14 @@ export default function LearningHubDashboard() {
 
   const handleCompleteTask = async (taskId) => {
     if (!session) return;
+    const prevTodaysFocus = data?.todaysFocus || [];
     // Optimistically remove from today's focus to prevent reload flicker
     setData(prev => ({
       ...prev,
       todaysFocus: (prev.todaysFocus || []).filter(t => t.id !== taskId)
     }));
     try {
-      await fetch('/api/learning?action=toggle_task', {
+      const res = await fetch('/api/learning?action=toggle_task', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -202,10 +213,18 @@ export default function LearningHubDashboard() {
         },
         body: JSON.stringify({ id: taskId, completed: true })
       });
+      if (res.ok) {
+        fetchDashboardData(true);
+      } else {
+        setData(prev => ({ ...prev, todaysFocus: prevTodaysFocus }));
+        const err = await res.json().catch(() => ({}));
+        setToast({ message: err.error || 'Failed to complete task. Reverted.', type: 'error' });
+      }
     } catch (err) {
       console.error('Failed to complete task:', err);
+      setData(prev => ({ ...prev, todaysFocus: prevTodaysFocus }));
+      setToast({ message: 'Network error — failed to complete task.', type: 'error' });
     }
-    fetchDashboardData(true);
   };
 
   const executeDeleteJourney = async (journeyId) => {
@@ -686,6 +705,7 @@ export default function LearningHubDashboard() {
           if (targetId) executeDeleteJourney(targetId);
         }}
       />
+      {toast && <Toast {...toast} onClose={() => setToast(null)} />}
     </div>
   );
 }

@@ -767,6 +767,8 @@ export default function Reminders() {
               target_name: targetName,
             }, targetName).catch(() => {});
           }
+        } else if (savedData?.id && editing) {
+          setReminders((current) => current.map((r) => (r.id === editing.id ? { ...r, ...savedData } : r)));
         }
         const effectiveReminder = {
           ...payload,
