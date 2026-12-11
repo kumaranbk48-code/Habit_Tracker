@@ -7,12 +7,10 @@ import AlarmTakeoverModal from './AlarmTakeoverModal';
 import AlarmPermissionPromptModal from './AlarmPermissionPromptModal';
 import GoalLearningReminderPrompt from './GoalLearningReminderPrompt';
 import OfflineStatusBanner from './OfflineStatusBanner';
+import { AppStatsProvider } from '../contexts/AppStatsContext';
 import { useReminderScheduler } from '../hooks/useReminderScheduler';
 
-/**
- * @param {{ children?: React.ReactNode }} [props]
- */
-export default function Layout({ children } = {}) {
+function LayoutShell({ children }) {
   // Continuously monitors active reminders and fires notifications when reminder times match
   useReminderScheduler();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -97,5 +95,16 @@ export default function Layout({ children } = {}) {
       {/* Interactive Goal & Learning Reminder Confirm / Prompt Card */}
       <GoalLearningReminderPrompt />
     </div>
+  );
+}
+
+/**
+ * @param {{ children?: React.ReactNode }} [props]
+ */
+export default function Layout({ children } = {}) {
+  return (
+    <AppStatsProvider>
+      <LayoutShell>{children}</LayoutShell>
+    </AppStatsProvider>
   );
 }

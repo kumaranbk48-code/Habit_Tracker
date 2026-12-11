@@ -29,6 +29,7 @@ import {
 } from '../lib/goalReminderActions';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { getCachedData, saveCachedData } from '../lib/offlineDb';
+import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
 import { getTimeValue } from '../lib/reminderWindow';
 
 export { getTimeValue };
@@ -168,32 +169,22 @@ export function useReminderScheduler() {
         }
       }
 
+      const userId = session.user?.id || null;
+      const accessToken = session.access_token;
       const [remRes, trackRes, repingRes, dashRes, goalsRes, milestonesRes] = await Promise.all([
-        fetch('/api/reminders', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch(`/api/tracking?date=${today}`, {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch('/api/reminders?action=reping_status', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch('/api/dashboard', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch('/api/goals', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }),
-        fetch('/api/milestones', {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        }).catch(() => null),
+        fetchSharedJson('/api/reminders', { accessToken, userId }),
+        fetchSharedJson(`/api/tracking?date=${today}`, { accessToken, userId }),
+        fetchSharedJson('/api/reminders?action=reping_status', { accessToken, userId }),
+        fetchSharedJson('/api/dashboard', { accessToken, userId }),
+        fetchSharedJson('/api/goals', { accessToken, userId }),
+        fetchSharedJson('/api/milestones', { accessToken, userId }).catch(() => null),
       ]);
 
       let activeRemindersList = remindersRef.current || [];
       let remFetchSucceeded = false;
 
       if (remRes.ok) {
-        const data = await remRes.json();
+        const data = remRes.data;
         if (Array.isArray(data)) {
           remFetchSucceeded = true;
           if (session?.user?.id) {
@@ -250,7 +241,7 @@ export function useReminderScheduler() {
       }
 
       if (trackRes.ok) {
-        const trackData = await trackRes.json();
+        const trackData = trackRes.data;
         if (Array.isArray(trackData)) {
           const serverDone = new Set(
             trackData.filter((t) => t.status === true).map((t) => t.habit_id)
@@ -263,34 +254,30 @@ export function useReminderScheduler() {
       }
 
       if (goalsRes.ok) {
-        const goalsData = await goalsRes.json().catch(() => []);
-        if (Array.isArray(goalsData)) {
-          completedGoalsRef.current = new Set(
-            goalsData.filter((g) => g.status === 'Completed').map((g) => g.id)
-          );
-        }
+        const goalsData = Array.isArray(goalsRes.data) ? goalsRes.data : [];
+        completedGoalsRef.current = new Set(
+          goalsData.filter((g) => g.status === 'Completed').map((g) => g.id)
+        );
       }
 
       if (milestonesRes && milestonesRes.ok) {
-        const milestonesData = await milestonesRes.json().catch(() => []);
-        if (Array.isArray(milestonesData)) {
-          const completedMs = new Set();
-          const byGoal = new Map();
-          for (const m of milestonesData) {
-            if (m.completed === true && m.id) completedMs.add(m.id);
-            if (m.goal_id) {
-              const list = byGoal.get(m.goal_id) || [];
-              list.push(m);
-              byGoal.set(m.goal_id, list);
-            }
+        const milestonesData = Array.isArray(milestonesRes.data) ? milestonesRes.data : [];
+        const completedMs = new Set();
+        const byGoal = new Map();
+        for (const m of milestonesData) {
+          if (m.completed === true && m.id) completedMs.add(m.id);
+          if (m.goal_id) {
+            const list = byGoal.get(m.goal_id) || [];
+            list.push(m);
+            byGoal.set(m.goal_id, list);
           }
-          completedMilestonesRef.current = completedMs;
-          goalMilestonesMapRef.current = byGoal;
         }
+        completedMilestonesRef.current = completedMs;
+        goalMilestonesMapRef.current = byGoal;
       }
 
       if (repingRes.ok) {
-        const repings = await repingRes.json();
+        const repings = repingRes.data;
         if (Array.isArray(repings)) {
           // Keep active repings for habits that haven't been completed or paused yet
           repingEventsRef.current = repings.filter(
@@ -300,7 +287,7 @@ export function useReminderScheduler() {
       }
 
       if (dashRes.ok) {
-        statsRef.current = await dashRes.json();
+        statsRef.current = dashRes.data;
       }
 
       // Synchronize native Android AlarmManager & LocalNotifications schedules
@@ -383,7 +370,10 @@ export function useReminderScheduler() {
     refreshReminders('mount');
 
     let debounceTimer = null;
-    const handleUpdate = () => {
+    const handleUpdate = (e) => {
+      if (e?.type === 'habittracker-reminders-updated' && e?.detail?.source !== 'reminders-sync') {
+        invalidateSharedCache('/api/reminders');
+      }
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         refreshReminders('event_update');

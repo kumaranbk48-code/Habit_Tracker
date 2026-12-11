@@ -34,6 +34,7 @@ import {
   formatCascadeConfirmMessage,
 } from '../lib/goalReminderActions';
 import { getOnlineStatus } from '../lib/networkStatus';
+import { fetchSharedJson } from '../lib/sharedDataStore';
 
 const BATCH_SIZE = 3;
 
@@ -344,12 +345,12 @@ export default function AlarmTakeoverModal() {
       window.history.replaceState({}, '', window.location.pathname);
     } else if (alarmHabitId) {
       Promise.all([
-        fetch('/api/habits', { headers: { Authorization: `Bearer ${session.access_token}` } }),
-        fetch('/api/dashboard', { headers: { Authorization: `Bearer ${session.access_token}` } }),
+        fetchSharedJson('/api/habits', { accessToken: session.access_token, userId: session.user?.id }),
+        fetchSharedJson('/api/dashboard', { accessToken: session.access_token, userId: session.user?.id }),
       ])
-        .then(async ([hRes, dRes]) => {
-          const habits = hRes.ok ? await hRes.json() : [];
-          const dash = dRes.ok ? await dRes.json() : null;
+        .then(([hRes, dRes]) => {
+          const habits = hRes.ok ? hRes.data : [];
+          const dash = dRes.ok ? dRes.data : null;
           if (Array.isArray(habits)) {
             const h = habits.find((item) => item.id === alarmHabitId);
             if (h) {

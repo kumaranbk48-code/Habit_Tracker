@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { getReminderRoutineWindow } from '../lib/reminderWindow';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { fetchSharedJson } from '../lib/sharedDataStore';
 import {
   Bell, Check, X, Target, GraduationCap, Flame, AlertTriangle,
   Clock, ArrowRight, Sparkles, CheckCircle2, ChevronRight
@@ -46,11 +47,12 @@ export default function NotificationCenter() {
     setLoading(true);
 
     try {
-      const headers = { Authorization: `Bearer ${session.access_token}` };
+      const userId = session.user?.id || null;
+      const accessToken = session.access_token;
       const [goalsRes, remRes, learningRes] = await Promise.all([
-        fetch('/api/goals', { headers }).catch(() => null),
-        fetch('/api/reminders', { headers }).catch(() => null),
-        fetch('/api/learning', { headers }).catch(() => null),
+        fetchSharedJson('/api/goals', { accessToken, userId }).catch(() => null),
+        fetchSharedJson('/api/reminders', { accessToken, userId }).catch(() => null),
+        fetchSharedJson('/api/learning', { accessToken, userId }).catch(() => null),
       ]);
 
       const now = new Date();
@@ -61,7 +63,7 @@ export default function NotificationCenter() {
       // 1. Evaluate Goals ending within 7 days or overdue
       let goalsEndingSoon = [];
       if (goalsRes?.ok) {
-        const goalsData = await goalsRes.json().catch(() => []);
+        const goalsData = goalsRes.data || [];
         if (Array.isArray(goalsData)) {
           goalsEndingSoon = goalsData
             .filter(g => g.status !== 'Completed' && g.target_date)
@@ -79,7 +81,7 @@ export default function NotificationCenter() {
       // 2. Evaluate Scheduled & Deadline Reminders for Today
       let todayReminders = [];
       if (remRes?.ok) {
-        const remData = await remRes.json().catch(() => []);
+        const remData = remRes.data || [];
         if (Array.isArray(remData)) {
           todayReminders = remData.filter(r => {
             if (r.notification_status !== 'Active') return false;
@@ -100,7 +102,7 @@ export default function NotificationCenter() {
       // 3. Evaluate Learning Topics Due Soon or Today's Focus
       let learningDue = [];
       if (learningRes?.ok) {
-        const learningData = await learningRes.json().catch(() => ({}));
+        const learningData = learningRes.data || {};
         const journeys = learningData?.journeys || (Array.isArray(learningData) ? learningData : []);
         // Check topics in journeys
         journeys.forEach(j => {

@@ -26,6 +26,8 @@ import { useConfetti } from '../hooks/useConfetti';
 import { calculateXP, checkNewBadges, calculateCategoryStreaks, computeOptimisticStreak } from '../hooks/useGamification';
 import { calculateOverallHabitStrength, getStrengthBadge } from '../lib/habitStrength';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
+import { fetchSharedJson } from '../lib/sharedDataStore';
+import { useAppStats } from '../contexts/AppStatsContext';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
@@ -72,6 +74,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 
 export default function Dashboard() {
   const { session, user, signOut } = useAuth();
+  const { setStatsData } = useAppStats();
   const navigate = useNavigate();
   const [stats,      setStats]      = useState(null);
   const [heatmap,    setHeatmap]    = useState({ data: {}, totalHabits: 0 });
@@ -135,29 +138,31 @@ export default function Dashboard() {
     } catch {}
   }, [session]);
 
-  const fetchAll = useCallback(async () => {
+  const fetchAll = useCallback(async (opts = false) => {
     if (!session) return;
+    const force = opts === true || opts?.force === true;
     setFetchError('');
     try {
-      const authHeaders = { headers: { Authorization: `Bearer ${session.access_token}` } };
+      const accessToken = session.access_token;
+      const userId = user?.id || null;
+      const authHeaders = { headers: { Authorization: `Bearer ${accessToken}` } };
       const [statsRes, heatmapRes, habitsRes, trackingRes, goalsRes, milestonesRes, seasonsRes, earned] = await Promise.all([
-        fetch('/api/dashboard', authHeaders),
+        fetchSharedJson('/api/dashboard', { accessToken, userId, force }),
         fetch('/api/heatmap', authHeaders),
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
         fetchAllPaginated('/api/tracking', authHeaders),
         fetchAllPaginated('/api/goals', authHeaders),
-        fetch('/api/milestones', authHeaders),
+        fetchSharedJson('/api/milestones', { accessToken, userId, force }),
         fetch('/api/seasons', authHeaders).catch(() => null),
         fetchAchievements(),
       ]);
 
       if (!statsRes.ok) {
-        const e = await statsRes.json().catch(() => ({}));
-        setFetchError(e.error || 'Failed to load dashboard data.');
+        setFetchError(statsRes.errorData?.error || 'Failed to load dashboard data.');
         return;
       }
 
-      const statsData    = await statsRes.json();
+      const statsData    = statsRes.data;
       const heatmapData  = heatmapRes.ok  ? await heatmapRes.json()  : { data: {}, totalHabits: 0 };
       // Fix: these four are supplementary (power the calendar, the clickable
       // stat cards, and the goals list) — if any fails, default to an empty
@@ -165,7 +170,7 @@ export default function Dashboard() {
       const habitsData     = habitsRes.ok     ? habitsRes.data           : [];
       const trackingData   = trackingRes.ok   ? trackingRes.data         : [];
       const goalsData      = goalsRes.ok      ? goalsRes.data            : [];
-      const milestonesData = milestonesRes.ok ? await milestonesRes.json() : [];
+      const milestonesData = milestonesRes.ok ? milestonesRes.data       : [];
       const seasonsData    = (seasonsRes && seasonsRes.ok) ? await seasonsRes.json() : null;
 
       const allHabitsArr = Array.isArray(habitsData) ? habitsData : [];
@@ -173,6 +178,7 @@ export default function Dashboard() {
       const archivedHabitsArr = allHabitsArr.filter(h => Boolean(h.archived_at));
 
       setStats(statsData);
+      if (statsData) setStatsData(statsData);
       setHeatmap(heatmapData);
       setAllHabitsList(allHabitsArr);
       setHabitsList(liveHabitsArr);
@@ -251,7 +257,7 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-  }, [session, user?.id, fetchAchievements, saveNewBadges]);
+  }, [session, user?.id, fetchAchievements, saveNewBadges, setStatsData]);
 
   useEffect(() => {
     if (session) fetchAll();

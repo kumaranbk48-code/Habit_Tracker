@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { fetchSharedJson } from '../lib/sharedDataStore';
 import {
   Search, X, ListChecks, Target, Sparkles, ArrowRight,
   LayoutDashboard, Calendar, Bell, BarChart3, User, BookOpen
@@ -30,8 +31,8 @@ export default function GlobalSearchModal({ open, onClose, initialQuery = '' }) 
     let isMounted = true;
 
     Promise.all([
-      fetch('/api/habits', { headers: { Authorization: `Bearer ${session.access_token}` } }).then(r => r.ok ? r.json() : []).catch(() => []),
-      fetch('/api/goals',  { headers: { Authorization: `Bearer ${session.access_token}` } }).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetchSharedJson('/api/habits', { accessToken: session.access_token, userId: session.user?.id }).then(r => r.ok ? r.data : []).catch(() => []),
+      fetchSharedJson('/api/goals',  { accessToken: session.access_token, userId: session.user?.id }).then(r => r.ok ? r.data : []).catch(() => []),
     ]).then(([habitsData, goalsData]) => {
       if (!isMounted) return;
       setHabits(Array.isArray(habitsData) ? habitsData : []);

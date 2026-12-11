@@ -12,6 +12,8 @@ import UserAvatar from '../components/UserAvatar';
 import { motion } from 'framer-motion';
 import { calculateXP, checkNewBadges, getLevelInfo, calculateCategoryStreaks } from '../hooks/useGamification';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
+import { fetchSharedJson } from '../lib/sharedDataStore';
+import { useAppStats } from '../contexts/AppStatsContext';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
   isNative,
@@ -23,6 +25,7 @@ import {
 
 export default function Profile() {
   const { user, signOut, signOutDirect } = useAuth();
+  const { setStatsData } = useAppStats();
   const [dashStats, setDashStats] = useState(null);
   const [categoryStreaks, setCategoryStreaks] = useState({ dailyStreak: 0, weeklyStreak: 0, monthlyStreak: 0 });
   const [unlockedIds, setUnlockedIds] = useState([]);
@@ -132,7 +135,10 @@ export default function Profile() {
 
       const authHeaders = { headers: { Authorization: `Bearer ${session.access_token}` } };
       const [dashRes, achRes, habitsRes, trackingRes] = await Promise.all([
-        fetch('/api/dashboard', authHeaders),
+        fetchSharedJson('/api/dashboard', {
+          accessToken: session.access_token,
+          userId: session.user?.id || user?.id,
+        }).catch(() => ({ ok: false, data: null })),
         fetch('/api/achievements', authHeaders).catch(() => null),
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders).catch(() => ({ ok: false, data: [] })),
         fetchAllPaginated('/api/tracking', authHeaders).catch(() => ({ ok: false, data: [] })),
@@ -140,8 +146,9 @@ export default function Profile() {
 
       let statsData = null;
       if (dashRes && dashRes.ok) {
-        statsData = await dashRes.json();
+        statsData = dashRes.data;
         setDashStats(statsData);
+        if (statsData) setStatsData(statsData);
       } else {
         setLoadError(true);
       }
@@ -177,7 +184,7 @@ export default function Profile() {
       setLoading(false);
       setBadgesLoading(false);
     }
-  }, []);
+  }, [user?.id, setStatsData]);
 
   useEffect(() => {
     fetchProfileData();

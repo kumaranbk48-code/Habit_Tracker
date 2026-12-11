@@ -17,6 +17,7 @@ import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData, enqueueOfflineAction } from '../lib/offlineDb';
 import { updateCachedGoalDone, updateCachedMilestoneDone } from '../lib/goalReminderActions';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate } from '../lib/goalProgressUtils';
@@ -68,21 +69,23 @@ export default function Goals() {
 
   const { fireMilestone } = useConfetti();
 
-  const fetchGoals = useCallback(async () => {
+  const fetchGoals = useCallback(async (opts = false) => {
     if (!session) return;
+    const force = opts === true || opts?.force === true;
     setFetchError('');
     try {
+      const accessToken = session.access_token;
+      const userId = user?.id || null;
       const [goalsRes, milestonesRes] = await Promise.all([
-        fetch('/api/goals', { headers: { Authorization: `Bearer ${session.access_token}` } }),
-        fetch('/api/milestones', { headers: { Authorization: `Bearer ${session.access_token}` } }),
+        fetchSharedJson('/api/goals', { accessToken, userId, force }),
+        fetchSharedJson('/api/milestones', { accessToken, userId, force }),
       ]);
       if (!goalsRes.ok) {
-        const errData = await goalsRes.json().catch(() => ({}));
-        setFetchError(errData.error || 'Failed to load goals. Please refresh.');
+        setFetchError(goalsRes.errorData?.error || 'Failed to load goals. Please refresh.');
         return;
       }
-      const data = await goalsRes.json();
-      const milestonesData = milestonesRes.ok ? await milestonesRes.json() : [];
+      const data = goalsRes.data;
+      const milestonesData = milestonesRes.ok ? milestonesRes.data : [];
 
       const localMeta = getLocalGoalsMeta(user?.id);
       const rawGoals = Array.isArray(data) ? data : [];
@@ -230,7 +233,7 @@ export default function Goals() {
         if (!editing && activeFilter !== 'All' && activeFilter !== form.goal_type) {
           setActiveFilter(form.goal_type);
         }
-        fetchGoals();
+        fetchGoals({ force: true });
       } else {
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Something went wrong — please try again.', type: 'error' });
@@ -296,7 +299,7 @@ export default function Goals() {
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Goal deleted', type: 'success' });
-        fetchGoals();
+        fetchGoals({ force: true });
       } else {
         restoreGoal();
         const errData = await res.json().catch(() => ({}));
@@ -594,7 +597,7 @@ export default function Goals() {
           message: isHold ? 'Goal resumed! Back in progress.' : 'Goal placed on hold.',
           type: 'success',
         });
-        fetchGoals();
+        fetchGoals({ force: true });
       } else {
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Failed to update goal status.', type: 'error' });
@@ -631,7 +634,7 @@ export default function Goals() {
         }),
       });
       if (res.ok) {
-        fetchGoals();
+        fetchGoals({ force: true });
         return true;
       } else {
         const e = await res.json().catch(() => ({}));
@@ -801,7 +804,7 @@ export default function Goals() {
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Milestone deleted', type: 'success' });
-        fetchGoals();
+        fetchGoals({ force: true });
       } else {
         restoreMilestone();
         const e = await res.json().catch(() => ({}));

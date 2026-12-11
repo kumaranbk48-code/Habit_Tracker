@@ -9,10 +9,13 @@ import { motion } from 'framer-motion';
 import { calculateMonthlyAnalytics, getHabitStartDateStr } from '../lib/calendarLogic';
 import { isHabitEligibleOnDate } from '../lib/habitEligibility';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
+import { fetchSharedJson } from '../lib/sharedDataStore';
+import { useAppStats } from '../contexts/AppStatsContext';
 import HabizLoader from '../components/HabizLoader';
 
 export default function CalendarPage() {
-  const { session } = useAuth();
+  const { session, user } = useAuth();
+  const { setStatsData } = useAppStats();
   const [habits, setHabits] = useState([]);
   const [trackingLogs, setTrackingLogs] = useState([]);
   const [dashStats, setDashStats] = useState(null);
@@ -36,7 +39,10 @@ export default function CalendarPage() {
       const [habitsRes, trackingRes, dashRes] = await Promise.all([
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
         fetchAllPaginated('/api/tracking', authHeaders),
-        fetch('/api/dashboard', authHeaders),
+        fetchSharedJson('/api/dashboard', {
+          accessToken: session.access_token,
+          userId: user?.id,
+        }).catch(() => ({ ok: false, data: null })),
       ]);
 
       if (!habitsRes.ok || !trackingRes.ok) {
@@ -47,18 +53,19 @@ export default function CalendarPage() {
 
       const h = habitsRes.data;
       const t = trackingRes.data;
-      const d = dashRes.ok ? await dashRes.json() : null;
+      const d = dashRes.ok ? dashRes.data : null;
 
       setHabits(Array.isArray(h) ? h : []);
       setTrackingLogs(Array.isArray(t) ? t : []);
       setDashStats(d);
+      if (d) setStatsData(d);
     } catch (err) {
       console.error(err);
       setFetchError('Network error — check your connection.');
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [session, user?.id, setStatsData]);
 
   useEffect(() => {
     if (session) fetchData();

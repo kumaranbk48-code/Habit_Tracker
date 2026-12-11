@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
-import { NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useAppStats } from '../contexts/AppStatsContext';
+import { fetchSharedJson } from '../lib/sharedDataStore';
 import supabase from '../lib/supabase';
 import {
   LayoutDashboard, ListChecks, Calendar, Target, Bell, BarChart3, User,
@@ -23,33 +25,33 @@ const NAV = [
 
 export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
   const { user, signOut } = useAuth();
+  const appStats = useAppStats();
   const navigate = useNavigate();
-  const location = useLocation();
-  const [dashStats, setDashStats] = useState(null);
+  const [fallbackDashStats, setFallbackDashStats] = useState(null);
 
-  const fetchSidebarStats = useCallback(async () => {
+  const fetchStandaloneStats = useCallback(async () => {
+    if (appStats.hasProvider) return;
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) {
-      setDashStats(null);
+      setFallbackDashStats(null);
       return;
     }
     try {
-      const res = await fetch('/api/dashboard', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
+      const res = await fetchSharedJson('/api/dashboard', {
+        accessToken: session.access_token,
+        userId: session.user?.id || user?.id,
       });
-      if (res.ok) setDashStats(await res.json());
+      if (res.ok) setFallbackDashStats(res.data);
     } catch {}
-  }, []);
+  }, [appStats.hasProvider, user?.id]);
 
   useEffect(() => {
-    fetchSidebarStats();
-  }, [fetchSidebarStats, location.pathname, user?.id]);
+    if (!appStats.hasProvider) {
+      fetchStandaloneStats();
+    }
+  }, [appStats.hasProvider, fetchStandaloneStats]);
 
-  useEffect(() => {
-    const handleUpdate = () => fetchSidebarStats();
-    window.addEventListener('habittracker-stats-updated', handleUpdate);
-    return () => window.removeEventListener('habittracker-stats-updated', handleUpdate);
-  }, [fetchSidebarStats]);
+  const dashStats = appStats.hasProvider ? appStats.stats : fallbackDashStats;
 
   const handleSignOut = (e) => {
     if (signOut) {

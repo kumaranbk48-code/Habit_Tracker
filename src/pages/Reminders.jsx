@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import supabase from '../lib/supabase';
+import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
 import CustomSelect from '../components/CustomSelect';
@@ -226,7 +227,8 @@ export default function Reminders() {
     return '08:00';
   };
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (opts = false) => {
+    const force = opts === true || opts?.force === true;
     const seq = ++fetchSeqRef.current;
     let currentSession = session;
     if (!currentSession) {
@@ -240,32 +242,33 @@ export default function Reminders() {
     }
     setFetchError('');
     try {
+      const accessToken = currentSession.access_token;
+      const userId = currentSession.user?.id || user?.id || null;
       const todayStr = formatLocalYMD(new Date());
       const [res, habitsRes, goalsRes, learningRes, trackingRes, milestonesRes] = await Promise.all([
-        fetch('/api/reminders', { headers: { Authorization: `Bearer ${currentSession.access_token}` } }),
-        fetch('/api/habits', { headers: { Authorization: `Bearer ${currentSession.access_token}` } }),
-        fetch('/api/goals', { headers: { Authorization: `Bearer ${currentSession.access_token}` } }),
-        fetch('/api/learning', { headers: { Authorization: `Bearer ${currentSession.access_token}` } }),
-        fetch(`/api/tracking?date=${todayStr}`, { headers: { Authorization: `Bearer ${currentSession.access_token}` } }).catch(() => null),
-        fetch('/api/milestones', { headers: { Authorization: `Bearer ${currentSession.access_token}` } }).catch(() => null),
+        fetchSharedJson('/api/reminders', { accessToken, userId, force }),
+        fetchSharedJson('/api/habits', { accessToken, userId, force }),
+        fetchSharedJson('/api/goals', { accessToken, userId, force }),
+        fetchSharedJson('/api/learning', { accessToken, userId, force }),
+        fetchSharedJson(`/api/tracking?date=${todayStr}`, { accessToken, userId, force }).catch(() => null),
+        fetchSharedJson('/api/milestones', { accessToken, userId, force }).catch(() => null),
       ]);
 
       if (seq !== fetchSeqRef.current) return;
 
       if (!res.ok) {
-        const e = await res.json().catch(() => ({}));
         if (seq === fetchSeqRef.current) {
-          setFetchError(e.error || 'Failed to load reminders.');
+          setFetchError(res.errorData?.error || 'Failed to load reminders.');
         }
         return;
       }
 
-      const data = await res.json();
-      const habitsData = habitsRes.ok ? await habitsRes.json() : [];
-      const goalsData = goalsRes.ok ? await goalsRes.json() : [];
-      const learningData = learningRes.ok ? await learningRes.json() : {};
-      const trackingData = trackingRes && trackingRes.ok ? await trackingRes.json() : [];
-      const milestonesData = milestonesRes && milestonesRes.ok ? await milestonesRes.json().catch(() => []) : [];
+      const data = res.data;
+      const habitsData = habitsRes.ok ? habitsRes.data : [];
+      const goalsData = goalsRes.ok ? goalsRes.data : [];
+      const learningData = learningRes.ok ? learningRes.data : {};
+      const trackingData = trackingRes && trackingRes.ok ? trackingRes.data : [];
+      const milestonesData = milestonesRes && milestonesRes.ok ? milestonesRes.data : [];
 
       if (seq !== fetchSeqRef.current) return;
 
@@ -331,7 +334,7 @@ export default function Reminders() {
           reminder_time: getTimeValue(rem.reminder_time),
         }));
       scheduleLocalReminders(activeReminders);
-      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+      window.dispatchEvent(new CustomEvent('habittracker-reminders-updated', { detail: { source: 'reminders-sync' } }));
     } catch (err) {
       if (seq !== fetchSeqRef.current) return;
       console.warn('[Reminders] Network error, reading cached reminders from IndexedDB:', err);
@@ -777,13 +780,15 @@ export default function Reminders() {
           learning_topics: savedData?.learning_topics || selectedTopicObj || null,
         };
         setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
-        fetchData();
+        invalidateSharedCache('/api/reminders');
+        fetchData(true);
       } else {
         if (editing) {
           if (formFieldsToRestore) {
             setReminders((current) => current.map((r) => (r.id === editing.id ? { ...r, ...formFieldsToRestore } : r)));
           }
-          fetchData();
+          invalidateSharedCache('/api/reminders');
+          fetchData(true);
         } else if (optimisticEntry?.id) {
           setReminders((current) => current.filter((r) => r.id !== optimisticEntry.id));
         }
@@ -835,7 +840,8 @@ export default function Reminders() {
           message: `Reminder ${newStatus === 'Active' ? 'Activated 🔔' : 'Deactivated 🔕'}`,
           type: 'success',
         });
-        fetchData();
+        invalidateSharedCache('/api/reminders');
+        fetchData(true);
       } else {
         setReminders((current) => current.map((r) => (r.id === reminder.id ? { ...r, notification_status: originalStatus } : r)));
         const errJson = await res.json().catch(() => ({}));
@@ -882,7 +888,8 @@ export default function Reminders() {
         window.dispatchEvent(new CustomEvent('habittracker-entity-deleted', { detail: { reminderIds: [String(id)] } }));
         setToast({ message: 'Reminder deleted', type: 'success' });
         setPendingDeleteReminder(null);
-        fetchData();
+        invalidateSharedCache('/api/reminders');
+        fetchData(true);
       } else {
         setReminders((current) => (deletedReminder && !current.some((r) => r.id === id) ? [...current, deletedReminder] : current));
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));

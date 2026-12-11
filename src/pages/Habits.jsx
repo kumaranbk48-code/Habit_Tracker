@@ -25,6 +25,7 @@ import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
+import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
 import { computeHabitProgressSummary } from '../lib/habitProgress';
 import {
   MAX_HABIT_NAME_LENGTH,
@@ -104,27 +105,30 @@ export default function Habits() {
   })();
   const { firePerfectDay, fireSmall } = useConfetti();
 
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (opts = false) => {
     if (!session) return;
+    const force = opts === true || opts?.force === true;
     const seq = ++fetchSeqRef.current;
     setFetchError('');
     try {
+      const accessToken = session.access_token;
+      const userId = user?.id || null;
       const [habitsRes, trackingRes, seasonsRes] = await Promise.all([
-        fetch('/api/habits?includeArchived=true', { headers: { Authorization: `Bearer ${session.access_token}` } }),
-        fetch(`/api/tracking?date=${today}`, { headers: { Authorization: `Bearer ${session.access_token}` } }),
-        fetch('/api/seasons', { headers: { Authorization: `Bearer ${session.access_token}` } }).catch(() => null),
+        fetchSharedJson('/api/habits?includeArchived=true', { accessToken, userId, force }),
+        fetchSharedJson(`/api/tracking?date=${today}`, { accessToken, userId, force }),
+        fetchSharedJson('/api/seasons', { accessToken, userId, force }).catch(() => null),
       ]);
       if (seq !== fetchSeqRef.current) return;
       if (!habitsRes.ok || !trackingRes.ok) {
-        const e = await (!habitsRes.ok ? habitsRes : trackingRes).json().catch(() => ({}));
+        const errData = !habitsRes.ok ? habitsRes.errorData : trackingRes.errorData;
         if (seq === fetchSeqRef.current) {
-          setFetchError(e.error || 'Failed to load data. Please refresh.');
+          setFetchError(errData?.error || 'Failed to load data. Please refresh.');
         }
         return;
       }
-      const habitsData = await habitsRes.json();
-      const trackingData = await trackingRes.json();
-      const seasonsData = (seasonsRes && seasonsRes.ok) ? await seasonsRes.json() : null;
+      const habitsData = habitsRes.data;
+      const trackingData = trackingRes.data;
+      const seasonsData = (seasonsRes && seasonsRes.ok) ? seasonsRes.data : null;
 
       if (seq !== fetchSeqRef.current) return;
 
@@ -260,7 +264,8 @@ export default function Habits() {
         });
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
-        fetchData();
+        invalidateSharedCache('/api/habits');
+        fetchData(true);
       } else {
         const errJson = await res.json().catch(() => ({}));
         setToast({ message: errJson.error || 'Failed to update habit status.', type: 'error' });
@@ -399,12 +404,13 @@ export default function Habits() {
       if (res.ok) {
         setToast({ message: editing ? 'Habit updated!' : 'Habit created! 🎯', type: 'success' });
         setModalOpen(false);
-        fetchData();
+        invalidateSharedCache('/api/habits');
+        fetchData(true);
       } else {
         if (originalHabit) {
           setHabits((current) => current.map((h) => (h.id === editing.id ? { ...h, ...originalHabit } : h)));
         }
-        fetchData();
+        fetchData(true);
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Something went wrong — please try again.', type: 'error' });
       }
@@ -480,7 +486,8 @@ export default function Habits() {
         setToast({ message: 'Habit deleted', type: 'success' });
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
-        fetchData();
+        invalidateSharedCache('/api/habits');
+        fetchData(true);
       } else {
         restoreHabit();
         const e = await res.json().catch(() => ({}));
@@ -1569,7 +1576,7 @@ export default function Habits() {
             });
             if (res.ok) {
               setToast({ message: `Added "${habitObj.habit_name}"! 🎯`, type: 'success' });
-              await fetchData();
+              await fetchData(true);
             } else {
               const err = await res.json().catch(() => ({}));
               setToast({ message: err.error || 'Failed to add habit.', type: 'error' });
@@ -1589,7 +1596,7 @@ export default function Habits() {
               });
             }
             setToast({ message: `Added ${habitsArray.length} habits from ${packTitle}! 🎯`, type: 'success' });
-            await fetchData();
+            await fetchData(true);
           } catch {
             setToast({ message: 'Network error.', type: 'error' });
           }
@@ -1630,7 +1637,9 @@ export default function Habits() {
         allHabits={habits}
         session={session}
         onSeasonUpdated={async () => {
-          await fetchData();
+          invalidateSharedCache('/api/seasons');
+          invalidateSharedCache('/api/habits');
+          await fetchData(true);
           window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         }}
         onOpenReview={handleOpenSeasonReview}
