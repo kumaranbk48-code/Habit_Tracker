@@ -193,7 +193,7 @@ export default function Reminders() {
     journey_id: '',
     topic_id: '',
     reminder_mode: 'scheduled', // 'scheduled' | 'deadline_proximity'
-    days_before_deadline: 1, // 7, 3, 1, 0
+    days_before_deadline: 0, // 7, 3, 1, 0
     remind_on_date: '',
     use_custom_date: false,
     reminder_time: '08:00',
@@ -383,7 +383,7 @@ export default function Reminders() {
       journey_id: (preferredType === 'learning_journey' || preferredType === 'learning_topic') ? (preferredId || getFirstActiveTargetId(journeys, isJourneyCompleted)) : getFirstActiveTargetId(journeys, isJourneyCompleted),
       topic_id: '',
       reminder_mode: preferredType === 'goal' ? 'deadline_proximity' : 'scheduled',
-      days_before_deadline: 1,
+      days_before_deadline: 0,
       remind_on_date: '',
       use_custom_date: false,
       reminder_time: initialTime,
@@ -1459,6 +1459,7 @@ export default function Reminders() {
                         remind_on_date: '',
                         use_custom_date: false,
                         reminder_mode: item.type === 'goal' ? 'deadline_proximity' : 'scheduled',
+                        days_before_deadline: 0,
                         is_alarm: form.is_alarm,
                       });
                     }}
@@ -1619,7 +1620,7 @@ export default function Reminders() {
                   type="button"
                   onClick={() => {
                     setFormError('');
-                    setForm({ ...form, reminder_mode: 'deadline_proximity' });
+                    setForm({ ...form, reminder_mode: 'deadline_proximity', days_before_deadline: 0 });
                   }}
                   className={`p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
                     form.reminder_mode === 'deadline_proximity'
