@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   ListChecks, CheckCircle2, Clock, Flame, Trophy, TrendingUp, AlertCircle, RefreshCw,
   Activity, Timer, Sparkles, Sun, Moon, Sunset, Plus, Check, Share2, Star, Zap,
-  ChevronRight, ArrowRight, GraduationCap, Target, Award, Shield, Play, Pause, ShieldCheck, Link2
+  ChevronRight, ArrowRight, GraduationCap, Target, Award, Shield, Play, Pause, ShieldCheck, Link2, Loader2
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import HabitHeatmap       from '../components/HabitHeatmap';
@@ -74,7 +74,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 
 export default function Dashboard() {
   const { session, user, signOut } = useAuth();
-  const { setStatsData } = useAppStats();
+  const { stats: sharedStats, refreshing: statsRefreshing, setStatsData } = useAppStats();
   const navigate = useNavigate();
   const [stats,      setStats]      = useState(null);
   const [heatmap,    setHeatmap]    = useState({ data: {}, totalHabits: 0 });
@@ -258,6 +258,12 @@ export default function Dashboard() {
       setLoading(false);
     }
   }, [session, user?.id, fetchAchievements, saveNewBadges, setStatsData]);
+
+  useEffect(() => {
+    if (sharedStats) {
+      setStats(sharedStats);
+    }
+  }, [sharedStats]);
 
   useEffect(() => {
     if (session) fetchAll();
@@ -990,9 +996,12 @@ export default function Dashboard() {
               🔥
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-bold text-white flex flex-wrap items-baseline gap-1 group-hover:text-amber-300 transition-colors leading-tight">
+              <div className="text-sm font-bold text-white flex flex-wrap items-center gap-1 group-hover:text-amber-300 transition-colors leading-tight">
                 <span>{stats?.currentStreak || 0}</span>
                 <span className="text-[10px] text-amber-300 font-semibold">Day Streak</span>
+                {statsRefreshing && stats && (
+                  <Loader2 size={11} className="animate-spin text-amber-300/80" aria-label="Updating streak" />
+                )}
               </div>
               <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">Keep it going</div>
             </div>
@@ -1008,7 +1017,12 @@ export default function Dashboard() {
               <Star size={18} className="fill-teal-400/40" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-bold text-white leading-tight">{xp}</div>
+              <div className="text-sm font-bold text-white leading-tight flex items-center gap-1.5">
+                <span>{xp}</span>
+                {statsRefreshing && stats && (
+                  <Loader2 size={11} className="animate-spin text-teal-400/80" aria-label="Updating XP" />
+                )}
+              </div>
               <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">XP • Growing</div>
             </div>
           </motion.div>
@@ -1220,8 +1234,11 @@ export default function Dashboard() {
                 className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.05] hover:border-teal-500/30 transition-all cursor-pointer group"
               >
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Weekly Completion</div>
-                <div className="text-xl font-extrabold text-white mt-1 flex items-baseline gap-1.5 flex-wrap">
+                <div className="text-xl font-extrabold text-white mt-1 flex items-center gap-1.5 flex-wrap">
                   <span>{weeklyCompletionRate}%</span>
+                  {statsRefreshing && stats && (
+                    <Loader2 size={12} className="animate-spin text-teal-400/80" aria-label="Updating weekly completion" />
+                  )}
                   {weeklySummary.delta !== null && weeklySummary.delta !== 0 && (
                     <span className={`text-xs font-normal ${weeklySummary.delta > 0 ? 'text-teal-400' : 'text-rose-400'}`}>
                       {weeklySummary.delta > 0 ? `↑ ${weeklySummary.delta}%` : `↓ ${Math.abs(weeklySummary.delta)}%`}
@@ -1243,8 +1260,12 @@ export default function Dashboard() {
                 className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.05] hover:border-amber-500/30 transition-all cursor-pointer group"
               >
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Current Streak</div>
-                <div className="text-xl font-extrabold text-white mt-1 flex items-center gap-1">
-                  {stats?.currentStreak || 0} <span className="text-xs text-amber-400 font-normal">day 🔥</span>
+                <div className="text-xl font-extrabold text-white mt-1 flex items-center gap-1.5">
+                  <span>{stats?.currentStreak || 0}</span>
+                  <span className="text-xs text-amber-400 font-normal">day 🔥</span>
+                  {statsRefreshing && stats && (
+                    <Loader2 size={12} className="animate-spin text-amber-300/80" aria-label="Updating streak" />
+                  )}
                 </div>
                 <div className="text-[10px] text-amber-300 font-semibold mt-0.5 flex items-center gap-1">
                   <span>Keep going</span>
@@ -1468,7 +1489,13 @@ export default function Dashboard() {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <div className="text-xs text-slate-400">Active Goals: <span className="text-white font-bold ml-1">{stats?.activeGoals ?? 0}</span></div>
+                <div className="text-xs text-slate-400 flex items-center gap-1.5">
+                  <span>Active Goals:</span>
+                  <span className="text-white font-bold">{stats?.activeGoals ?? 0}</span>
+                  {statsRefreshing && stats && (
+                    <Loader2 size={11} className="animate-spin text-teal-400/80" aria-label="Updating goals" />
+                  )}
+                </div>
                 <div className="text-xs text-slate-400">Completed: <span className="text-teal-400 font-bold ml-1">{stats?.completedGoals ?? 0}</span></div>
                 <div className="text-[11px] text-slate-500">
                   {stats?.totalGoals ? `${Math.round(((stats?.completedGoals ?? 0) / stats.totalGoals) * 100)}% overall completion` : 'Track your quarterly targets'}

@@ -6,7 +6,7 @@ import { fetchSharedJson } from '../lib/sharedDataStore';
 import supabase from '../lib/supabase';
 import {
   LayoutDashboard, ListChecks, Calendar, Target, Bell, BarChart3, User,
-  LogOut, GraduationCap, X, Flame
+  LogOut, GraduationCap, X, Flame, Loader2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { calculateXP } from '../hooks/useGamification';
@@ -52,6 +52,7 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
   }, [appStats.hasProvider, fetchStandaloneStats]);
 
   const dashStats = appStats.hasProvider ? appStats.stats : fallbackDashStats;
+  const isRefreshingStats = Boolean(appStats.hasProvider && appStats.refreshing);
 
   const handleSignOut = (e) => {
     if (signOut) {
@@ -98,13 +99,16 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }) {
             }`}
           />
           <span className="flex-1 relative z-10">{item.label}</span>
-          {item.label === 'My Habits' && streak > 0 && (
-            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full flex items-center gap-0.5 relative z-10 ${
+          {item.label === 'My Habits' && (streak > 0 || (isRefreshingStats && dashStats !== null)) && (
+            <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full flex items-center gap-1 relative z-10 ${
               isActive
                 ? 'bg-[#2dd4bf]/20 text-[#2dd4bf]'
                 : 'bg-amber-500/15 text-amber-300 border border-amber-500/20'
             }`}>
-              🔥 {streak}
+              {streak > 0 && <>🔥 {streak}</>}
+              {isRefreshingStats && (
+                <Loader2 size={10} className="animate-spin opacity-80" aria-label="Updating streak" />
+              )}
             </span>
           )}
         </>
