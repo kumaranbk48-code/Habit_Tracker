@@ -35,6 +35,10 @@ function setupSeasonsMock(t, initialState) {
     data: { user: { id: initialState.userId, user_metadata: { timezone: 'UTC' } } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: initialState.userId, user_metadata: { timezone: 'UTC' } } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const eqFilters = {};

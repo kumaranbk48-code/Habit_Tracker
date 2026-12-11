@@ -66,6 +66,10 @@ test('F15: normalizeReminderDays and POST/PUT /api/reminders reject empty days_o
     data: { user: { id: 'u1', user_metadata: { timezone: 'UTC' } } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: 'u1', user_metadata: { timezone: 'UTC' } } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const eqFilters = [];

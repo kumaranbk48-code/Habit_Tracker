@@ -22,6 +22,10 @@ function createDbMock(t, state, currentUser = 'u1', userMetaTz = 'UTC') {
     data: { user: { id: currentUser, user_metadata: { timezone: userMetaTz } } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: currentUser, user_metadata: { timezone: userMetaTz } } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};
@@ -229,3 +233,4 @@ test('F9: learning streak/active days and create_journey/goals start_date honor 
     assert.equal(gRes.body.start_date, '2026-12-10', 'Goal start_date must use x-timezone date');
   });
 });
+

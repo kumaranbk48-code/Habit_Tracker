@@ -65,6 +65,10 @@ function createSupabaseDeleteMock(t, state, deleteOrderLog = []) {
     data: { user: { id: 'u1' } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: 'u1' } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};

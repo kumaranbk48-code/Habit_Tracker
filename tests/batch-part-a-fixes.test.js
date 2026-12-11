@@ -186,6 +186,10 @@ test('A2 (a): create_journey returns 201 even when learning_activities insert fa
     data: { user: { id: userId } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: userId } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const chain = {
@@ -302,6 +306,10 @@ test('A3 (c): POST /api/reminders derives routine_window from time instead of de
 
   t.mock.method(supabase.auth, 'getUser', async () => ({
     data: { user: { id: 'user-a3-1', user_metadata: {} } },
+    error: null,
+  }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: 'user-a3-1', user_metadata: {} } },
     error: null,
   }));
 

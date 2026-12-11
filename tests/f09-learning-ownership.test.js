@@ -29,6 +29,10 @@ test('F-09 connect_habit enforces journey and habit ownership', async (t) => {
     data: { user: { id: CURRENT_USER } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: CURRENT_USER } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};

@@ -26,6 +26,10 @@ function createDbMock(t, state, currentUser = 'u1') {
     data: { user: { id: currentUser, user_metadata: { timezone: 'UTC' } } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: currentUser, user_metadata: { timezone: 'UTC' } } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const eqFilters = [];
@@ -201,3 +205,4 @@ test('F16: tracking POST rejects excessive water (>20 L) and generic quantity am
   const qtSrc = fs.readFileSync(path.join(ROOT, 'src', 'components', 'QuantityTracker.jsx'), 'utf8');
   assert.ok(qtSrc.includes('getMaxQuantityForUnit'), 'QuantityTracker.jsx must enforce getMaxQuantityForUnit');
 });
+

@@ -51,6 +51,10 @@ function createDbMock(t, state, currentUser = 'u1') {
     data: { user: { id: currentUser, email: 'test@example.com', user_metadata: { timezone: 'UTC' } } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: currentUser, email: 'test@example.com', user_metadata: { timezone: 'UTC' } } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};

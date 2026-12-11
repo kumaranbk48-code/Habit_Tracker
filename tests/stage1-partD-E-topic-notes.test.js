@@ -31,6 +31,10 @@ function createNotesDbMock(t, notesState, currentUser = 'u1') {
     data: { user: { id: currentUser } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: currentUser } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};

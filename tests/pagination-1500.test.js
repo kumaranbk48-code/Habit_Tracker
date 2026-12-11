@@ -68,6 +68,10 @@ function setupPostgrest1500Mock(t) {
     data: { user: { id: userId, user_metadata: {} } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: userId, user_metadata: {} } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const eqFilters = [];

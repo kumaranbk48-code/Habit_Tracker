@@ -58,6 +58,10 @@ function createSupabaseMock(t, state, options = {}) {
     data: { user: { id: options.userId || 'u1' } },
     error: null,
   }));
+  t.mock.method(supabase.auth, 'getClaims', async () => ({
+    data: { claims: { sub: options.userId || 'u1' } },
+    error: null,
+  }));
 
   t.mock.method(supabase, 'from', (table) => {
     const filters = {};
