@@ -9,6 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import HabizLoader from '../components/HabizLoader';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { exportUnicodeReportToPdf } from '../lib/pdfExportUtils';
+import { runSequencedReportFetch } from '../lib/reportFetch';
 
 const ReportsTrendChart = lazy(() => import('../components/ReportsTrendChart'));
 const ReportsBreakdownCharts = lazy(() => import('../components/ReportsBreakdownCharts'));
@@ -143,51 +144,30 @@ export default function Reports() {
     };
   }, [reportType, weekOffset, monthOffset, customStart, customEnd, todayYMD]);
 
+  const clearReportForChange = useCallback(() => {
+    setData(null);
+    setLoading(true);
+    setFetchError('');
+  }, []);
+
   // Fetch report data
   const fetchReport = useCallback(async () => {
     if (!session) return;
-    const seq = ++fetchSeqRef.current;
-    if (abortCtrlRef.current) {
-      abortCtrlRef.current.abort();
-    }
-    const controller = new AbortController();
-    abortCtrlRef.current = controller;
+    const queryParams = new URLSearchParams({
+      type: reportType,
+      fromDate: computedFrom,
+      toDate: computedTo,
+    });
 
-    setLoading(true);
-    setFetchError('');
-    try {
-      const queryParams = new URLSearchParams({
-        type: reportType,
-        fromDate: computedFrom,
-        toDate: computedTo,
-      });
-
-      const res = await fetch(`/api/reports?${queryParams.toString()}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-        signal: controller.signal,
-      });
-
-      if (seq !== fetchSeqRef.current) return;
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setFetchError(errData.error || 'Failed to load report data.');
-        setData(null);
-        return;
-      }
-      const json = await res.json();
-      if (seq !== fetchSeqRef.current) return;
-      setData(json);
-    } catch (err) {
-      if (err?.name === 'AbortError' || seq !== fetchSeqRef.current) return;
-      console.error(err);
-      setFetchError('Network error — check your connection.');
-      setData(null);
-    } finally {
-      if (seq === fetchSeqRef.current) {
-        setLoading(false);
-      }
-    }
+    await runSequencedReportFetch({
+      url: `/api/reports?${queryParams.toString()}`,
+      token: session.access_token,
+      fetchSeqRef,
+      abortCtrlRef,
+      setData,
+      setLoading,
+      setFetchError,
+    });
   }, [session, reportType, computedFrom, computedTo]);
 
   useEffect(() => {
@@ -201,6 +181,7 @@ export default function Reports() {
 
   // Next / Prev navigation handlers
   const handlePrevPeriod = () => {
+    clearReportForChange();
     if (reportType === 'weekly') {
       setWeekOffset(prev => prev - 1);
     } else if (reportType === 'monthly') {
@@ -218,10 +199,17 @@ export default function Reports() {
 
   const handleNextPeriod = () => {
     if (reportType === 'weekly') {
-      if (weekOffset < 0) setWeekOffset(prev => prev + 1);
+      if (weekOffset < 0) {
+        clearReportForChange();
+        setWeekOffset(prev => prev + 1);
+      }
     } else if (reportType === 'monthly') {
-      if (monthOffset < 0) setMonthOffset(prev => prev + 1);
+      if (monthOffset < 0) {
+        clearReportForChange();
+        setMonthOffset(prev => prev + 1);
+      }
     } else {
+      clearReportForChange();
       const s = new Date(customStart + 'T00:00:00');
       const e = new Date(customEnd + 'T00:00:00');
       s.setDate(s.getDate() + 7);
@@ -400,6 +388,9 @@ export default function Reports() {
                             key={w.offset}
                             type="button"
                             onClick={() => {
+                              if (w.offset !== weekOffset) {
+                                clearReportForChange();
+                              }
                               setWeekOffset(w.offset);
                               setDateMenuOpen(false);
                             }}
@@ -430,6 +421,9 @@ export default function Reports() {
                             key={m.offset}
                             type="button"
                             onClick={() => {
+                              if (m.offset !== monthOffset) {
+                                clearReportForChange();
+                              }
                               setMonthOffset(m.offset);
                               setDateMenuOpen(false);
                             }}
@@ -456,7 +450,12 @@ export default function Reports() {
                           type="date"
                           value={customStart}
                           max={todayYMD}
-                          onChange={(e) => setCustomStart(e.target.value)}
+                          onChange={(e) => {
+                            if (e.target.value !== customStart) {
+                              clearReportForChange();
+                            }
+                            setCustomStart(e.target.value);
+                          }}
                           className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500/50"
                         />
                       </div>
@@ -467,7 +466,12 @@ export default function Reports() {
                           type="date"
                           value={customEnd}
                           max={todayYMD}
-                          onChange={(e) => setCustomEnd(e.target.value)}
+                          onChange={(e) => {
+                            if (e.target.value !== customEnd) {
+                              clearReportForChange();
+                            }
+                            setCustomEnd(e.target.value);
+                          }}
                           className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none focus:border-teal-500/50"
                         />
                       </div>
@@ -476,7 +480,9 @@ export default function Reports() {
                         type="button"
                         onClick={() => {
                           setDateMenuOpen(false);
-                          fetchReport();
+                          if (fetchError || (!data && !loading)) {
+                            fetchReport();
+                          }
                         }}
                         className="w-full py-2 rounded-xl text-xs font-bold bg-[#178274] hover:bg-[#136c60] text-white transition-colors cursor-pointer"
                       >
@@ -563,7 +569,7 @@ export default function Reports() {
         </div>
       )}
 
-      {loading ? (
+      {loading || (!data && !fetchError) ? (
         <HabizLoader size="lg" text="Loading reports & analytics..." />
       ) : (
         <div className="space-y-6">
