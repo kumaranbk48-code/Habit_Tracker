@@ -1,5 +1,12 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { LocalNotifications } from '@capacitor/local-notifications';
+
+let localNotificationsPromise = null;
+async function getLocalNotifications() {
+  if (!localNotificationsPromise) {
+    localNotificationsPromise = import('@capacitor/local-notifications').then((m) => m.LocalNotifications);
+  }
+  return localNotificationsPromise;
+}
 import { enqueueOfflineAction, getCachedData, saveCachedData } from './offlineDb.js';
 import { getOnlineStatus } from './networkStatus.js';
 import {
@@ -264,6 +271,7 @@ function cleanTimeStr(val) {
 export async function initNativeNotifications() {
   if (!isNative || initialized) return;
   try {
+    const LocalNotifications = await getLocalNotifications();
     // Clean up legacy channel IDs to ensure new settings apply
     await LocalNotifications.deleteChannel({ id: 'habiz-alarms' }).catch(() => {});
     await LocalNotifications.deleteChannel({ id: 'habiz-reminders' }).catch(() => {});
@@ -335,6 +343,7 @@ export async function initNativeNotifications() {
 export async function checkNativePermission() {
   if (!isNative) return 'default';
   try {
+    const LocalNotifications = await getLocalNotifications();
     const status = await LocalNotifications.checkPermissions();
     if (status.display === 'granted') return 'granted';
     if (status.display === 'denied') return 'denied';
@@ -351,6 +360,7 @@ export async function requestNativePermission() {
   if (!isNative) return false;
   try {
     await initNativeNotifications();
+    const LocalNotifications = await getLocalNotifications();
     const status = await LocalNotifications.requestPermissions();
     const granted = status.display === 'granted';
     if (granted) {
@@ -376,6 +386,7 @@ export async function checkExactAlarmPermission() {
     if (nativeRes?.exact_alarm) {
       return nativeRes.exact_alarm === 'granted';
     }
+    const LocalNotifications = await getLocalNotifications();
     const status = await LocalNotifications.checkExactNotificationSetting();
     return status?.exact_alarm === 'granted';
   } catch (err) {
@@ -407,6 +418,7 @@ export async function checkFullScreenIntentPermission() {
 export async function requestExactAlarmPermission() {
   if (!isNative) return true;
   try {
+    const LocalNotifications = await getLocalNotifications();
     const status = await LocalNotifications.changeExactNotificationSetting();
     return status?.exact_alarm === 'granted';
   } catch (err) {
@@ -747,6 +759,7 @@ export async function cancelNativeReminder(reminderId) {
     await NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: remIdStr }).catch(() => {});
 
     // 2. Cancel in LocalNotifications (passive reminders or legacy alarms)
+    const LocalNotifications = await getLocalNotifications();
     const pending = await LocalNotifications.getPending();
     if (pending?.notifications?.length) {
       const toCancel = pending.notifications.filter((n) => {
@@ -834,6 +847,7 @@ export async function scheduleSingleNativeReminder(reminder, targetName = '') {
       };
     } else {
       // 3b. Standard passive reminders go through LocalNotifications
+      const LocalNotifications = await getLocalNotifications();
       await LocalNotifications.schedule({ notifications });
       console.log(`[NativeNotifications] ⚡ Scheduled ${notifications.length} standard reminders for "${targetName}" with LocalNotifications.`);
       return { success: true, count: notifications.length };
@@ -860,11 +874,11 @@ export async function syncNativeReminders(
   options = {}
 ) {
   const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
-  const schedulerImpl = options?.scheduler || NativeAlarmScheduler;
-  const localNotifsImpl = options?.localNotifications || LocalNotifications;
-  const isFreshServerFetch = Boolean(options?.isFreshServerFetch);
-
   if (!nativeActive || !Array.isArray(reminders)) return;
+
+  const schedulerImpl = options?.scheduler || NativeAlarmScheduler;
+  const localNotifsImpl = options?.localNotifications || (await getLocalNotifications());
+  const isFreshServerFetch = Boolean(options?.isFreshServerFetch);
 
   const completedHabitIds = completionData instanceof Set
     ? completionData
@@ -1460,59 +1474,72 @@ export function setupNativeNotificationListeners(onAction) {
     window.dispatchEvent(new CustomEvent('habittracker-alarm-snoozed', { detail: data }));
   }).then((l) => { snoozedListener = l; }).catch(() => {});
 
-  LocalNotifications.addListener('localNotificationActionPerformed', async (notificationAction) => {
-    console.log('[NativeNotifications] Action performed:', notificationAction);
-    const actionId = notificationAction.actionId;
-    const notification = notificationAction.notification;
-    const extra = notification?.extra || {};
+  let disposed = false;
+  getLocalNotifications()
+    .then((LocalNotifications) => {
+      if (disposed || !LocalNotifications) return null;
+      return LocalNotifications.addListener('localNotificationActionPerformed', async (notificationAction) => {
+        console.log('[NativeNotifications] Action performed:', notificationAction);
+        const actionId = notificationAction.actionId;
+        const notification = notificationAction.notification;
+        const extra = notification?.extra || {};
 
-    if (actionId === 'dismiss') {
-      console.log('[NativeNotifications] Notification dismissed by user');
-      return;
-    }
+        if (actionId === 'dismiss') {
+          console.log('[NativeNotifications] Notification dismissed by user');
+          return;
+        }
 
-    if (actionId === 'snooze') {
-      console.log('[NativeNotifications] Snooze requested (10 minutes)');
-      const snoozeAt = new Date(Date.now() + 10 * 60 * 1000);
-      const snoozeId = hashStringToId(`snooze_${Date.now()}`);
-      try {
-        await LocalNotifications.schedule({
-          notifications: [
-            {
-              id: snoozeId,
-              title: notification.title || '⏰ Snoozed Habit Alarm',
-              body: notification.body || 'Time for your habit!',
-              schedule: {
-                at: snoozeAt,
-                allowWhileIdle: true,
-              },
-              channelId: 'habiz_alarm_channel',
-              actionTypeId: 'HABIT_ALARM_ACTIONS',
-              sound: 'alarm.wav',
-              isExactNotification: true,
-              foreground: true,
-              extra: {
-                ...extra,
-                isSnooze: true,
-              },
-            },
-          ],
-        });
-        console.log(`[NativeNotifications] Snoozed alarm scheduled at ${snoozeAt.toLocaleTimeString()}`);
-      } catch (snoozeErr) {
-        console.warn('[NativeNotifications] Failed to schedule snooze:', snoozeErr);
+        if (actionId === 'snooze') {
+          console.log('[NativeNotifications] Snooze requested (10 minutes)');
+          const snoozeAt = new Date(Date.now() + 10 * 60 * 1000);
+          const snoozeId = hashStringToId(`snooze_${Date.now()}`);
+          try {
+            await LocalNotifications.schedule({
+              notifications: [
+                {
+                  id: snoozeId,
+                  title: notification.title || '⏰ Snoozed Habit Alarm',
+                  body: notification.body || 'Time for your habit!',
+                  schedule: {
+                    at: snoozeAt,
+                    allowWhileIdle: true,
+                  },
+                  channelId: 'habiz_alarm_channel',
+                  actionTypeId: 'HABIT_ALARM_ACTIONS',
+                  sound: 'alarm.wav',
+                  isExactNotification: true,
+                  foreground: true,
+                  extra: {
+                    ...extra,
+                    isSnooze: true,
+                  },
+                },
+              ],
+            });
+            console.log(`[NativeNotifications] Snoozed alarm scheduled at ${snoozeAt.toLocaleTimeString()}`);
+          } catch (snoozeErr) {
+            console.warn('[NativeNotifications] Failed to schedule snooze:', snoozeErr);
+          }
+          return;
+        }
+
+        if (typeof onAction === 'function') {
+          onAction(notificationAction);
+        }
+      });
+    })
+    .then((listener) => {
+      if (!listener) return;
+      if (disposed && typeof listener.remove === 'function') {
+        listener.remove();
+      } else {
+        actionListener = listener;
       }
-      return;
-    }
-
-    if (typeof onAction === 'function') {
-      onAction(notificationAction);
-    }
-  }).then((listener) => {
-    actionListener = listener;
-  }).catch(() => {});
+    })
+    .catch(() => {});
 
   return () => {
+    disposed = true;
     if (actionListener && typeof actionListener.remove === 'function') {
       actionListener.remove();
     }

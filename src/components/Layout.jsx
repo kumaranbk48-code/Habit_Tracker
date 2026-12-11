@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useState, lazy, Suspense } from 'react';
 import { useLocation, Outlet } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import Sidebar from './Sidebar';
 import TopBar from './TopBar';
-import AlarmTakeoverModal from './AlarmTakeoverModal';
-import AlarmPermissionPromptModal from './AlarmPermissionPromptModal';
-import GoalLearningReminderPrompt from './GoalLearningReminderPrompt';
 import OfflineStatusBanner from './OfflineStatusBanner';
 import { AppStatsProvider } from '../contexts/AppStatsContext';
 import { useReminderScheduler } from '../hooks/useReminderScheduler';
+
+const AlarmTakeoverModal = lazy(() => import('./AlarmTakeoverModal'));
+const AlarmPermissionPromptModal = lazy(() => import('./AlarmPermissionPromptModal'));
+const GoalLearningReminderPrompt = lazy(() => import('./GoalLearningReminderPrompt'));
 
 function LayoutShell({ children }) {
   // Continuously monitors active reminders and fires notifications when reminder times match
@@ -88,12 +89,14 @@ function LayoutShell({ children }) {
         </footer>
       </div>
 
-      {/* Full-Screen Unskippable Alarm Takeover Overlay */}
-      <AlarmTakeoverModal />
-      {/* Combined Android Alarm Reliability Permission Prompt */}
-      <AlarmPermissionPromptModal />
-      {/* Interactive Goal & Learning Reminder Confirm / Prompt Card */}
-      <GoalLearningReminderPrompt />
+      <Suspense fallback={null}>
+        {/* Full-Screen Unskippable Alarm Takeover Overlay */}
+        <AlarmTakeoverModal />
+        {/* Combined Android Alarm Reliability Permission Prompt */}
+        <AlarmPermissionPromptModal />
+        {/* Interactive Goal & Learning Reminder Confirm / Prompt Card */}
+        <GoalLearningReminderPrompt />
+      </Suspense>
     </div>
   );
 }

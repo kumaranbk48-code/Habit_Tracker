@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -6,22 +6,23 @@ import {
   Activity, Timer, Sparkles, Sun, Moon, Sunset, Plus, Check, Share2, Star, Zap,
   ChevronRight, ArrowRight, GraduationCap, Target, Award, Shield, Play, Pause, ShieldCheck, Link2, Loader2
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import HabitHeatmap       from '../components/HabitHeatmap';
 import StreakCounter      from '../components/StreakCounter';
 import MilestoneToast, { isMilestone } from '../components/MilestoneToast';
 import XPLevelBar          from '../components/XPLevelBar';
 import DailyQuoteCard      from '../components/DailyQuoteCard';
-import ShareCard           from '../components/ShareCard';
 import Modal                from '../components/Modal';
-import FocusTimerModal     from '../components/FocusTimerModal';
-import AIPromptModal       from '../components/AIPromptModal';
 import Toast               from '../components/Toast';
 import SeasonBar           from '../components/SeasonBar';
-import SeasonManagerModal  from '../components/SeasonManagerModal';
-import SeasonReviewModal   from '../components/SeasonReviewModal';
-import PausedHabitsModal   from '../components/PausedHabitsModal';
 import HabizLoader          from '../components/HabizLoader';
+
+const DashboardWeeklyChart = lazy(() => import('../components/DashboardWeeklyChart'));
+const FocusTimerModal = lazy(() => import('../components/FocusTimerModal'));
+const AIPromptModal = lazy(() => import('../components/AIPromptModal'));
+const ShareCard = lazy(() => import('../components/ShareCard'));
+const SeasonManagerModal = lazy(() => import('../components/SeasonManagerModal'));
+const SeasonReviewModal = lazy(() => import('../components/SeasonReviewModal'));
+const PausedHabitsModal = lazy(() => import('../components/PausedHabitsModal'));
 import { useConfetti } from '../hooks/useConfetti';
 import { calculateXP, checkNewBadges, calculateCategoryStreaks, computeOptimisticStreak } from '../hooks/useGamification';
 import { calculateOverallHabitStrength, getStrengthBadge } from '../lib/habitStrength';
@@ -61,16 +62,6 @@ const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onC
     {onClick && <p className="text-[10px] text-[#3d7a75] dark:text-[#5fae9e] font-medium mt-1.5">Tap to view →</p>}
   </motion.div>
 );
-
-const CustomTooltip = ({ active, payload, label }) => {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-white dark:bg-[#1a2129] border border-[#e2e8ec] dark:border-[#2a343d] rounded-xl shadow-lg px-3 py-2.5 text-sm">
-      <p className="font-semibold text-slate-800 dark:text-slate-200 mb-1">{label}</p>
-      <p className="text-[#3d7a75] dark:text-[#5fae9e] font-semibold">{payload[0].value} completed</p>
-    </div>
-  );
-};
 
 export default function Dashboard() {
   const { session, user, signOut } = useAuth();
@@ -1282,20 +1273,9 @@ export default function Dashboard() {
               <span className="text-xs text-slate-400 font-medium">Last 7 days</span>
             </div>
             {chartData.length > 0 ? (
-              <div className="h-48">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData} barSize={28}>
-                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#718292' }} axisLine={false} tickLine={false} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#718292' }} axisLine={false} tickLine={false} />
-                    <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(255,255,255,0.04)', radius: 6 }} />
-                    <Bar dataKey="completed" radius={[6, 6, 0, 0]}>
-                      {chartData.map((_, i) => (
-                        <Cell key={i} fill="#1bb59c" fillOpacity={0.85} />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
+              <Suspense fallback={<div className="h-48 rounded-2xl bg-white/[0.02] animate-pulse" />}>
+                <DashboardWeeklyChart chartData={chartData} />
+              </Suspense>
             ) : (
               <div className="h-48 flex items-center justify-center text-slate-500 text-xs">
                 No data yet — start completing habits!
@@ -1652,75 +1632,99 @@ export default function Dashboard() {
         </div>
       </Modal>
 
-      {/* Focus Timer Modal */}
-      <FocusTimerModal
-        open={timerOpen}
-        onClose={() => setTimerOpen(false)}
-        habits={activeHabitsList}
-        tracking={allTracking.filter(t => t.completion_date === today)}
-        onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
-        onUndoHabit={(habit) => handleUndoHabit(habit)}
-      />
+      {/* Focus Timer Modal (lazy-loaded on open) */}
+      {timerOpen && (
+        <Suspense fallback={null}>
+          <FocusTimerModal
+            open={timerOpen}
+            onClose={() => setTimerOpen(false)}
+            habits={activeHabitsList}
+            tracking={allTracking.filter(t => t.completion_date === today)}
+            onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
+            onUndoHabit={(habit) => handleUndoHabit(habit)}
+          />
+        </Suspense>
+      )}
 
-      {/* AI Assistant Modal */}
-      <AIPromptModal
-        open={aiOpen}
-        onClose={() => setAiOpen(false)}
-        habits={habitsList}
-        trackingLogs={allTracking}
-        onAddHabits={async (newHabits) => {
-          for (const h of newHabits) {
-            await fetch('/api/habits', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
-              body: JSON.stringify(h),
-            });
-          }
-          fetchAll();
-        }}
-      />
+      {/* AI Assistant Modal (lazy-loaded on open) */}
+      {aiOpen && (
+        <Suspense fallback={null}>
+          <AIPromptModal
+            open={aiOpen}
+            onClose={() => setAiOpen(false)}
+            habits={habitsList}
+            trackingLogs={allTracking}
+            onAddHabits={async (newHabits) => {
+              for (const h of newHabits) {
+                await fetch('/api/habits', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+                  body: JSON.stringify(h),
+                });
+              }
+              fetchAll();
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Share Streak Modal */}
-      <ShareCard
-        open={streakOpen}
-        onClose={() => setStreakOpen(false)}
-        stats={stats}
-        displayName={displayName}
-      />
+      {/* Share Streak Modal (lazy-loaded on open) */}
+      {streakOpen && (
+        <Suspense fallback={null}>
+          <ShareCard
+            open={streakOpen}
+            onClose={() => setStreakOpen(false)}
+            stats={stats}
+            displayName={displayName}
+          />
+        </Suspense>
+      )}
 
-      {/* Paused Habits Modal */}
-      <PausedHabitsModal
-        isOpen={pausedHabitsOpen}
-        onClose={() => setPausedHabitsOpen(false)}
-        pausedHabits={pausedHabitsList}
-        onResumeHabit={handleResumeHabit}
-        onToggleHabit={toggleHabit}
-        todayCompletedIds={todayCompletedIds}
-      />
+      {/* Paused Habits Modal (lazy-loaded on open) */}
+      {pausedHabitsOpen && (
+        <Suspense fallback={null}>
+          <PausedHabitsModal
+            isOpen={pausedHabitsOpen}
+            onClose={() => setPausedHabitsOpen(false)}
+            pausedHabits={pausedHabitsList}
+            onResumeHabit={handleResumeHabit}
+            onToggleHabit={toggleHabit}
+            todayCompletedIds={todayCompletedIds}
+          />
+        </Suspense>
+      )}
 
-      {/* Season Manager Modal */}
-      <SeasonManagerModal
-        isOpen={seasonManagerOpen}
-        onClose={() => { setSeasonManagerOpen(false); setPrefilledSeasonData(null); }}
-        activeSeason={activeSeason}
-        allHabits={habitsList}
-        session={session}
-        onSeasonUpdated={async () => {
-          await fetchAll();
-          window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
-        }}
-        onOpenReview={handleOpenSeasonReview}
-        initialCreateData={prefilledSeasonData}
-      />
+      {/* Season Manager Modal (lazy-loaded on open) */}
+      {seasonManagerOpen && (
+        <Suspense fallback={null}>
+          <SeasonManagerModal
+            isOpen={seasonManagerOpen}
+            onClose={() => { setSeasonManagerOpen(false); setPrefilledSeasonData(null); }}
+            activeSeason={activeSeason}
+            allHabits={habitsList}
+            session={session}
+            onSeasonUpdated={async () => {
+              await fetchAll();
+              window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
+            }}
+            onOpenReview={handleOpenSeasonReview}
+            initialCreateData={prefilledSeasonData}
+          />
+        </Suspense>
+      )}
 
-      {/* Season Review Modal */}
-      <SeasonReviewModal
-        isOpen={seasonReviewOpen}
-        onClose={() => setSeasonReviewOpen(false)}
-        reviewData={seasonReviewData}
-        onStartNextSeason={handleStartNextSeason}
-        onDeleteSeason={handleDeleteSeasonFromReview}
-      />
+      {/* Season Review Modal (lazy-loaded on open) */}
+      {seasonReviewOpen && (
+        <Suspense fallback={null}>
+          <SeasonReviewModal
+            isOpen={seasonReviewOpen}
+            onClose={() => setSeasonReviewOpen(false)}
+            reviewData={seasonReviewData}
+            onStartNextSeason={handleStartNextSeason}
+            onDeleteSeason={handleDeleteSeasonFromReview}
+          />
+        </Suspense>
+      )}
 
       {toast && (
         <Toast

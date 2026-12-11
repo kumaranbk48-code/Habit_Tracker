@@ -1,10 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { Calendar as CalendarIcon, Search, Menu, Command } from 'lucide-react';
+import { Calendar as CalendarIcon, Search, Menu } from 'lucide-react';
 import NotificationCenter from './NotificationCenter';
-import GlobalSearchModal from './GlobalSearchModal';
 import UserAvatar from './UserAvatar';
+
+const GlobalSearchModal = lazy(() => import('./GlobalSearchModal'));
 
 export default function TopBar({ onOpenMobileMenu }) {
   const { user } = useAuth();
@@ -95,12 +96,16 @@ export default function TopBar({ onOpenMobileMenu }) {
         </div>
       </header>
 
-      {/* Global Search & Command Modal */}
-      <GlobalSearchModal
-        open={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        initialQuery={searchQuery}
-      />
+      {/* Global Search & Command Modal (lazy-loaded on open) */}
+      {searchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            initialQuery={searchQuery}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

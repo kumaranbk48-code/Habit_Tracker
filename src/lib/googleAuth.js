@@ -1,5 +1,4 @@
 import { Capacitor } from '@capacitor/core';
-import { Browser } from '@capacitor/browser';
 import supabase from './supabase.js';
 
 /**
@@ -86,11 +85,12 @@ export function formatGoogleAuthError(errorOrCode, description = '') {
  * redirects back to com.habiz.app://auth/callback.
  * On web, redirects in-tab back to window.location.origin.
  */
-export async function signInWithGoogle({ capacitor = Capacitor, browser = Browser, auth = supabase.auth } = {}) {
+export async function signInWithGoogle({ capacitor = Capacitor, browser = null, auth = supabase.auth } = {}) {
   const isNative = Boolean(capacitor?.isNativePlatform?.());
 
   try {
     if (isNative) {
+      const browserImpl = browser || (await import('@capacitor/browser')).Browser;
       const { data, error } = await auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -109,7 +109,7 @@ export async function signInWithGoogle({ capacitor = Capacitor, browser = Browse
         console.error('[google-auth] Native signInWithOAuth missing url');
         return { data: null, error: new Error(formatGoogleAuthError('No sign-in URL returned by Supabase.')) };
       }
-      await browser.open({ url: data.url });
+      await browserImpl.open({ url: data.url });
       return { data, error: null };
     }
 

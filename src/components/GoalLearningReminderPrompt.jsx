@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Target, GraduationCap, Check, Clock } from 'lucide-react';
-import { LocalNotifications } from '@capacitor/local-notifications';
 import { useAuth } from '../contexts/AuthContext';
 import Modal from './Modal';
 import Toast from './Toast';
@@ -220,6 +219,7 @@ export default function GoalLearningReminderPrompt() {
 
     if (isNative) {
       try {
+        const { LocalNotifications } = await import('@capacitor/local-notifications');
         await LocalNotifications.schedule({
           notifications: [
             {

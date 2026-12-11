@@ -1,20 +1,17 @@
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import {
-  AreaChart, Area, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  PieChart, Pie, Cell, Legend
-} from 'recharts';
 import {
   Download, AlertCircle, RefreshCw, Calendar, TrendingUp,
   CheckCircle2, Flame, Layers, Award, Target, ChevronDown,
   ChevronLeft, ChevronRight, Check, Clock
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { motion, AnimatePresence } from 'framer-motion';
 import HabizLoader from '../components/HabizLoader';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { exportUnicodeReportToPdf } from '../lib/pdfExportUtils';
+
+const ReportsTrendChart = lazy(() => import('../components/ReportsTrendChart'));
+const ReportsBreakdownCharts = lazy(() => import('../components/ReportsBreakdownCharts'));
 
 function formatLocalYMD(d) {
   const year = d.getFullYear();
@@ -236,11 +233,16 @@ export default function Reports() {
 
   const isNextDisabled = reportType === 'weekly' ? weekOffset >= 0 : reportType === 'monthly' ? monthOffset >= 0 : false;
 
-  // PDF Export (canvas-backed Unicode rendering for Hindi/Tamil & plain ASCII copy)
+  // PDF Export (canvas-backed Unicode rendering; lazy-load jspdf + autotable only when clicked)
   const exportPDF = async () => {
     if (!data || pdfLoading) return;
     setPdfLoading(true);
     try {
+      const [{ jsPDF }, autoTableMod] = await Promise.all([
+        import('jspdf'),
+        import('jspdf-autotable'),
+      ]);
+      const autoTable = autoTableMod?.default || autoTableMod;
       await exportUnicodeReportToPdf({
         reportType,
         data,
@@ -623,58 +625,10 @@ export default function Reports() {
                 </div>
               </div>
 
-              {/* Right Column: Real Daily Timeline Area Chart */}
-              <div className="flex-1 w-full h-44 sm:h-52">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="curveGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#178274" stopOpacity={0.45} />
-                        <stop offset="95%" stopColor="#178274" stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <XAxis
-                      dataKey="name"
-                      stroke="#485968"
-                      tick={{ fill: '#8899a8', fontSize: 11, fontWeight: 500 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      stroke="#485968"
-                      tick={{ fill: '#8899a8', fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                      domain={[0, 100]}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length) {
-                          const item = payload[0].payload;
-                          return (
-                            <div className="bg-[#0c131c] border border-white/10 rounded-xl p-2.5 text-xs text-white shadow-xl">
-                              <p className="font-bold text-teal-300">{item.label || item.name}</p>
-                              <p className="text-slate-300 mt-1">Rate: <span className="font-semibold">{item.rate}%</span></p>
-                              {item.completed !== undefined && (
-                                <p className="text-slate-400 text-[11px]">{item.completed} completed</p>
-                              )}
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="rate"
-                      stroke="#2dd4bf"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#curveGradient)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
+              {/* Right Column: Real Daily Timeline Area Chart (lazy-loaded) */}
+              <Suspense fallback={<div className="flex-1 w-full h-44 sm:h-52 rounded-2xl bg-white/[0.02] animate-pulse" />}>
+                <ReportsTrendChart trendData={trendData} />
+              </Suspense>
             </div>
           </div>
 
@@ -737,7 +691,7 @@ export default function Reports() {
             </motion.div>
           </div>
 
-          {/* ── Habit Performance Bar Chart & Completion Overview ── */}
+          {/* ── Habit Performance Bar Chart & Completion Overview (lazy-loaded) ── */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Habit Performance Bar Chart */}
             <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-w-0">
@@ -746,30 +700,9 @@ export default function Reports() {
                 <span className="text-xs text-slate-400 font-normal">Check-ins count in period</span>
               </h2>
               {hasHabitBreakdownData ? (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={data.habitStats} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fontSize: 11, fill: '#8899a8' }}
-                        angle={-15}
-                        textAnchor="end"
-                        stroke="#223242"
-                      />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#8899a8' }} stroke="#223242" />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#0c131c',
-                          borderColor: 'rgba(255,255,255,0.1)',
-                          borderRadius: '12px',
-                          color: '#fff',
-                          fontSize: '12px',
-                        }}
-                      />
-                      <Bar dataKey="count" radius={[6, 6, 0, 0]} fill="#178274" />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
+                <Suspense fallback={<div className="h-60 rounded-2xl bg-white/[0.02] animate-pulse" />}>
+                  <ReportsBreakdownCharts variant="bar" habitStats={data.habitStats} />
+                </Suspense>
               ) : (
                 <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
                   No completions this week yet
@@ -783,38 +716,9 @@ export default function Reports() {
                 Completion Ratio
               </h2>
               {hasCompletionRatioData ? (
-                <div className="h-60">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={pieData}
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={55}
-                        outerRadius={85}
-                        paddingAngle={3}
-                        dataKey="value"
-                      >
-                        {pieData.map((_, i) => (
-                          <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Legend
-                        verticalAlign="bottom"
-                        wrapperStyle={{ fontSize: '12px', color: '#8899a8' }}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#0c131c',
-                          borderColor: 'rgba(255,255,255,0.1)',
-                          borderRadius: '12px',
-                          color: '#fff',
-                          fontSize: '12px',
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
+                <Suspense fallback={<div className="h-60 rounded-2xl bg-white/[0.02] animate-pulse" />}>
+                  <ReportsBreakdownCharts variant="pie" pieData={pieData} pieColors={PIE_COLORS} />
+                </Suspense>
               ) : (
                 <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
                   No completions this week yet
