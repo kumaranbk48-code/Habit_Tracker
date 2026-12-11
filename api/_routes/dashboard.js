@@ -4,12 +4,19 @@ import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone, addDaysInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import {
+  getCachedDashboardPayload,
+  setCachedDashboardPayload,
+  invalidateDashboardCache,
+} from './dashboard-cache.js';
+import {
   toHabitDateYMD,
   getHabitCreatedDateStr,
   getHabitArchivedDateStr,
   computeDayHabitStats,
   computeWeeklyCompletionSummary,
 } from '../../src/lib/habitEligibility.js';
+
+export { invalidateDashboardCache };
 
 export function toHabitDateInTimeZone(value, timeZone = 'UTC') {
   return toHabitDateYMD(value, timeZone);
@@ -28,25 +35,11 @@ export function buildHabitWindows(habits = [], timeZone = 'UTC') {
     }));
 }
 
-export function computePerfectDayCount(habits = [], allTracking = [], timeZone = 'UTC', options = {}) {
-  const validHabits = (habits || []).filter((h) => h && h.id !== undefined && h.id !== null);
-  if (validHabits.length === 0 || !Array.isArray(allTracking) || allTracking.length === 0) {
+function computePerfectDayCountFromIndex(validHabits, rowsByDate, timeZone = 'UTC', options = {}) {
+  if (!validHabits?.length || !(rowsByDate instanceof Map) || rowsByDate.size === 0) {
     return 0;
   }
-
   const includePaused = options?.includePaused ?? false;
-  const rowsByDate = new Map();
-  for (const row of allTracking) {
-    const date = row?.completion_date;
-    if (!date) continue;
-    let list = rowsByDate.get(date);
-    if (!list) {
-      list = [];
-      rowsByDate.set(date, list);
-    }
-    list.push({ ...row, status: row.status !== false });
-  }
-
   let perfectDayCount = 0;
   for (const [date, rows] of rowsByDate.entries()) {
     const dayStats = computeDayHabitStats(validHabits, rows, date, {
@@ -57,8 +50,28 @@ export function computePerfectDayCount(habits = [], allTracking = [], timeZone =
       perfectDayCount += 1;
     }
   }
-
   return perfectDayCount;
+}
+
+export function computePerfectDayCount(habits = [], allTracking = [], timeZone = 'UTC', options = {}) {
+  const validHabits = (habits || []).filter((h) => h && h.id !== undefined && h.id !== null);
+  if (validHabits.length === 0 || !Array.isArray(allTracking) || allTracking.length === 0) {
+    return 0;
+  }
+
+  const rowsByDate = new Map();
+  for (const row of allTracking) {
+    const date = row?.completion_date;
+    if (!date) continue;
+    let list = rowsByDate.get(date);
+    if (!list) {
+      list = [];
+      rowsByDate.set(date, list);
+    }
+    list.push(row.status === undefined ? { ...row, status: true } : row);
+  }
+
+  return computePerfectDayCountFromIndex(validHabits, rowsByDate, timeZone, options);
 }
 
 export function countActiveGoals(goals = []) {
@@ -78,47 +91,81 @@ export default async function handler(req, res) {
   try {
     const timeZone = getUserTimeZone(req, user);
     const today = getDateInTimeZone(new Date(), timeZone);
+    const bypassCache = String(req.headers?.['cache-control'] || '').toLowerCase().includes('no-cache');
 
-    let { data: habits, error: habitsErr } = await fetchAllSupabaseRows(() =>
-      supabase.from('habits').select('id, status, created_at, archived_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
-    );
-    if (habitsErr && (habitsErr.code === 'PGRST204' || habitsErr.code === '42703' || String(habitsErr.message || '').includes('archived_at'))) {
-      const fallback = await fetchAllSupabaseRows(() =>
-        supabase.from('habits').select('id, status, created_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
-      );
-      habits = fallback.data;
-      habitsErr = fallback.error;
+    if (!bypassCache) {
+      const cached = getCachedDashboardPayload({
+        userId: user_id,
+        timeZone,
+        today,
+        fromFn: supabase.from,
+      });
+      if (cached) {
+        return res.status(200).json(cached);
+      }
     }
-    if (habitsErr) throw habitsErr;
 
-    const allHabits = habits || [];
-    const allHabitIds = allHabits.map((h) => h.id);
+    const fetchHabits = async () => {
+      let { data: habitsData, error: habitsError } = await fetchAllSupabaseRows(() =>
+        supabase.from('habits').select('id, status, created_at, archived_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
+      );
+      if (habitsError && (habitsError.code === 'PGRST204' || habitsError.code === '42703' || String(habitsError.message || '').includes('archived_at'))) {
+        const fallback = await fetchAllSupabaseRows(() =>
+          supabase.from('habits').select('id, status, created_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
+        );
+        habitsData = fallback.data;
+        habitsError = fallback.error;
+      }
+      if (habitsError) throw habitsError;
+      return habitsData || [];
+    };
 
-    let allTracking = [];
-
-    if (allHabitIds.length > 0) {
-      const allRes = await fetchAllSupabaseRows(() =>
+    // Fetch minimal projections for habits, tracking, and goals in parallel (single roundtrip)
+    const [allHabits, rawTrackingRes, goalsRes] = await Promise.all([
+      fetchHabits(),
+      fetchAllSupabaseRows(() =>
         supabase.from('habit_tracking').select('completion_date, habit_id')
-          .eq('user_id', user_id).eq('status', true).in('habit_id', allHabitIds)
+          .eq('user_id', user_id).eq('status', true)
           .order('completion_date', { ascending: false })
           .order('id', { ascending: true })
-      );
-      if (allRes.error) throw allRes.error;
-      allTracking = (allRes.data || []).map((row) => ({ ...row, status: true }));
+      ),
+      fetchAllSupabaseRows(() =>
+        supabase.from('goals').select('status').eq('user_id', user_id).order('id', { ascending: true })
+      ),
+    ]);
+
+    if (rawTrackingRes.error) throw rawTrackingRes.error;
+    if (goalsRes.error) throw goalsRes.error;
+
+    const allHabitIdSet = new Set(allHabits.map((h) => h.id));
+    const dateSet = new Set();
+    const rowsByDate = new Map();
+    let totalAllTimeCompletions = 0;
+
+    if (allHabitIdSet.size > 0) {
+      for (const row of rawTrackingRes.data || []) {
+        if (!row || !allHabitIdSet.has(row.habit_id)) continue;
+        totalAllTimeCompletions += 1;
+        const date = row.completion_date;
+        if (!date) continue;
+        dateSet.add(date);
+        let list = rowsByDate.get(date);
+        if (!list) {
+          list = [];
+          rowsByDate.set(date, list);
+        }
+        list.push({ habit_id: row.habit_id, completion_date: date, status: true });
+      }
     }
 
-    const todayStats = computeDayHabitStats(allHabits, allTracking, today, {
+    const todayStats = computeDayHabitStats(allHabits, rowsByDate.get(today) || [], today, {
       timeZone,
       includePaused: false,
     });
     const totalHabits = todayStats.possible;
     const completedToday = todayStats.completed;
 
-    // ── Total all-time completions (for XP) ──────────────────────────────
-    const totalAllTimeCompletions = allTracking.length;
-
     // ── Streak calculation ────────────────────────────────────────────────
-    const dateSet = new Set(allTracking.map(t => t.completion_date));
     let currentStreak = 0;
     for (let i = 0; i < 365; i++) {
       const d = getDateDaysAgoInTimeZone(i, timeZone);
@@ -144,33 +191,31 @@ export default async function handler(req, res) {
 
     // ── Perfect days count (for XP bonus) ────────────────────────────────
     // Judge each historical day against habits that existed on that date (created <= d & not archived <= d)
-    const perfectDayCount = computePerfectDayCount(allHabits, allTracking, timeZone);
+    const perfectDayCount = computePerfectDayCountFromIndex(allHabits, rowsByDate, timeZone);
 
     // ── Goals ─────────────────────────────────────────────────────────────
-    const { data: goals, error: goalsErr } = await fetchAllSupabaseRows(() =>
-      supabase.from('goals').select('status').eq('user_id', user_id).order('id', { ascending: true })
-    );
-    if (goalsErr) throw goalsErr;
-    const totalGoals     = goals?.length || 0;
+    const goals = goalsRes.data || [];
+    const totalGoals     = goals.length;
     const activeGoals    = countActiveGoals(goals);
-    const completedGoals = goals?.filter(g => g.status === 'Completed').length || 0;
+    const completedGoals = goals.filter(g => g.status === 'Completed').length;
 
-    // ── Weekly chart data (using shared day eligibility rules) ───────────────
+    // ── Weekly chart data (using shared day eligibility rules & indexed rows) ─
     const last7 = [];
     for (let i = 6; i >= 0; i--) {
       const d = getDateDaysAgoInTimeZone(i, timeZone);
-      const dayStats = computeDayHabitStats(allHabits, allTracking, d, {
+      const dayStats = computeDayHabitStats(allHabits, rowsByDate.get(d) || [], d, {
         timeZone,
         includePaused: false,
       });
       last7.push({ date: d, completed: dayStats.completed, total: dayStats.possible });
     }
 
-    const weeklySummary = computeWeeklyCompletionSummary(allHabits, allTracking, today, {
+    const weeklySummary = computeWeeklyCompletionSummary(allHabits, [], today, {
       timeZone,
+      rowsByDate,
     });
 
-    return res.status(200).json({
+    const payload = {
       totalHabits,
       completedToday,
       pendingToday: Math.max(0, totalHabits - completedToday),
@@ -190,7 +235,17 @@ export default async function handler(req, res) {
       // ── New in Round 2 (gamification) ─────────────────────────────────
       totalAllTimeCompletions,
       perfectDayCount,
+    };
+
+    setCachedDashboardPayload({
+      userId: user_id,
+      timeZone,
+      today,
+      payload,
+      fromFn: supabase.from,
     });
+
+    return res.status(200).json(payload);
   } catch (err) {
     console.error('[/api/dashboard] unexpected error:', err);
     return res.status(500).json({ error: 'Internal server error' });

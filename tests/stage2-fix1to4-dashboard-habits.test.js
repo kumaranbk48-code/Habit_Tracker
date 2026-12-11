@@ -6,6 +6,7 @@ import supabase from '../api/_routes/db-client.js';
 import dashboardHandler, {
   computePerfectDayCount,
   countActiveGoals,
+  invalidateDashboardCache,
 } from '../api/_routes/dashboard.js';
 import trackingHandler from '../api/_routes/tracking.js';
 import { computeHabitProgressSummary } from '../src/lib/habitProgress.js';
@@ -142,6 +143,7 @@ test('FIX 1: adding a new habit preserves past perfect days and XP', async (t) =
     created_at: '2026-12-06T09:00:00.000Z',
     archived_at: null,
   });
+  invalidateDashboardCache('u1');
 
   const resAfter = createMockRes();
   await dashboardHandler(

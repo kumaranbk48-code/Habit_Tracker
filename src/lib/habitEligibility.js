@@ -12,14 +12,36 @@
  * - Percentages are capped at 100.
  */
 
+const tzValidityCache = new Map();
+const ymdFormatterCache = new Map();
+const formattedDateStringCache = new Map();
+
 export function isValidTimeZone(tz) {
   if (!tz || typeof tz !== 'string') return false;
+  if (tzValidityCache.has(tz)) return tzValidityCache.get(tz);
+  let valid = false;
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
-    return true;
+    valid = true;
   } catch {
-    return false;
+    valid = false;
   }
+  if (tzValidityCache.size < 500) tzValidityCache.set(tz, valid);
+  return valid;
+}
+
+function formatDateInCachedTimeZone(dt, timeZone) {
+  let fmt = ymdFormatterCache.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    if (ymdFormatterCache.size < 200) ymdFormatterCache.set(timeZone, fmt);
+  }
+  return fmt.format(dt);
 }
 
 export function formatLocalDateYMD(date = new Date()) {
@@ -36,19 +58,23 @@ export function toHabitDateYMD(value, timeZone = null) {
     const trimmed = value.trim();
     if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
 
+    const tzValid = Boolean(timeZone && isValidTimeZone(timeZone));
+    const cacheKey = tzValid ? `${trimmed}::${timeZone}` : null;
+    if (cacheKey && formattedDateStringCache.has(cacheKey)) {
+      return formattedDateStringCache.get(cacheKey);
+    }
+
     const normalized = trimmed.includes(' ') && !trimmed.includes('T')
       ? trimmed.replace(' ', 'T')
       : trimmed;
     const dt = new Date(normalized);
     if (!Number.isNaN(dt.getTime())) {
-      if (timeZone && isValidTimeZone(timeZone)) {
+      if (tzValid) {
         try {
-          return new Intl.DateTimeFormat('en-CA', {
-            timeZone,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-          }).format(dt);
+          const out = formatDateInCachedTimeZone(dt, timeZone);
+          if (formattedDateStringCache.size >= 2000) formattedDateStringCache.clear();
+          formattedDateStringCache.set(cacheKey, out);
+          return out;
         } catch {
           return formatLocalDateYMD(dt);
         }
@@ -65,12 +91,7 @@ export function toHabitDateYMD(value, timeZone = null) {
     if (Number.isNaN(dt.getTime())) return null;
     if (timeZone && isValidTimeZone(timeZone)) {
       try {
-        return new Intl.DateTimeFormat('en-CA', {
-          timeZone,
-          year: 'numeric',
-          month: '2-digit',
-          day: '2-digit',
-        }).format(dt);
+        return formatDateInCachedTimeZone(dt, timeZone);
       } catch {
         return formatLocalDateYMD(dt);
       }
@@ -409,17 +430,35 @@ export function computeWeeklyCompletionSummary(
   todayYMD = formatLocalDateYMD(),
   options = {}
 ) {
-  const { timeZone = null, activeSeasonHabitIds = null } = options || {};
+  const { timeZone = null, activeSeasonHabitIds = null, rowsByDate: providedRowsByDate = null } = options || {};
   const { y, m, d } = parseYMDParts(todayYMD);
   const todayUtc = new Date(Date.UTC(y, m - 1, d));
   const dayOfWeek = todayUtc.getUTCDay(); // 0 = Sunday .. 6 = Saturday
 
   const weekStart = addDaysYMD(todayYMD, -dayOfWeek);
+  const prevWeekStart = addDaysYMD(weekStart, -7);
+
+  let rowsByDate = providedRowsByDate;
+  if (!(rowsByDate instanceof Map)) {
+    rowsByDate = new Map();
+    for (const row of trackingLogs || []) {
+      const cd = row?.completion_date;
+      if (!cd || row.status !== true) continue;
+      if (cd < prevWeekStart || cd > todayYMD) continue;
+      let list = rowsByDate.get(cd);
+      if (!list) {
+        list = [];
+        rowsByDate.set(cd, list);
+      }
+      list.push(row);
+    }
+  }
+
   let done = 0;
   let possible = 0;
   for (let i = 0; i <= dayOfWeek; i++) {
     const dateStr = addDaysYMD(weekStart, i);
-    const dayStats = computeDayHabitStats(habits, trackingLogs, dateStr, {
+    const dayStats = computeDayHabitStats(habits, rowsByDate.get(dateStr) || [], dateStr, {
       timeZone,
       includePaused: false,
       activeSeasonHabitIds,
@@ -432,12 +471,11 @@ export function computeWeeklyCompletionSummary(
     ? calculateCappedPercent(done, possible)
     : (done > 0 ? 100 : 0);
 
-  const prevWeekStart = addDaysYMD(weekStart, -7);
   let prevDone = 0;
   let prevPossible = 0;
   for (let i = 0; i < 7; i++) {
     const dateStr = addDaysYMD(prevWeekStart, i);
-    const dayStats = computeDayHabitStats(habits, trackingLogs, dateStr, {
+    const dayStats = computeDayHabitStats(habits, rowsByDate.get(dateStr) || [], dateStr, {
       timeZone,
       includePaused: false,
       activeSeasonHabitIds,

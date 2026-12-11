@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState } from '../../src/lib/habitEligibility.js';
@@ -401,6 +402,7 @@ export default async function handler(req, res) {
         } catch {}
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(201).json({
         season: createdSeason,
         activeHabitIds: activeIds,
@@ -444,6 +446,7 @@ export default async function handler(req, res) {
           .update({ status: newStatus })
           .eq('id', habit_id)
           .eq('user_id', user_id);
+        invalidateDashboardCache(user_id);
         return res.status(200).json({ ok: true, habit_id, status: newStatus });
       }
 
@@ -464,6 +467,7 @@ export default async function handler(req, res) {
 
         // Resume habits tied to this season
         await resumeSeasonHabits(id);
+        invalidateDashboardCache(user_id);
 
         return res.status(200).json({ season: supabaseSeason });
       }
@@ -527,6 +531,7 @@ export default async function handler(req, res) {
           return res.status(500).json({ error: 'Failed to update season habits' });
         }
 
+        invalidateDashboardCache(user_id);
         return res.status(200).json({ ok: true, activeHabitIds: activeIds });
       }
 
@@ -578,6 +583,7 @@ export default async function handler(req, res) {
           return res.status(500).json({ error: 'Failed to edit season' });
         }
 
+        invalidateDashboardCache(user_id);
         return res.status(200).json({ season: supabaseUpdated });
       }
 
@@ -626,6 +632,7 @@ export default async function handler(req, res) {
           }
         } catch {}
 
+        invalidateDashboardCache(user_id);
         return res.status(200).json({ season: supabaseReactivated });
       }
 
@@ -661,6 +668,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to delete season' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ok: true, message: 'Season deleted successfully' });
     }
 

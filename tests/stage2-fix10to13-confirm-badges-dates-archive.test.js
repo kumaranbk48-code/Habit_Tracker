@@ -11,7 +11,7 @@ import seasonsHandler from '../api/_routes/seasons.js';
 import trackingHandler from '../api/_routes/tracking.js';
 import heatmapHandler from '../api/_routes/heatmap.js';
 import reportsHandler from '../api/_routes/reports.js';
-import dashboardHandler from '../api/_routes/dashboard.js';
+import dashboardHandler, { invalidateDashboardCache } from '../api/_routes/dashboard.js';
 import accountHandler from '../api/_routes/account.js';
 import { calculateXP } from '../src/hooks/useGamification.js';
 import { calculateHabitStrength } from '../src/lib/habitStrength.js';
@@ -313,10 +313,12 @@ test('FIX 13: soft-archiving a habit keeps past history/XP/heatmap/reports while
 
   // Under Decision F19, archived_at date (Dec 4) IS inclusive: h1+h2 are both eligible on Dec 4
   state.habit_tracking.push({ id: 't5', user_id: 'u1', habit_id: 'h2', completion_date: '2026-12-04', status: true });
+  invalidateDashboardCache('u1');
   const dashDay4Incomplete = createMockRes();
   await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok' }, query: {} }, dashDay4Incomplete);
   assert.equal(dashDay4Incomplete.body.perfectDayCount, 2, 'Only h2 done on Dec 4 archive day (1/2) is not perfect');
   state.habit_tracking.push({ id: 't6', user_id: 'u1', habit_id: 'h1', completion_date: '2026-12-04', status: true });
+  invalidateDashboardCache('u1');
   const dashDay4Complete = createMockRes();
   await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok' }, query: {} }, dashDay4Complete);
   assert.equal(dashDay4Complete.body.perfectDayCount, 3, 'Dec 4 with both h1 and h2 completed is perfect');

@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { invalidateDashboardCache } from './dashboard-cache.js';
 import { validateHabitName, validateQuantityAmount } from '../../src/lib/inputLimits.js';
 
 export default async function handler(req, res) {
@@ -128,6 +129,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to create habit' });
       }
 
+      invalidateDashboardCache(user_id);
       const sanitizedResult = data ? { ...data, color: isOldBlue(data.color) ? '#3d7a75' : data.color } : data;
       return res.status(201).json(sanitizedResult);
     }
@@ -215,6 +217,7 @@ export default async function handler(req, res) {
       }
 
       if (!data) return res.status(404).json({ error: 'Habit not found or access denied' });
+      invalidateDashboardCache(user_id);
       const sanitizedResult = { ...data, color: isOldBlue(data.color) ? '#3d7a75' : data.color };
       return res.status(200).json(sanitizedResult);
     }
@@ -248,6 +251,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to archive habit' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ok: true, archived_at: archivedRow?.archived_at || archivedAt });
     }
 

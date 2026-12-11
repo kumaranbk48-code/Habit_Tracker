@@ -2,6 +2,7 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
+import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getMaxQuantityForUnit } from '../../src/lib/inputLimits.js';
 
 export default async function handler(req, res) {
@@ -228,6 +229,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to save tracking record' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json(data);
     }
 
@@ -246,6 +248,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to delete tracking record' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ok: true });
     }
 

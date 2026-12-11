@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { invalidateDashboardCache } from './dashboard-cache.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { hasGoalNumericTarget, isGoalTargetReached, resolveGoalProgressUpdate } from '../../src/lib/goalProgressUtils.js';
@@ -144,6 +145,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to create goal in database' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(201).json({ ...rawPayload, ...data });
     }
 
@@ -342,6 +344,7 @@ export default async function handler(req, res) {
         });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({
         ...rawUpdatePayload,
         ...data,
@@ -396,6 +399,7 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to delete goal' });
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ok: true });
     }
 

@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { invalidateDashboardCache } from './dashboard-cache.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
 import { computeGoalProgress } from '../../src/lib/completionProgress.js';
 
@@ -122,6 +123,7 @@ export default async function handler(req, res) {
           extraPredicate: (r) => !r.milestone_id,
         });
       }
+      invalidateDashboardCache(user_id);
       return res.status(201).json({ ...data, ...goalSummary, reopened_reminder_ids });
     }
 
@@ -171,6 +173,7 @@ export default async function handler(req, res) {
         reopened_reminder_ids = [...new Set([...msReopened, ...goalReopened])];
       }
 
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ...data, ...goalSummary, reopened_reminder_ids });
     }
 
@@ -195,6 +198,7 @@ export default async function handler(req, res) {
       if (error) throw error;
 
       const goalSummary = await recomputeGoalStatus(existing.goal_id, user_id);
+      invalidateDashboardCache(user_id);
       return res.status(200).json({ ok: true, ...goalSummary });
     }
 
