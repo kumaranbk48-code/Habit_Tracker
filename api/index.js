@@ -42,7 +42,7 @@ const ROUTE_MAP = {
 // For strict cross-container distributed rate limiting at scale, connect Upstash Redis or Vercel KV.
 const rateLimitMap = new Map();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const MAX_REQUESTS_PER_WINDOW = 120;
+const MAX_REQUESTS_PER_WINDOW = 300;
 const SENSITIVE_LIMIT_PER_WINDOW = 30; // e.g., account deletion, data export
 
 function checkRateLimit(ip, isSensitive) {
