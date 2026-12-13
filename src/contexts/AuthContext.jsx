@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
@@ -12,6 +12,7 @@ import {
   mirrorSyncConfig,
   reconcileBackgroundSync,
 } from '../lib/backgroundSync';
+import { syncSessionTimeZone } from '../lib/timezoneSync';
 
 const NATIVE_OAUTH_CALLBACK_PREFIX = 'com.habiz.app://auth/callback';
 const handledOAuthUrls = new Set();
@@ -121,6 +122,16 @@ export function AuthProvider({ children }) {
   const [oauthError, setOauthError] = useState('');
   const [dialogState, setDialogState] = useState({ isOpen: false, triggerElement: null });
   const clearOauthError = useCallback(() => setOauthError(''), []);
+  const tzSyncedRef = useRef(new Set());
+
+  useEffect(() => {
+    if (!session || !user?.id) return;
+    syncSessionTimeZone({
+      supabaseClient: supabase,
+      user,
+      syncedKeys: tzSyncedRef.current,
+    });
+  }, [session, user]);
 
   const purgeUserStorage = (currentUserId, { preserveQueue = true, preservePkce = false } = {}) => {
     try {

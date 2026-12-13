@@ -32,6 +32,7 @@ function getYmdFormatter(tz) {
   return fmt;
 }
 
+// Stored user_metadata.timezone is the source of truth; x-timezone header is an override.
 export function getUserTimeZone(req, user) {
   const headerTz = req?.headers?.['x-timezone'];
   if (isValidTimeZone(headerTz)) return headerTz;
