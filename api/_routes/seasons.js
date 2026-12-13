@@ -4,7 +4,7 @@ import { applyCors } from './cors.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState } from '../../src/lib/habitEligibility.js';
+import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState, isHabitWithinDateBounds } from '../../src/lib/habitEligibility.js';
 
 function parseUTCDate(ymd) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -206,7 +206,9 @@ export default async function handler(req, res) {
         }
 
         const habitStats = seasonHabits.map(h => {
-          const habitLogs = trackingLogs.filter(t => t.habit_id === h.id);
+          const habitLogs = trackingLogs.filter(
+            (t) => t.habit_id === h.id && isHabitWithinDateBounds(h, t.completion_date, { timeZone })
+          );
           const completions = habitLogs.length;
           const expectedDays = hasStarted
             ? countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {

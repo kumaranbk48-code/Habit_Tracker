@@ -10,23 +10,23 @@ export { sharedIsHabitScheduledOnDate as isHabitScheduledOnDate };
 /**
  * Safely extracts the local YYYY-MM-DD start date for a habit from start_date, created_at, or aliases.
  */
-export function getHabitStartDateStr(habit) {
-  return getHabitCreatedDateStr(habit, { defaultCreatedToday: true });
+export function getHabitStartDateStr(habit, options = {}) {
+  return getHabitCreatedDateStr(habit, { defaultCreatedToday: true, ...options });
 }
 
-export function getHabitArchivedDateStr(habit) {
-  return getSharedHabitArchivedDateStr(habit);
+export function getHabitArchivedDateStr(habit, options = {}) {
+  return getSharedHabitArchivedDateStr(habit, options);
 }
 
 /**
  * Returns precise cell status and metadata for a habit on a given date.
  */
-export function getCellStatus(habit, dateStr, log, todayStr) {
+export function getCellStatus(habit, dateStr, log, todayStr, options = {}) {
   const isFuture = dateStr > todayStr;
   const isToday = dateStr === todayStr;
 
   // 1. Days before the habit existed are NOT_CREATED (never missed, never scheduled, never displayed)
-  const startDateStr = getHabitStartDateStr(habit);
+  const startDateStr = getHabitStartDateStr(habit, options);
   if (startDateStr && dateStr < startDateStr) {
     return {
       type: 'NOT_CREATED',
@@ -44,10 +44,9 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
     };
   }
 
-  // 1b. Archived habits remain eligible through archived_at inclusive; hidden only on days after archive date
-  const archivedDateStr = getHabitArchivedDateStr(habit);
-  const isArchived = Boolean(archivedDateStr);
-  if (archivedDateStr && dateStr > archivedDateStr) {
+  // 1b. Archived habits remain eligible only on days BEFORE archived_at; archived day onward is hidden
+  const archivedDateStr = getHabitArchivedDateStr(habit, options);
+  if (archivedDateStr && dateStr >= archivedDateStr) {
     return {
       type: 'ARCHIVED',
       symbol: '',
@@ -216,7 +215,7 @@ export function getCellStatus(habit, dateStr, log, todayStr) {
 /**
  * Calculates monthly habit analytics considering ONLY scheduled opportunities.
  */
-export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYear, viewMonth, todayStr) {
+export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYear, viewMonth, todayStr, options = {}) {
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
   const trackingMap = new Map();
 
@@ -239,16 +238,16 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
       // Only count days up to today for historical accuracy
       if (dateStr > todayStr) continue;
 
-      const startDate = getHabitStartDateStr(habit);
+      const startDate = getHabitStartDateStr(habit, options);
       if (startDate && dateStr < startDate) {
         continue;
       }
 
       if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
-        const status = getCellStatus(habit, dateStr, log, todayStr);
+        const status = getCellStatus(habit, dateStr, log, todayStr, options);
         if (status.type === 'PAUSED' || status.type === 'NOT_CREATED' || status.type === 'ARCHIVED') {
-          // Feature 3, Uncreated, & Post-Archive Dates: Excluded from completion-rate math
+          // Feature 3, Uncreated, & Archive Dates: Excluded from completion-rate math
           continue;
         }
         scheduledDays++;
@@ -285,14 +284,14 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
     let dayCompleted = 0;
 
     habits.forEach(habit => {
-      const startDate = getHabitStartDateStr(habit);
+      const startDate = getHabitStartDateStr(habit, options);
       if (startDate && dateStr < startDate) {
         return;
       }
 
       if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
         const log = trackingMap.get(`${habit.id}_${dateStr}`);
-        const status = getCellStatus(habit, dateStr, log, todayStr);
+        const status = getCellStatus(habit, dateStr, log, todayStr, options);
         if (status.type !== 'PAUSED' && status.type !== 'NOT_CREATED' && status.type !== 'ARCHIVED') {
           dayScheduled++;
           if (status.isDone) dayCompleted++;

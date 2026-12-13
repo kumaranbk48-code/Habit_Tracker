@@ -150,10 +150,10 @@ test('FIX 3: habit archived today is excluded from today possible count while pr
     timeZone: 'UTC',
     todayYMD: today,
   });
-  assert.equal(statsOnPastArchiveDay.possible, 4, 'Past archive date itself stays inclusive when viewed on a later day');
-  assert.equal(statsOnPastArchiveDay.completed, 2);
+  assert.equal(statsOnPastArchiveDay.possible, 3, 'Archive date contributes neither slot nor tick both today and after rollover');
+  assert.equal(statsOnPastArchiveDay.completed, 1);
 
-  // 4. Habit archived today was ticked today BEFORE delete -> completed includes it, possible=3, percent caps at 100
+  // 4. Habit archived today was ticked today BEFORE delete -> contributes neither tick nor slot today (possible=3, completed=3)
   const logsWithDeletedTickedToday = [
     ...logsOther3,
     { habit_id: 'h4', completion_date: today, status: true },
@@ -163,11 +163,11 @@ test('FIX 3: habit archived today is excluded from today possible count while pr
     todayYMD: today,
   });
   assert.equal(statsAll4Ticked.possible, 3);
-  assert.equal(statsAll4Ticked.completed, 4);
+  assert.equal(statsAll4Ticked.completed, 3);
   assert.equal(statsAll4Ticked.percent, 100);
   assert.equal(statsAll4Ticked.isPerfectDay, true);
 
-  // Also verify dashboard, heatmap, and reports APIs pass todayYMD cleanly
+  // Also verify dashboard, heatmap, and reports APIs ignore the archived-today habit tick cleanly
   const state = {
     habits,
     habit_tracking: [
@@ -185,7 +185,7 @@ test('FIX 3: habit archived today is excluded from today possible count while pr
     await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC', 'cache-control': 'no-cache' }, query: {} }, dashRes);
     assert.equal(dashRes.statusCode, 200);
     assert.equal(dashRes.body.totalHabits, 3);
-    assert.equal(dashRes.body.completedToday, 4);
+    assert.equal(dashRes.body.completedToday, 3);
     assert.equal(dashRes.body.completionPercentage, 100);
     assert.equal(dashRes.body.perfectDayCount, 1);
 
@@ -193,14 +193,14 @@ test('FIX 3: habit archived today is excluded from today possible count while pr
     await heatmapHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, heatRes);
     assert.equal(heatRes.statusCode, 200);
     assert.equal(heatRes.body.totalHabits, 3);
-    assert.deepEqual(heatRes.body.data[today], { completed: 4, total: 3 });
+    assert.deepEqual(heatRes.body.data[today], { completed: 3, total: 3 });
 
     const repRes = createMockRes();
     await reportsHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: { type: 'weekly' } }, repRes);
     assert.equal(repRes.statusCode, 200);
     const todayRep = repRes.body.dailyBreakdown.find((d) => d.date === today);
     assert.equal(todayRep.possible, 3);
-    assert.equal(todayRep.completed, 4);
+    assert.equal(todayRep.completed, 3);
     assert.equal(todayRep.rate, 100);
   });
 });

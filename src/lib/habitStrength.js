@@ -49,7 +49,7 @@ export function calculateHabitStrength(habitOrId, trackingLogs, days = 30, refer
 
     if (habit) {
       if (createdDate && dateStr < createdDate) continue;
-      if (archivedDate && dateStr > archivedDate) continue;
+      if (archivedDate && dateStr >= archivedDate) continue;
       if (!matchesHabitScheduleOnDate(habit, dateStr)) continue;
     }
 

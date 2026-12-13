@@ -12,6 +12,7 @@ import {
   toHabitDateYMD,
   getHabitCreatedDateStr,
   getHabitArchivedDateStr,
+  isHabitWithinDateBounds,
   computeDayHabitStats,
   computeWeeklyCompletionSummary,
 } from '../../src/lib/habitEligibility.js';
@@ -145,17 +146,18 @@ export default async function handler(req, res) {
     if (goalsRes.error) throw goalsRes.error;
     if (goalMilestonesRes.error) throw goalMilestonesRes.error;
 
-    const allHabitIdSet = new Set(allHabits.map((h) => h.id));
+    const allHabitsById = new Map(allHabits.map((h) => [h.id, h]));
     const dateSet = new Set();
     const rowsByDate = new Map();
     let totalAllTimeCompletions = 0;
 
-    if (allHabitIdSet.size > 0) {
+    if (allHabitsById.size > 0) {
       for (const row of rawTrackingRes.data || []) {
-        if (!row || !allHabitIdSet.has(row.habit_id)) continue;
+        const habit = row ? allHabitsById.get(row.habit_id) : null;
+        const date = row?.completion_date;
+        if (!habit || !date) continue;
+        if (!isHabitWithinDateBounds(habit, date, { timeZone })) continue;
         totalAllTimeCompletions += 1;
-        const date = row.completion_date;
-        if (!date) continue;
         dateSet.add(date);
         let list = rowsByDate.get(date);
         if (!list) {

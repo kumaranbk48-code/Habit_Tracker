@@ -2,13 +2,15 @@
  * Shared habit eligibility and day-level completion rules across API routes,
  * Calendar, Dashboard, Habits, Heatmap, Reports, and Seasons.
  *
- * Canonical rule (Decision F19):
+ * Canonical rule:
  * - A habit is eligible ("possible") on day `d` from its created/start date
- *   through its archived_at date INCLUSIVE, and never after (`d > archivedDate`).
+ *   through the day BEFORE its archived_at date (`createdDate <= d < archivedDate`),
+ *   so an item archived on day `d` contributes neither a tick nor a slot on day `d`
+ *   (or after), remaining invariant across page reloads and date rollovers.
  * - Paused days are not eligible (when `includePaused` is false).
  * - Weekly/monthly scheduling can be applied uniformly via `respectSchedule`.
- * - Any completion of a habit on day `d` counts as done for that day, even if
- *   the habit is now archived/deleted (unless paused when paused exclusions apply).
+ * - Completed counts on day `d` strictly use the exact same `eligibleHabitIds`
+ *   set as `possible` and `isPerfectDay`, eliminating any count/cap mismatches.
  * - Percentages are capped at 100.
  */
 
@@ -203,8 +205,8 @@ export function isHabitWithinDateBounds(habit, dateStr, options = {}) {
   const createdDate = getHabitCreatedDateStr(habit, options);
   if (createdDate && dateStr < createdDate) return false;
   const archivedDate = getHabitArchivedDateStr(habit, options);
-  // Inclusive through archived_at date; disappears from totals starting the day after (dateStr > archivedDate)
-  if (archivedDate && dateStr > archivedDate) return false;
+  // Eligible from createdDate through the day BEFORE archived_at; archived day onward contributes neither tick nor slot
+  if (archivedDate && dateStr >= archivedDate) return false;
   return true;
 }
 
@@ -239,8 +241,7 @@ export function isHabitEligibleOnDate(habit, dateStr, options = {}) {
 
 export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, options = {}) {
   if (!habit || !startDateStr || !endDateStr || startDateStr > endDateStr) return 0;
-  const { timeZone = null, todayYMD = null, includePaused = false, includePausedOnPastDays = true } = options || {};
-  const archivedDate = todayYMD ? getHabitArchivedDateStr(habit, { timeZone }) : null;
+  const { todayYMD = null, includePaused = false, includePausedOnPastDays = true } = options || {};
   const [sy, sm, sd] = startDateStr.split('-').map(Number);
   const [ey, em, ed] = endDateStr.split('-').map(Number);
   const startMs = Date.UTC(sy, (sm || 1) - 1, sd || 1);
@@ -249,9 +250,6 @@ export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, o
   for (let ts = startMs; ts <= endMs; ts += 86400000) {
     const dt = new Date(ts);
     const dStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-    if (todayYMD && dStr === todayYMD && archivedDate === todayYMD) {
-      continue;
-    }
     const isPastDay = Boolean(todayYMD) && dStr < todayYMD;
     const effectiveIncludePaused = Boolean(includePaused) || (isPastDay && includePausedOnPastDays);
     if (isHabitEligibleOnDate(habit, dStr, { ...options, includePaused: effectiveIncludePaused })) {
@@ -275,22 +273,15 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
 
   const isPastDay = Boolean(todayYMD) && dateStr < todayYMD;
   const effectiveIncludePaused = includePaused || (isPastDay && includePausedOnPastDays);
-  const isEvaluatingToday = Boolean(todayYMD) && dateStr === todayYMD;
-  const eligibleHabits = (habits || []).filter((h) => {
-    if (!isHabitEligibleOnDate(h, dateStr, {
+  const eligibleHabits = (habits || []).filter((h) =>
+    isHabitEligibleOnDate(h, dateStr, {
       timeZone,
       defaultCreatedToday,
       includePaused: effectiveIncludePaused,
       respectSchedule,
       activeSeasonHabitIds,
-    })) {
-      return false;
-    }
-    if (isEvaluatingToday && getHabitArchivedDateStr(h, { timeZone }) === todayYMD) {
-      return false;
-    }
-    return true;
-  });
+    })
+  );
   const possible = eligibleHabits.length;
 
   const eligibleHabitIds = new Set();
@@ -300,19 +291,7 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
     }
   }
 
-  const habitById = new Map();
-  const pausedHabitIds = new Set();
-  for (const h of habits || []) {
-    if (h && h.id !== undefined && h.id !== null) {
-      habitById.set(h.id, h);
-      if (!effectiveIncludePaused && isHabitPaused(h)) {
-        pausedHabitIds.add(h.id);
-      }
-    }
-  }
-
   const completedHabitIds = new Set();
-  let anonymousCompleted = 0;
 
   for (const row of trackingLogs || []) {
     if (!row || row.status !== true) continue;
@@ -322,29 +301,16 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
       continue;
     }
 
-    if (row.habit_id !== undefined && row.habit_id !== null) {
-      if (!effectiveIncludePaused && pausedHabitIds.has(row.habit_id)) continue;
-      const habit = habitById.get(row.habit_id);
-      const isArchivedHabit = Boolean(habit?.archived_at);
-      if (!eligibleHabitIds.has(row.habit_id) && !isArchivedHabit) {
-        continue;
-      }
-      completedHabitIds.add(row.habit_id);
-    } else {
-      anonymousCompleted += 1;
-    }
+    if (row.habit_id === undefined || row.habit_id === null) continue;
+    // Use the exact same eligibleHabitIds set for numerator, denominator, rate, and perfect-day
+    if (!eligibleHabitIds.has(row.habit_id)) continue;
+    completedHabitIds.add(row.habit_id);
   }
 
-  const completed = completedHabitIds.size + anonymousCompleted;
-  let eligibleCompleted = anonymousCompleted;
-  for (const h of eligibleHabits) {
-    if (completedHabitIds.has(h.id)) {
-      eligibleCompleted += 1;
-    }
-  }
-
+  const completed = completedHabitIds.size;
+  const eligibleCompleted = completed;
   const percent = calculateCappedPercent(completed, possible);
-  const isPerfectDay = possible > 0 && eligibleCompleted >= possible;
+  const isPerfectDay = possible > 0 && completed >= possible;
 
   return {
     eligibleHabits,

@@ -761,8 +761,28 @@ export default function Dashboard() {
     );
   }
 
+  const today = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+
+  // Phase 3 & Feature 3: Active vs Paused habits
+  const activeSeasonHabitIds = activeSeason?.activeHabitIds || activeSeason?.active_habit_ids || null;
+  const activeSeasonSet = (activeSeasonHabitIds && activeSeasonHabitIds.length > 0)
+    ? new Set(activeSeasonHabitIds)
+    : null;
+
+  const todayStatsSummary = computeDayHabitStats(
+    allHabitsList.length > 0 ? allHabitsList : habitsList,
+    allTracking,
+    today,
+    { activeSeasonHabitIds: activeSeasonSet, todayYMD: today }
+  );
+
   const xp = calculateXP(stats);
-  const isPerfectDay = stats?.totalHabits > 0 && stats.completedToday >= stats.totalHabits;
+  const isPerfectDay = (allHabitsList.length > 0 || habitsList.length > 0)
+    ? todayStatsSummary.isPerfectDay
+    : (stats?.totalHabits > 0 && stats.completedToday >= stats.totalHabits);
   const chartData = (stats?.weeklyData || []).map(d => {
     let name = 'Day';
     try {
@@ -793,12 +813,6 @@ export default function Dashboard() {
   };
   const seasonDaysLeft = getSeasonDaysLeft();
 
-  // Phase 3 & Feature 3: Active vs Paused habits
-  const activeSeasonHabitIds = activeSeason?.activeHabitIds || activeSeason?.active_habit_ids || null;
-  const activeSeasonSet = (activeSeasonHabitIds && activeSeasonHabitIds.length > 0)
-    ? new Set(activeSeasonHabitIds)
-    : null;
-
   const activeHabitsList = habitsList.filter(h => {
     if (h.status === 'paused') return false;
     if (activeSeasonSet) return activeSeasonSet.has(h.id);
@@ -810,11 +824,6 @@ export default function Dashboard() {
     if (activeSeasonSet) return !activeSeasonSet.has(h.id);
     return false;
   });
-
-  const today = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  })();
 
   const weeklySourceHabits = allHabitsList.length > 0 ? allHabitsList : habitsList;
   const weeklySummary = weeklySourceHabits.length > 0
@@ -829,14 +838,9 @@ export default function Dashboard() {
   const todayCompletedIds = new Set(
     allTracking.filter(t => t.completion_date === today && t.status === true).map(t => t.habit_id)
   );
-  const completedHabitsToday = activeHabitsList.filter(h => todayCompletedIds.has(h.id));
-  const pendingHabitsToday   = activeHabitsList.filter(h => !todayCompletedIds.has(h.id));
-  const todayStatsSummary    = computeDayHabitStats(
-    allHabitsList.length > 0 ? allHabitsList : habitsList,
-    allTracking,
-    today,
-    { activeSeasonHabitIds: activeSeasonSet, todayYMD: today }
-  );
+  const todayEligibleHabits = todayStatsSummary.eligibleHabits;
+  const completedHabitsToday = todayEligibleHabits.filter(h => todayStatsSummary.completedHabitIds.has(h.id));
+  const pendingHabitsToday   = todayEligibleHabits.filter(h => !todayStatsSummary.completedHabitIds.has(h.id));
   const doneTodayCount       = todayStatsSummary.completed;
   const possibleTodayCount   = todayStatsSummary.possible;
   const todayCounter         = formatTodayCounts(doneTodayCount, possibleTodayCount);
@@ -1554,7 +1558,7 @@ export default function Dashboard() {
           {/* Filter tabs */}
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-white/[0.03] border border-white/[0.05] rounded-xl">
             {[
-              { id: 'all', label: 'All Habits', count: activeHabitsList.length },
+              { id: 'all', label: 'All Habits', count: todayEligibleHabits.length },
               { id: 'pending', label: 'Pending', count: pendingHabitsToday.length },
               { id: 'completed', label: 'Completed', count: completedHabitsToday.length },
             ].map(tab => {
@@ -1586,7 +1590,7 @@ export default function Dashboard() {
               ? completedHabitsToday
               : listModalTab === 'pending'
               ? pendingHabitsToday
-              : activeHabitsList)
+              : todayEligibleHabits)
             ).map((h) => {
               const isDone = todayCompletedIds.has(h.id);
               return (
@@ -1626,7 +1630,7 @@ export default function Dashboard() {
                 </button>
               );
             })}
-            {((listModalTab === 'completed' ? completedHabitsToday : listModalTab === 'pending' ? pendingHabitsToday : activeHabitsList).length === 0) && (
+            {((listModalTab === 'completed' ? completedHabitsToday : listModalTab === 'pending' ? pendingHabitsToday : todayEligibleHabits).length === 0) && (
               <p className="text-xs text-slate-400 text-center py-8">
                 {listModalTab === 'completed' ? 'Nothing completed yet today — time to get started!' : 'Everything is done for today! 🎉'}
               </p>

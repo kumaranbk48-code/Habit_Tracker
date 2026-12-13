@@ -8,6 +8,7 @@ import {
   calculateCappedPercent,
   countHabitEligibleDaysInRange,
   getHabitCreatedDateStr,
+  isHabitWithinDateBounds,
 } from '../../src/lib/habitEligibility.js';
 
 export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) {
@@ -128,7 +129,10 @@ export default async function handler(req, res) {
       };
     }
     for (const t of tracking) {
-      if (habitStats[t.habit_id]) habitStats[t.habit_id].count++;
+      const entry = habitStats[t.habit_id];
+      if (!entry) continue;
+      if (!isHabitWithinDateBounds(entry._habit, t.completion_date, { timeZone })) continue;
+      entry.count++;
     }
 
     const unarchivedHabits = habitsInPeriod.filter(h => !h.archived_at);
