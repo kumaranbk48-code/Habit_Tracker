@@ -2,6 +2,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pi
 
 export default function ReportsBreakdownCharts({
   variant = 'bar',
+  habitBreakdown = null,
   habitStats = [],
   pieData = [],
   pieColors = ['#178274', '#1f2c39'],
@@ -43,18 +44,31 @@ export default function ReportsBreakdownCharts({
     );
   }
 
+  const rawBreakdown = Array.isArray(habitBreakdown) ? habitBreakdown : habitStats;
+  const barData = [...(rawBreakdown || [])]
+    .filter((h) => (Number(h?.count) || 0) > 0)
+    .sort((a, b) => (Number(b?.count) || 0) - (Number(a?.count) || 0));
+  const chartHeight = Math.max(240, barData.length * 40 + 24);
+
   return (
-    <div className="h-60">
+    <div style={{ height: `${chartHeight}px` }}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={habitStats} margin={{ top: 10, right: 10, left: -20, bottom: 20 }}>
+        <BarChart data={barData} layout="vertical" margin={{ top: 8, right: 16, left: 4, bottom: 8 }}>
           <XAxis
-            dataKey="name"
+            type="number"
+            dataKey="count"
+            allowDecimals={false}
             tick={{ fontSize: 11, fill: '#8899a8' }}
-            angle={-15}
-            textAnchor="end"
             stroke="#223242"
           />
-          <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#8899a8' }} stroke="#223242" />
+          <YAxis
+            type="category"
+            dataKey="name"
+            width={110}
+            interval={0}
+            tick={{ fontSize: 11, fill: '#8899a8' }}
+            stroke="#223242"
+          />
           <Tooltip
             contentStyle={{
               backgroundColor: '#0c131c',
@@ -64,7 +78,7 @@ export default function ReportsBreakdownCharts({
               fontSize: '12px',
             }}
           />
-          <Bar dataKey="count" radius={[6, 6, 0, 0]} fill="#178274" />
+          <Bar dataKey="count" radius={[0, 6, 6, 0]} fill="#178274" />
         </BarChart>
       </ResponsiveContainer>
     </div>

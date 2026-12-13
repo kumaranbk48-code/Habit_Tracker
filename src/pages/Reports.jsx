@@ -264,7 +264,7 @@ export default function Reports() {
   const activeHabitsCount = data?.habits?.filter(h => h.status !== 'paused').length ?? 0;
   const completionRate = data?.completionRate ?? 0;
   const totalCompletions = data?.totalCompletions ?? 0;
-  const hasHabitBreakdownData = (data?.habitStats || []).some((h) => Number(h?.count) > 0);
+  const hasHabitBreakdownData = (data?.habitBreakdown || data?.habitStats || []).some((h) => Number(h?.count) > 0);
   const hasCompletionRatioData = Boolean(data?.totalPossible > 0 && totalCompletions > 0);
 
   // Pie chart data
@@ -707,7 +707,7 @@ export default function Reports() {
               </h2>
               {hasHabitBreakdownData ? (
                 <Suspense fallback={<div className="h-60 rounded-2xl bg-white/[0.02] animate-pulse" />}>
-                  <ReportsBreakdownCharts variant="bar" habitStats={data.habitStats} />
+                  <ReportsBreakdownCharts variant="bar" habitBreakdown={data.habitBreakdown} habitStats={data.habitStats} />
                 </Suspense>
               ) : (
                 <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">

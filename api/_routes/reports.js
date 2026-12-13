@@ -149,7 +149,14 @@ export default async function handler(req, res) {
           eligibleDays,
           rate: calculateCappedPercent(rest.count, eligibleDays),
         };
+      })
+      .sort((a, b) => {
+        const diff = (Number(b.count) || 0) - (Number(a.count) || 0);
+        if (diff !== 0) return diff;
+        return String(a.name || '').localeCompare(String(b.name || ''));
       });
+
+    const habitBreakdown = habitStatsList.filter((h) => (Number(h.count) || 0) > 0);
 
     // Build daily breakdown timeline using shared per-day eligibility helper
     const rowsByDate = new Map();
@@ -207,6 +214,7 @@ export default async function handler(req, res) {
       daysCount,
       habits: unarchivedHabits,
       habitStats: habitStatsList,
+      habitBreakdown,
       dailyBreakdown,
       goals: goals || [],
       totalCompletions: totalValidCompletions,
