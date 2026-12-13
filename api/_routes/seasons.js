@@ -12,14 +12,12 @@ import {
 
 function isMissingSeasonEndColumnError(error) {
   if (!error) return false;
-  const code = String(error.code || '');
-  const msg = String(error.message || '');
-  return (
-    code === 'PGRST204' ||
-    code === '42703' ||
-    msg.includes('ended_at') ||
-    msg.includes('actual_end_date')
-  );
+  const code = String(error.code || '').toUpperCase();
+  if (code !== 'PGRST204' && code !== '42703') return false;
+  const text = [error.message, error.details, error.hint]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join(' ');
+  return /\bended_at\b/.test(text) || /\bactual_end_date\b/.test(text);
 }
 
 /** Resolve stable review cutoff & metadata while distinguishing planned duration from actual end. */
@@ -29,6 +27,7 @@ export function resolveSeasonReviewWindow(season, today, timeZone = 'UTC') {
 
   let actualEndDate = null;
   let endDateSource = today > plannedEnd ? 'planned_end' : 'in_progress';
+  let isActualEndUnknown = false;
 
   if (season?.status === 'ended') {
     if (typeof season.actual_end_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(season.actual_end_date)) {
@@ -42,23 +41,27 @@ export function resolveSeasonReviewWindow(season, today, timeZone = 'UTC') {
       }
     }
     if (!actualEndDate) {
-      // Legacy un-migrated record or natural expiry: cap safely without trusting mutable updated_at
-      endDateSource = today > plannedEnd ? 'planned_end' : 'legacy_planned_cap';
+      // Legacy ended record with no recorded actual_end_date/ended_at: never fabricate from updated_at, today, or planned end
+      isActualEndUnknown = true;
+      endDateSource = 'unknown_legacy_end';
     }
   }
 
-  const endedBeforeStart = Boolean(season?.status === 'ended' && actualEndDate && startDate && actualEndDate < startDate);
-  let effectiveEndDate = today < plannedEnd ? today : plannedEnd;
-  if (actualEndDate && actualEndDate < effectiveEndDate) {
+  const endedBeforeStart = Boolean(!isActualEndUnknown && season?.status === 'ended' && actualEndDate && startDate && actualEndDate < startDate);
+  let effectiveEndDate = isActualEndUnknown
+    ? null
+    : (today < plannedEnd ? today : plannedEnd);
+  if (!isActualEndUnknown && actualEndDate && actualEndDate < effectiveEndDate) {
     effectiveEndDate = actualEndDate;
   }
 
-  const isEarlyEnded = Boolean(season?.status === 'ended' && actualEndDate && plannedEnd && actualEndDate < plannedEnd);
+  const isEarlyEnded = Boolean(!isActualEndUnknown && season?.status === 'ended' && actualEndDate && plannedEnd && actualEndDate < plannedEnd);
   return {
     actualEndDate,
     effectiveEndDate,
     endedBeforeStart,
     isEarlyEnded,
+    isActualEndUnknown,
     endDateSource,
   };
 }
@@ -217,6 +220,43 @@ export default async function handler(req, res) {
         const startDate = season.start_date;
         const seasonState = computeSeasonDayState(season, today);
         const reviewWindow = resolveSeasonReviewWindow(season, today, timeZone);
+        const totalDurationDays = seasonState.totalDays;
+
+        if (reviewWindow.isActualEndUnknown) {
+          const unknownHabitStats = seasonHabits.map(h => ({
+            id: h.id,
+            habit_name: h.habit_name,
+            category: h.category,
+            color: h.color,
+            tracking_type: h.tracking_type,
+            target_quantity: h.target_quantity,
+            unit: h.unit,
+            completions: null,
+            expectedDays: null,
+            rate: null,
+            stuck: false,
+          }));
+          return res.status(200).json({
+            season,
+            hasStarted: seasonState.hasStarted,
+            daysUntilStart: seasonState.daysUntilStart,
+            dayLabel: 'Actual end unknown',
+            totalDurationDays,
+            daysElapsed: null,
+            daysCompleted: null,
+            bestStreak: null,
+            overallRate: null,
+            stuckCount: null,
+            habitStats: unknownHabitStats,
+            encouragingMessage: 'This season ended before tracking recorded an exact actual end date, so final elapsed-day metrics and rates are hidden rather than estimated.',
+            actualEndDate: null,
+            effectiveEndDate: null,
+            isEarlyEnded: false,
+            isActualEndUnknown: true,
+            endDateSource: reviewWindow.endDateSource,
+          });
+        }
+
         const effectiveEnd = reviewWindow.effectiveEndDate;
         const hasStarted = reviewWindow.endedBeforeStart
           ? false
@@ -226,7 +266,6 @@ export default async function handler(req, res) {
 
         const startD = parseUTCDate(startDate);
         const endD = parseUTCDate(effectiveEnd);
-        const totalDurationDays = seasonState.totalDays;
         const daysElapsed = hasStarted && effectiveEnd >= startDate
           ? Math.max(1, Math.round((endD - startD) / 86400000) + 1)
           : 0;
@@ -344,6 +383,7 @@ export default async function handler(req, res) {
           actualEndDate: reviewWindow.actualEndDate,
           effectiveEndDate: effectiveEnd,
           isEarlyEnded: reviewWindow.isEarlyEnded,
+          isActualEndUnknown: false,
           endDateSource: reviewWindow.endDateSource,
         });
       }
@@ -354,16 +394,28 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to fetch seasons' });
       }
 
-      // Check for seasons whose end_date has naturally expired: auto-mark as 'ended' and resume season habits
+      // Check for seasons whose end_date has naturally expired: auto-mark as 'ended' with actual_end_date = end_date
       for (const s of seasonsData) {
         if (s.status === 'active' && today > s.end_date) {
           s.status = 'ended';
+          s.actual_end_date = s.actual_end_date || s.end_date;
           try {
-            await supabase
+            const expRes = await supabase
               .from('seasons')
-              .update({ status: 'ended', updated_at: new Date().toISOString() })
+              .update({
+                status: 'ended',
+                actual_end_date: s.end_date,
+                updated_at: new Date().toISOString(),
+              })
               .eq('id', s.id)
               .eq('user_id', user_id);
+            if (expRes?.error && isMissingSeasonEndColumnError(expRes.error)) {
+              await supabase
+                .from('seasons')
+                .update({ status: 'ended', updated_at: new Date().toISOString() })
+                .eq('id', s.id)
+                .eq('user_id', user_id);
+            }
           } catch {}
           await resumeSeasonHabits(s.id);
         }
@@ -553,22 +605,18 @@ export default async function handler(req, res) {
           return res.status(404).json({ error: 'Season not found' });
         }
 
-        // Preserve original actual end if already manually ended earlier
-        const preservedEndedAt =
-          existingSeason.status === 'ended' && existingSeason.ended_at
-            ? existingSeason.ended_at
-            : nowIso;
-        const preservedActualEndDate =
-          existingSeason.status === 'ended' && existingSeason.actual_end_date
-            ? existingSeason.actual_end_date
-            : today;
+        // Repeating manual end on an already-ended season must NEVER invent an end date
+        // for a legacy row without one, nor overwrite an existing recorded cutoff.
+        if (existingSeason.status === 'ended') {
+          return res.status(200).json({ season: existingSeason });
+        }
 
-        let { data: supabaseSeason, error: endErr } = await supabase
+        const { data: supabaseSeason, error: endErr } = await supabase
           .from('seasons')
           .update({
             status: 'ended',
-            ended_at: preservedEndedAt,
-            actual_end_date: preservedActualEndDate,
+            ended_at: nowIso,
+            actual_end_date: today,
             updated_at: nowIso,
           })
           .eq('id', id)
@@ -577,15 +625,9 @@ export default async function handler(req, res) {
           .single();
 
         if (endErr && isMissingSeasonEndColumnError(endErr)) {
-          const fallback = await supabase
-            .from('seasons')
-            .update({ status: 'ended', updated_at: nowIso })
-            .eq('id', id)
-            .eq('user_id', user_id)
-            .select()
-            .single();
-          supabaseSeason = fallback.data;
-          endErr = fallback.error;
+          return res.status(503).json({
+            error: 'Season actual end columns (ended_at, actual_end_date) are missing. Run supabase/seasons_ended_at.sql before ending seasons manually.',
+          });
         }
 
         if (endErr || !supabaseSeason) {
@@ -593,7 +635,7 @@ export default async function handler(req, res) {
           return res.status(500).json({ error: 'Failed to end season' });
         }
 
-        // Resume habits tied to this season
+        // Resume habits tied to this season only after both actual-end columns persisted
         await resumeSeasonHabits(id);
         invalidateDashboardCache(user_id);
 

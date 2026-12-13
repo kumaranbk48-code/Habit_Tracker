@@ -352,6 +352,15 @@ test('Audit Item 6 Repro B edge cases: legacy unmigrated ended season, end befor
   const dbState = {
     seasons: [
       {
+        id: 's-active-no-cols',
+        user_id: 'u1',
+        name: 'Active Before SQL',
+        start_date: '2026-12-01',
+        end_date: '2026-12-30',
+        status: 'active',
+        season_id: 's-active-no-cols',
+      },
+      {
         id: 's-legacy-no-ts',
         user_id: 'u1',
         name: 'Legacy No End Date',
@@ -374,7 +383,7 @@ test('Audit Item 6 Repro B edge cases: legacy unmigrated ended season, end befor
     ],
     habits: [
       // Weekly habit scheduled ONLY Mondays — logged off-schedule on Wednesday 2026-11-11
-      { id: 'h-weekly', user_id: 'u1', habit_name: 'Weekly Sync', frequency: 'Weekly', days_of_week: [1], status: 'active', created_at: '2026-11-01T00:00:00Z' },
+      { id: 'h-weekly', user_id: 'u1', habit_name: 'Weekly Sync', frequency: 'Weekly', days_of_week: [1], status: 'paused', season_id: 's-active-no-cols', created_at: '2026-11-01T00:00:00Z' },
     ],
     season_habits: [
       { id: 'sh-l', user_id: 'u1', season_id: 's-legacy-no-ts', habit_id: 'h-weekly' },
@@ -386,18 +395,21 @@ test('Audit Item 6 Repro B edge cases: legacy unmigrated ended season, end befor
     ],
   };
 
-  // Test schema fallback when ended_at/actual_end_date columns do not exist yet
+  // Test strict schema requirement: when ended_at/actual_end_date columns do not exist yet, end_season MUST return 503 and leave season active
   createSeasonsDbMock(t, dbState, 'u1', { missingEndColumns: true });
 
   const endFallbackRes = createMockRes();
   await seasonsHandler({
     method: 'PUT',
     headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
-    body: { action: 'end_season', id: 's-legacy-no-ts' },
+    body: { action: 'end_season', id: 's-active-no-cols' },
   }, endFallbackRes);
-  assert.equal(endFallbackRes.statusCode, 200, 'end_season must still succeed via schema fallback before SQL migration runs');
+  assert.equal(endFallbackRes.statusCode, 503, 'end_season must refuse status-only fallback and return 503 when migration is missing');
+  assert.match(endFallbackRes.body.error, /seasons_ended_at\.sql/);
+  assert.equal(dbState.seasons[0].status, 'active', 'Season must remain active after 503');
+  assert.equal(dbState.habits[0].status, 'paused', 'Habits must remain untouched after 503');
 
-  // Legacy ended season review safely bounds to min(today, plannedEnd) and never produces 1 of 0
+  // Legacy ended season review without recorded end date MUST explicitly report unknown actual end and not fabricate elapsed metrics
   const legacyRes = createMockRes();
   await seasonsHandler({
     method: 'GET',
@@ -405,9 +417,13 @@ test('Audit Item 6 Repro B edge cases: legacy unmigrated ended season, end befor
     headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
   }, legacyRes);
   assert.equal(legacyRes.statusCode, 200);
-  const wRow = legacyRes.body.habitStats[0];
-  assert.ok(wRow.completions <= wRow.expectedDays, `expected completions (${wRow.completions}) <= expectedDays (${wRow.expectedDays})`);
-  assert.equal(legacyRes.body.endDateSource, 'legacy_planned_cap');
+  assert.equal(legacyRes.body.isActualEndUnknown, true);
+  assert.equal(legacyRes.body.actualEndDate, null);
+  assert.equal(legacyRes.body.daysElapsed, null);
+  assert.equal(legacyRes.body.overallRate, null);
+  assert.equal(legacyRes.body.endDateSource, 'unknown_legacy_end');
+  assert.equal(legacyRes.body.habitStats[0].completions, null);
+  assert.equal(legacyRes.body.habitStats[0].expectedDays, null);
 
   // Manually ended BEFORE planned start must return hasStarted=false, daysElapsed=0, zero completions, not negative elapsed days
   const beforeStartRes = createMockRes();

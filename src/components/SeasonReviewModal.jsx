@@ -28,6 +28,7 @@ export default function SeasonReviewModal({
     encouragingMessage = '',
     actualEndDate = null,
     isEarlyEnded = false,
+    isActualEndUnknown = false,
   } = reviewData;
 
   return (
@@ -40,7 +41,9 @@ export default function SeasonReviewModal({
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/20 text-white text-xs font-semibold backdrop-blur-xs mb-2">
                 <Sparkles size={13} />
                 <span>
-                  {!hasStarted && daysUntilStart > 0
+                  {isActualEndUnknown
+                    ? 'Actual end unknown'
+                    : !hasStarted && daysUntilStart > 0
                     ? `Starts in ${daysUntilStart} ${daysUntilStart === 1 ? 'day' : 'days'}`
                     : isEarlyEnded && actualEndDate
                     ? `Ended Early • ${actualEndDate}`
@@ -50,20 +53,25 @@ export default function SeasonReviewModal({
               <h2 className="text-2xl font-bold tracking-tight">{season?.name || 'Season Focus'}</h2>
               <p className="text-sm text-teal-100/90 mt-1 flex flex-wrap items-center gap-2">
                 <Calendar size={14} />
-                <span>{season?.start_date} → {season?.end_date}</span>
+                <span>Planned: {season?.start_date} → {season?.end_date}</span>
                 <span>•</span>
-                <span>{totalDurationDays} {isEarlyEnded ? 'Days Planned' : 'Days Total'}</span>
+                <span>{totalDurationDays} {isEarlyEnded || isActualEndUnknown ? 'Days Planned' : 'Days Total'}</span>
               </p>
+              {isActualEndUnknown ? (
+                <p className="text-xs text-amber-200 mt-1">Actual end unknown (recorded before cutoff tracking)</p>
+              ) : actualEndDate && isEarlyEnded ? (
+                <p className="text-xs text-teal-100/90 mt-1">Actual end: {actualEndDate}</p>
+              ) : null}
             </div>
 
             <div className="flex items-center gap-4 bg-black/20 p-3.5 rounded-xl backdrop-blur-xs border border-white/10">
               <div className="text-center px-2">
-                <p className="text-2xl font-black">{overallRate}%</p>
+                <p className="text-2xl font-black">{isActualEndUnknown || overallRate === null ? '—' : `${overallRate}%`}</p>
                 <p className="text-[10px] text-teal-100/80 uppercase font-semibold">Consistency</p>
               </div>
               <div className="h-8 w-[1px] bg-white/20" />
               <div className="text-center px-2">
-                <p className="text-2xl font-black">{bestStreak}d</p>
+                <p className="text-2xl font-black">{isActualEndUnknown || bestStreak === null ? '—' : `${bestStreak}d`}</p>
                 <p className="text-[10px] text-teal-100/80 uppercase font-semibold">Best Streak</p>
               </div>
             </div>
@@ -88,14 +96,26 @@ export default function SeasonReviewModal({
           <div className="bg-slate-50 dark:bg-[#1c242c] p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 text-center">
             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Days With Progress</p>
             <p className="text-xl font-bold text-slate-800 dark:text-slate-100 mt-1">
-              {daysCompleted} <span className="text-xs font-normal text-slate-400">/ {daysElapsed}</span>
+              {isActualEndUnknown || daysElapsed === null ? (
+                <span className="text-sm font-semibold text-amber-500 dark:text-amber-300">Unknown</span>
+              ) : (
+                <>
+                  {daysCompleted} <span className="text-xs font-normal text-slate-400">/ {daysElapsed}</span>
+                </>
+              )}
             </p>
           </div>
 
           <div className="bg-slate-50 dark:bg-[#1c242c] p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/60 text-center">
             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Habits Formed</p>
             <p className="text-xl font-bold text-[#3d7a75] dark:text-[#7fd1b9] mt-1">
-              {stuckCount} <span className="text-xs font-normal text-slate-400">/ {habitStats.length}</span>
+              {isActualEndUnknown || stuckCount === null ? (
+                '—'
+              ) : (
+                <>
+                  {stuckCount} <span className="text-xs font-normal text-slate-400">/ {habitStats.length}</span>
+                </>
+              )}
             </p>
           </div>
 
@@ -103,7 +123,7 @@ export default function SeasonReviewModal({
             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Streak Protected</p>
             <p className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-1 flex items-center justify-center gap-1">
               <Flame size={16} />
-              <span>{bestStreak} days</span>
+              <span>{isActualEndUnknown || bestStreak === null ? '—' : `${bestStreak} days`}</span>
             </p>
           </div>
         </div>
@@ -142,19 +162,21 @@ export default function SeasonReviewModal({
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400 dark:text-slate-400">
-                      {h.category} • {h.completions} of {h.expectedDays} days completed
+                      {isActualEndUnknown || h.rate === null
+                        ? `${h.category} • Rate unavailable (actual end unknown)`
+                        : `${h.category} • ${h.completions} of ${h.expectedDays} days completed`}
                     </p>
                   </div>
                 </div>
 
                 <div className="text-right">
-                  <span className={`text-sm font-extrabold ${h.rate >= 70 ? 'text-[#3d7a75] dark:text-[#7fd1b9]' : 'text-slate-700 dark:text-slate-300'}`}>
-                    {h.rate}%
+                  <span className={`text-sm font-extrabold ${!isActualEndUnknown && h.rate >= 70 ? 'text-[#3d7a75] dark:text-[#7fd1b9]' : 'text-slate-700 dark:text-slate-300'}`}>
+                    {isActualEndUnknown || h.rate === null ? '—' : `${h.rate}%`}
                   </span>
                   <div className="w-16 h-1.5 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden mt-1">
                     <div
-                      className={`h-full rounded-full ${h.rate >= 70 ? 'bg-[#3d7a75]' : 'bg-slate-400'}`}
-                      style={{ width: `${Math.min(100, h.rate)}%` }}
+                      className={`h-full rounded-full ${!isActualEndUnknown && h.rate >= 70 ? 'bg-[#3d7a75]' : 'bg-slate-400'}`}
+                      style={{ width: `${isActualEndUnknown || h.rate === null ? 0 : Math.min(100, h.rate)}%` }}
                     />
                   </div>
                 </div>
