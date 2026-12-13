@@ -4,7 +4,7 @@ import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getMaxQuantityForUnit } from '../../src/lib/inputLimits.js';
-import { isMissingHabitColumnError } from './habit-query.js';
+import { getMissingHabitColumnNames } from './habit-query.js';
 import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
@@ -51,6 +51,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
+      const body = req.body ?? {};
       const {
         habit_id,
         completion_date,
@@ -60,8 +61,16 @@ export default async function handler(req, res) {
         note,
         mood,
         completion_source = 'manual',
-        completion_ref_id = null
-      } = req.body ?? {};
+        completion_ref_id = null,
+        undo_timer = false,
+        tracking_id = undefined,
+        expected_row_version = undefined,
+      } = body;
+      const isConditionalUndo = Boolean(
+        undo_timer === true ||
+        Object.prototype.hasOwnProperty.call(body, 'expected_row_version') ||
+        tracking_id !== undefined
+      );
       if (!habit_id) return res.status(400).json({ error: 'habit_id is required' });
       if (!completion_date) return res.status(400).json({ error: 'completion_date is required' });
 
@@ -72,26 +81,39 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Cannot mark habits as completed for future dates' });
       }
 
-      // Verify habit belongs to this user
-      const habitSelectVariants = [
-        'tracking_type, target_quantity, unit, status, archived_at, target_frequency, days_of_week, day_of_month, schedule_history, created_at',
-        'tracking_type, target_quantity, unit, status, archived_at, target_frequency, days_of_week, created_at',
-        'tracking_type, target_quantity, unit, status, target_frequency, days_of_week, created_at',
+      // Verify habit belongs to this user with strict missing-column fallback (reads never crash,
+      // but omitted schedule columns cannot be treated as known defaults when logging a check-in).
+      const optionalHabitCols = ['archived_at', 'target_frequency', 'days_of_week', 'day_of_month', 'schedule_history'];
+      let habitSelectCols = [
+        'tracking_type',
+        'target_quantity',
+        'unit',
+        'status',
+        ...optionalHabitCols,
+        'created_at',
       ];
+      const omittedHabitColumns = new Set();
       let habit = null;
       let habitErr = null;
-      for (const cols of habitSelectVariants) {
+      for (let attempt = 0; attempt <= optionalHabitCols.length; attempt += 1) {
         const resLookup = await supabase
           .from('habits')
-          .select(cols)
+          .select(habitSelectCols.join(', '))
           .eq('id', habit_id)
           .eq('user_id', user_id)
           .maybeSingle();
         habit = resLookup.data;
         habitErr = resLookup.error;
-        if (!habitErr || !isMissingHabitColumnError(habitErr, ['archived_at', 'day_of_month', 'schedule_history'])) {
-          break;
+        if (!habitErr) break;
+        const missingNow = getMissingHabitColumnNames(
+          habitErr,
+          habitSelectCols.filter((c) => optionalHabitCols.includes(c))
+        );
+        if (missingNow.length === 0) break;
+        for (const col of missingNow) {
+          omittedHabitColumns.add(col);
         }
+        habitSelectCols = habitSelectCols.filter((c) => !missingNow.includes(c));
       }
 
       if (habitErr || !habit) return res.status(404).json({ error: 'Habit not found or access denied' });
@@ -102,13 +124,41 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Habit is paused. Resume it before logging completions.' });
       }
 
-      const { data: existing } = await supabase
+      let rowVersionColumnMissing = false;
+      let existing = null;
+      const existingWithVersion = await supabase
         .from('habit_tracking')
-        .select('id, quantity_completed, status, note, mood')
+        .select('id, quantity_completed, status, note, mood, row_version')
         .eq('habit_id', habit_id)
         .eq('completion_date', completion_date)
         .eq('user_id', user_id)
         .maybeSingle();
+
+      if (existingWithVersion.error && getMissingHabitColumnNames(existingWithVersion.error, ['row_version']).length > 0) {
+        rowVersionColumnMissing = true;
+        if (isConditionalUndo) {
+          return res.status(503).json({
+            error: 'Tracking row version column (row_version) is missing. Please run supabase/habit_tracking_row_version.sql before using timer Undo.',
+          });
+        }
+        const existingFallback = await supabase
+          .from('habit_tracking')
+          .select('id, quantity_completed, status, note, mood')
+          .eq('habit_id', habit_id)
+          .eq('completion_date', completion_date)
+          .eq('user_id', user_id)
+          .maybeSingle();
+        if (existingFallback.error) {
+          console.error('[/api/tracking] Existing row lookup error:', existingFallback.error);
+          return res.status(500).json({ error: 'Failed to inspect tracking record' });
+        }
+        existing = existingFallback.data;
+      } else if (existingWithVersion.error) {
+        console.error('[/api/tracking] Existing row lookup error:', existingWithVersion.error);
+        return res.status(500).json({ error: 'Failed to inspect tracking record' });
+      } else {
+        existing = existingWithVersion.data;
+      }
 
       const rawSetVal = action === 'set' && amount !== undefined ? amount : req.body.quantity_completed;
       const setNumericVal = rawSetVal !== undefined && rawSetVal !== null && rawSetVal !== '' ? Number(rawSetVal) : null;
@@ -123,6 +173,30 @@ export default async function handler(req, res) {
         status === false ||
         isLoweringOrResettingQuantity
       );
+
+      if (!isRemovalOrUndo) {
+        const freqKnown = !omittedHabitColumns.has('target_frequency');
+        const freq = habit.target_frequency || null;
+        const missingNeededScheduleCols = [];
+        if (!freqKnown) {
+          missingNeededScheduleCols.push('target_frequency');
+        } else {
+          if ((!freq || freq === 'Weekly') && omittedHabitColumns.has('days_of_week')) {
+            missingNeededScheduleCols.push('days_of_week');
+          }
+          if (freq === 'Monthly' && omittedHabitColumns.has('day_of_month')) {
+            missingNeededScheduleCols.push('day_of_month');
+          }
+          if (completion_date < today && omittedHabitColumns.has('schedule_history')) {
+            missingNeededScheduleCols.push('schedule_history');
+          }
+        }
+        if (missingNeededScheduleCols.length > 0) {
+          return res.status(503).json({
+            error: `Habit schedule column (${missingNeededScheduleCols.join(', ')}) is not deployed yet, so schedule eligibility cannot be verified. Please run supabase/habit_schedule_columns.sql in Supabase.`,
+          });
+        }
+      }
 
       if (!isRemovalOrUndo && !matchesHabitScheduleOnDate(habit, completion_date)) {
         const freqName = String(habit.target_frequency || 'habit').toLowerCase();
@@ -173,21 +247,96 @@ export default async function handler(req, res) {
         }
       }
 
-      // If habit is marked completed, automatically resolve pending re-pings for today
-      if (newStatus === true) {
-        try {
-          await supabase
-            .from('reminder_events')
-            .update({ event_type: 'completed', next_reping_at: null })
-            .eq('user_id', user_id)
-            .eq('habit_id', habit_id)
-            .eq('event_date', completion_date);
-        } catch (repingCleanErr) {
-          console.warn('[/api/tracking] Error updating reminder_events:', repingCleanErr);
+      // Handle conditional Focus Timer Undo atomically BEFORE any nonconditional write or reminder update
+      if (isConditionalUndo) {
+        if (rowVersionColumnMissing) {
+          return res.status(503).json({
+            error: 'Tracking row version column (row_version) is missing. Please run supabase/habit_tracking_row_version.sql before using timer Undo.',
+          });
         }
+        if (existing && (existing.row_version === undefined || existing.row_version === null)) {
+          return res.status(503).json({
+            error: 'Tracking row version column (row_version) is missing or uninitialized. Please run supabase/habit_tracking_row_version.sql.',
+          });
+        }
+        if (expected_row_version === undefined || expected_row_version === null) {
+          return res.status(503).json({
+            error: 'Timer Undo requires an expected_row_version. Please run supabase/habit_tracking_row_version.sql and retry.',
+          });
+        }
+        if (!tracking_id) {
+          return res.status(409).json({
+            error: 'Cannot verify tracking row identity for timer Undo.',
+            code: 'VERSION_CONFLICT',
+            currentRecord: existing || null,
+          });
+        }
+        const expectedVersionNum = Number(expected_row_version);
+        if (!Number.isInteger(expectedVersionNum) || expectedVersionNum < 1) {
+          return res.status(400).json({ error: 'expected_row_version must be a positive integer.' });
+        }
+
+        const conditionalPayload = {
+          status: newStatus,
+          quantity_completed: newQuantity,
+          row_version: expectedVersionNum + 1,
+        };
+
+        const { data: updatedRow, error: undoErr } = await supabase
+          .from('habit_tracking')
+          .update(conditionalPayload)
+          .eq('id', tracking_id)
+          .eq('user_id', user_id)
+          .eq('habit_id', habit_id)
+          .eq('completion_date', completion_date)
+          .eq('row_version', expectedVersionNum)
+          .select()
+          .maybeSingle();
+
+        if (undoErr) {
+          if (getMissingHabitColumnNames(undoErr, ['row_version']).length > 0) {
+            return res.status(503).json({
+              error: 'Tracking row version column (row_version) is missing. Please run supabase/habit_tracking_row_version.sql.',
+            });
+          }
+          console.error('[/api/tracking] Conditional Undo error:', undoErr);
+          return res.status(500).json({ error: 'Failed to undo timer completion' });
+        }
+
+        if (!updatedRow) {
+          const { data: latestRow } = await supabase
+            .from('habit_tracking')
+            .select('id, habit_id, completion_date, status, quantity_completed, row_version')
+            .eq('habit_id', habit_id)
+            .eq('completion_date', completion_date)
+            .eq('user_id', user_id)
+            .maybeSingle();
+          return res.status(409).json({
+            error: 'This check-in was modified elsewhere after the timer completed. Keeping latest saved value.',
+            code: 'VERSION_CONFLICT',
+            currentRecord: latestRow || null,
+          });
+        }
+
+        if (updatedRow.status === true) {
+          try {
+            await supabase
+              .from('reminder_events')
+              .update({ event_type: 'completed', next_reping_at: null })
+              .eq('user_id', user_id)
+              .eq('habit_id', habit_id)
+              .eq('event_date', completion_date);
+          } catch (repingCleanErr) {
+            console.warn('[/api/tracking] Error updating reminder_events:', repingCleanErr);
+          }
+        }
+
+        invalidateDashboardCache(user_id);
+        return res.status(200).json(updatedRow);
       }
 
       // Save tracking record: update existing record if found, otherwise insert
+      const nextRowVersion = existing?.id ? ((Number(existing.row_version) || 0) + 1) : 1;
       const recordPayload = {
         user_id,
         habit_id,
@@ -195,7 +344,8 @@ export default async function handler(req, res) {
         status: newStatus,
         quantity_completed: newQuantity,
         completion_source,
-        ...(completion_ref_id && { completion_ref_id })
+        ...(completion_ref_id && { completion_ref_id }),
+        ...(!rowVersionColumnMissing && { row_version: nextRowVersion }),
       };
       if (note !== undefined) recordPayload.note = note;
       if (mood !== undefined) recordPayload.mood = mood;
@@ -235,7 +385,7 @@ export default async function handler(req, res) {
       data = result.data;
       error = result.error;
 
-      // Graceful fallback if new columns don't exist yet in PostgreSQL schema
+      // Graceful fallback if new columns don't exist yet in PostgreSQL schema (never reached by conditional Undo)
       if (error && (error.code === 'PGRST204' || error.code === '42703')) {
         const fallbackPayload = {
           user_id,
@@ -255,6 +405,20 @@ export default async function handler(req, res) {
       if (error) {
         console.error('[/api/tracking] Save error:', error);
         return res.status(500).json({ error: 'Failed to save tracking record' });
+      }
+
+      // If habit is marked completed, automatically resolve pending re-pings for today AFTER save succeeds
+      if (newStatus === true) {
+        try {
+          await supabase
+            .from('reminder_events')
+            .update({ event_type: 'completed', next_reping_at: null })
+            .eq('user_id', user_id)
+            .eq('habit_id', habit_id)
+            .eq('event_date', completion_date);
+        } catch (repingCleanErr) {
+          console.warn('[/api/tracking] Error updating reminder_events:', repingCleanErr);
+        }
       }
 
       invalidateDashboardCache(user_id);

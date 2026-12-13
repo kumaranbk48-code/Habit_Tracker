@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS habit_tracking (
   completion_date DATE NOT NULL,
   status BOOLEAN DEFAULT TRUE,
   quantity_completed NUMERIC DEFAULT 0,
+  row_version BIGINT NOT NULL DEFAULT 1,
   note TEXT,
   mood TEXT,
   created_at TIMESTAMPTZ DEFAULT now(),

@@ -1,47 +1,120 @@
+/**
+ * Safe habit queries that tolerate unmigrated optional columns (`archived_at`,
+ * `target_frequency`, `days_of_week`, `day_of_month`, `schedule_history`) for read paths
+ * without letting arbitrary errors trigger fallbacks or misreporting missing columns.
+ */
 import { fetchAllSupabaseRows } from './paginate-query.js';
 
-/**
- * Checks whether a Supabase/PostgREST error is caused by a missing column
- * (e.g. migration SQL not yet applied).
- */
-export function isMissingHabitColumnError(error, columnNames = []) {
+const KNOWN_OPTIONAL_HABIT_COLUMNS = [
+  'archived_at',
+  'target_frequency',
+  'days_of_week',
+  'day_of_month',
+  'schedule_history',
+];
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function isRecognizedMissingColumnCode(error) {
   if (!error) return false;
   const code = String(error.code || '').toUpperCase();
-  const msg = String(error.message || '');
-  const isSchemaCode = code === 'PGRST204' || code === '42703';
-  if (!columnNames || columnNames.length === 0) {
-    return isSchemaCode;
-  }
-  const matchesCol = columnNames.some((col) => msg.includes(col));
-  return isSchemaCode && (matchesCol || msg.includes('habits'));
+  return code === 'PGRST204' || code === '42703';
 }
 
 /**
- * Fetches all user habits with graceful schema fallback so GET routes work
- * seamlessly even before new columns (archived_at, day_of_month, schedule_history) are migrated.
+ * Extracts exact missing column names mentioned in a schema error (message/details/hint).
+ * Restricted to recognized missing-schema error codes (`PGRST204`, `42703`) and NEVER
+ * matches merely because the table name `habits` appears in the error text.
  */
-export async function fetchUserHabitsWithScheduleFallback(supabase, userId, options = {}) {
-  const { includeName = false } = options || {};
-  const nameCol = includeName ? ', habit_name' : '';
+export function getMissingHabitColumnNames(error, candidateColumns = KNOWN_OPTIONAL_HABIT_COLUMNS) {
+  if (!isRecognizedMissingColumnCode(error)) return [];
+  const text = [error.message, error.details, error.hint]
+    .filter((v) => typeof v === 'string' && v.trim())
+    .join(' ');
+  if (!text) return [];
 
-  const queries = [
-    `id, status, created_at, archived_at, target_frequency, days_of_week, day_of_month, schedule_history${nameCol}`,
-    `id, status, created_at, archived_at, target_frequency, days_of_week${nameCol}`,
-    `id, status, created_at, target_frequency, days_of_week${nameCol}`,
-  ];
-
-  let lastRes = { data: [], error: null };
-  for (let i = 0; i < queries.length; i++) {
-    const cols = queries[i];
-    const res = await fetchAllSupabaseRows(() =>
-      supabase.from('habits').select(cols).eq('user_id', userId).order('id', { ascending: true })
-    );
-    lastRes = res;
-    if (!res.error) return res;
-    if (!isMissingHabitColumnError(res.error, ['archived_at', 'day_of_month', 'schedule_history'])) {
-      return res;
+  const matched = [];
+  for (const col of candidateColumns || []) {
+    if (!col) continue;
+    const pattern = new RegExp(`(?:^|[^a-zA-Z0-9_])${escapeRegExp(col)}(?:$|[^a-zA-Z0-9_])`);
+    if (pattern.test(text)) {
+      matched.push(col);
     }
   }
+  return matched;
+}
 
-  return lastRes;
+export function isMissingHabitColumnError(error, columnNames = []) {
+  if (!isRecognizedMissingColumnCode(error)) return false;
+  if (!columnNames || columnNames.length === 0) {
+    return true;
+  }
+  return getMissingHabitColumnNames(error, columnNames).length > 0;
+}
+
+export async function fetchUserHabitsWithScheduleFallback(supabase, userId, options = {}) {
+  const { includeName = false } = options || {};
+  let columns = [
+    'id',
+    ...(includeName ? ['habit_name'] : []),
+    'status',
+    'created_at',
+    'archived_at',
+    'target_frequency',
+    'days_of_week',
+    'day_of_month',
+    'schedule_history',
+  ];
+
+  const omittedColumns = new Set();
+  const maxAttempts = KNOWN_OPTIONAL_HABIT_COLUMNS.length + 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const colStr = columns.join(', ');
+    const res = await fetchAllSupabaseRows(() =>
+      supabase
+        .from('habits')
+        .select(colStr)
+        .eq('user_id', userId)
+        .order('id', { ascending: true })
+    );
+
+    if (!res.error) {
+      return {
+        ...res,
+        omittedColumns: Array.from(omittedColumns),
+      };
+    }
+
+    const missingNow = getMissingHabitColumnNames(
+      res.error,
+      columns.filter((c) => KNOWN_OPTIONAL_HABIT_COLUMNS.includes(c))
+    );
+    if (missingNow.length === 0) {
+      return {
+        ...res,
+        omittedColumns: Array.from(omittedColumns),
+      };
+    }
+
+    for (const col of missingNow) {
+      omittedColumns.add(col);
+    }
+    const nextColumns = columns.filter((c) => !missingNow.includes(c));
+    if (nextColumns.length === columns.length || nextColumns.length === 0) {
+      return {
+        ...res,
+        omittedColumns: Array.from(omittedColumns),
+      };
+    }
+    columns = nextColumns;
+  }
+
+  return {
+    data: [],
+    error: new Error('Exceeded schema fallback attempts while loading habits'),
+    omittedColumns: Array.from(omittedColumns),
+  };
 }

@@ -40,6 +40,8 @@ import {
   createTimerCompletionSnapshot,
   buildTimerUndoRequest,
   isTimerUndoStale,
+  patchSingleTrackingRow,
+  rollbackSingleTrackingRow,
 } from '../lib/timerUndo';
 import {
   computeDayHabitStats,
@@ -90,6 +92,10 @@ export default function Dashboard() {
   const [habitsList,  setHabitsList]  = useState([]);
   const [allHabitsList, setAllHabitsList] = useState([]);
   const [allTracking, setAllTracking] = useState([]);
+  const allTrackingRef = useRef([]);
+  useEffect(() => {
+    allTrackingRef.current = allTracking;
+  }, [allTracking]);
   const [goalsList,   setGoalsList]   = useState([]);
   const [milestonesList, setMilestonesList] = useState([]);
   const [listModal,   setListModal]   = useState(null);
@@ -467,7 +473,8 @@ export default function Dashboard() {
       setToast({ message: msg, type: 'error' });
       return { ok: false, error: msg };
     }
-    const existing = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today);
+    const currentTracking = allTrackingRef.current || [];
+    const existing = currentTracking.find(t => t.habit_id === habit.id && t.completion_date === today);
     if (existing?.status === true) {
       setToast({
         message: `"${habit.habit_name}" was already marked complete today!`,
@@ -477,13 +484,12 @@ export default function Dashboard() {
     }
 
     const previousState = existing ? { ...existing } : null;
-    const prevStatsSnapshot = stats ? { ...stats } : null;
     const isQuantity = habit.tracking_type === 'quantity';
     const targetQty = Number(habit.target_quantity) || 1;
     const oldQty = existing?.quantity_completed || 0;
     const newQty = isQuantity ? oldQty + targetQty : 1;
 
-    // Optimistic update
+    // Optimistic single-row update
     const updatedRecord = {
       habit_id: habit.id,
       completion_date: today,
@@ -491,22 +497,20 @@ export default function Dashboard() {
       quantity_completed: newQty,
     };
 
-    const nextTracking = existing
-      ? allTracking.map(t => (t.habit_id === habit.id && t.completion_date === today ? { ...t, ...updatedRecord } : t))
-      : [...allTracking, updatedRecord];
+    const nextTracking = patchSingleTrackingRow(currentTracking, habit.id, today, updatedRecord, { matchDate: true });
+    setAllTracking((prev) => patchSingleTrackingRow(prev, habit.id, today, updatedRecord, { matchDate: true }));
 
-    setAllTracking(nextTracking);
-
-    if (stats) {
-      const nextCompleted = Math.min(possibleTodayCount || stats.totalHabits || activeHabitsList.length, (stats.completedToday || 0) + 1);
-      const total = possibleTodayCount || stats.totalHabits || activeHabitsList.length || 1;
-      setStats({
-        ...stats,
+    setStats((prevStats) => {
+      if (!prevStats) return prevStats;
+      const nextCompleted = Math.min(possibleTodayCount || prevStats.totalHabits || activeHabitsList.length, (prevStats.completedToday || 0) + 1);
+      const total = possibleTodayCount || prevStats.totalHabits || activeHabitsList.length || 1;
+      return {
+        ...prevStats,
         completedToday: nextCompleted,
-        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
+        currentStreak: computeOptimisticStreak(currentTracking, nextTracking, prevStats, today),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
-      });
-    }
+      };
+    });
 
     try {
       const res = await fetch('/api/tracking', {
@@ -533,10 +537,7 @@ export default function Dashboard() {
           : updatedRecord;
 
         setAllTracking((prev) => {
-          const has = prev.some((t) => t.habit_id === habit.id && t.completion_date === today);
-          const updated = has
-            ? prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? { ...t, ...appliedRecord } : t))
-            : [...prev, appliedRecord];
+          const updated = patchSingleTrackingRow(prev, habit.id, today, appliedRecord, { matchDate: true });
           if (user?.id) saveCachedData(user.id, 'tracking', updated);
           return updated;
         });
@@ -557,12 +558,13 @@ export default function Dashboard() {
         });
         return { ok: true, snapshot, saved: appliedRecord };
       } else {
-        if (previousState) {
-          setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
-        } else {
-          setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
-        }
-        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
+        setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState, { matchDate: true }));
+        setStats((prevStats) => {
+          if (!prevStats) return prevStats;
+          const rolledCompleted = Math.max(0, (prevStats.completedToday || 0) - 1);
+          const total = possibleTodayCount || prevStats.totalHabits || activeHabitsList.length || 1;
+          return { ...prevStats, completedToday: rolledCompleted, completionPercentage: calculateCappedPercent(rolledCompleted, total) };
+        });
         const errJson = await res.json().catch(() => ({}));
         const errMsg = errJson.error || 'Failed to auto-complete habit from timer.';
         setToast({ message: errMsg, type: 'error' });
@@ -570,12 +572,13 @@ export default function Dashboard() {
       }
     } catch {
       if (!isNative) {
-        if (previousState) {
-          setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
-        } else {
-          setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
-        }
-        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
+        setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState, { matchDate: true }));
+        setStats((prevStats) => {
+          if (!prevStats) return prevStats;
+          const rolledCompleted = Math.max(0, (prevStats.completedToday || 0) - 1);
+          const total = possibleTodayCount || prevStats.totalHabits || activeHabitsList.length || 1;
+          return { ...prevStats, completedToday: rolledCompleted, completionPercentage: calculateCappedPercent(rolledCompleted, total) };
+        });
         const offlineMsg = 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.';
         setToast({ message: offlineMsg, type: 'error' });
         return { ok: false, error: offlineMsg };
@@ -599,16 +602,20 @@ export default function Dashboard() {
 
       if (queuedId) {
         fireSmall();
-        const snapshot = createTimerCompletionSnapshot(habit, previousState, updatedRecord, today);
+        const snapshot = {
+          ...createTimerCompletionSnapshot(habit, previousState, updatedRecord, today),
+          offline: true,
+        };
         setToast({ message: 'Saved offline. Progress will sync when reconnected.', type: 'info' });
         return { ok: true, offline: true, snapshot };
       } else {
-        if (previousState) {
-          setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
-        } else {
-          setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
-        }
-        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
+        setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState, { matchDate: true }));
+        setStats((prevStats) => {
+          if (!prevStats) return prevStats;
+          const rolledCompleted = Math.max(0, (prevStats.completedToday || 0) - 1);
+          const total = possibleTodayCount || prevStats.totalHabits || activeHabitsList.length || 1;
+          return { ...prevStats, completedToday: rolledCompleted, completionPercentage: calculateCappedPercent(rolledCompleted, total) };
+        });
         const errMsg = 'Could not save offline changes.';
         setToast({ message: errMsg, type: 'error' });
         return { ok: false, error: errMsg };
@@ -617,34 +624,49 @@ export default function Dashboard() {
   };
 
   const handleUndoHabit = async (habit, snapshotOrPrev = null) => {
-    const currentRecord = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today) || null;
+    const currentList = allTrackingRef.current || [];
+    const undoBody = buildTimerUndoRequest(habit, snapshotOrPrev, today);
+    const targetDate = undoBody.completion_date || today;
+    const currentRecord = currentList.find((t) => t.habit_id === habit.id && t.completion_date === targetDate) || null;
+
+    if (!snapshotOrPrev?.offline && (!snapshotOrPrev?.trackingId || snapshotOrPrev?.rowVersion === undefined || snapshotOrPrev?.rowVersion === null)) {
+      const missingVerMsg = 'Cannot undo timer completion safely without row version metadata. Please refresh or apply the row_version migration.';
+      setToast({ message: missingVerMsg, type: 'error' });
+      return { ok: false, error: missingVerMsg };
+    }
     if (isTimerUndoStale(habit, currentRecord, snapshotOrPrev)) {
       const staleMsg = 'Check-in was modified after timer completed; leaving newer edit untouched.';
       setToast({ message: staleMsg, type: 'info' });
       return { ok: false, stale: true, error: staleMsg };
     }
 
-    const undoBody = buildTimerUndoRequest(habit, snapshotOrPrev, today);
     const restoreStatus = Boolean(undoBody.status);
     const restoreQty = habit.tracking_type === 'quantity' ? (Number(undoBody.quantity_completed) || 0) : 0;
-    const preUndoTracking = [...allTracking];
-    const preUndoStats = stats ? { ...stats } : null;
+    const preUndoRow = currentRecord ? { ...currentRecord } : null;
 
-    const nextTracking = allTracking.map(t =>
-      t.habit_id === habit.id && t.completion_date === today
-        ? { ...t, status: restoreStatus, quantity_completed: restoreQty }
-        : t
+    const nextTrackingOptimistic = patchSingleTrackingRow(
+      currentList,
+      habit.id,
+      targetDate,
+      { status: restoreStatus, quantity_completed: restoreQty },
+      { matchDate: true }
     );
-    setAllTracking(nextTracking);
+    setAllTracking((prev) =>
+      patchSingleTrackingRow(prev, habit.id, targetDate, { status: restoreStatus, quantity_completed: restoreQty }, { matchDate: true })
+    );
 
-    if (stats) {
-      const nextCompleted = Math.max(0, (stats.completedToday || 0) - 1);
-      const total = stats.totalHabits || habitsList.length || 1;
-      setStats({
-        ...stats,
-        completedToday: nextCompleted,
-        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
-        completionPercentage: calculateCappedPercent(nextCompleted, total),
+    const statusWasCompletedDelta = preUndoRow?.status === true && !restoreStatus ? -1 : 0;
+    if (statusWasCompletedDelta !== 0) {
+      setStats((prevStats) => {
+        if (!prevStats) return prevStats;
+        const nextCompleted = Math.max(0, (prevStats.completedToday || 0) + statusWasCompletedDelta);
+        const total = prevStats.totalHabits || habitsList.length || 1;
+        return {
+          ...prevStats,
+          completedToday: nextCompleted,
+          currentStreak: computeOptimisticStreak(currentList, nextTrackingOptimistic, prevStats, today),
+          completionPercentage: calculateCappedPercent(nextCompleted, total),
+        };
       });
     }
 
@@ -659,9 +681,32 @@ export default function Dashboard() {
       });
 
       if (!res.ok) {
-        setAllTracking(preUndoTracking);
-        if (preUndoStats) setStats(preUndoStats);
         const errJson = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          const serverRow = errJson.currentRecord || null;
+          setAllTracking((prev) => {
+            const nextList = serverRow
+              ? patchSingleTrackingRow(prev, habit.id, targetDate, serverRow, { matchDate: true })
+              : rollbackSingleTrackingRow(prev, habit.id, targetDate, null, { matchDate: true });
+            if (user?.id) saveCachedData(user.id, 'tracking', nextList);
+            return nextList;
+          });
+          if (serverRow && Boolean(serverRow.status) !== restoreStatus) {
+            window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
+          }
+          const conflictMsg = errJson.error || 'Check-in changed elsewhere; showing saved value.';
+          setToast({ message: conflictMsg, type: 'info' });
+          return { ok: false, conflict: true, currentRecord: serverRow, error: conflictMsg };
+        }
+        setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow, { matchDate: true }));
+        if (statusWasCompletedDelta !== 0) {
+          setStats((prevStats) => {
+            if (!prevStats) return prevStats;
+            const restoredCompleted = Math.min(prevStats.totalHabits || habitsList.length || 1, (prevStats.completedToday || 0) - statusWasCompletedDelta);
+            const total = prevStats.totalHabits || habitsList.length || 1;
+            return { ...prevStats, completedToday: restoredCompleted, completionPercentage: calculateCappedPercent(restoredCompleted, total) };
+          });
+        }
         const errMsg = errJson.error || 'Could not undo timer completion.';
         setToast({ message: errMsg, type: 'error' });
         return { ok: false, error: errMsg };
@@ -669,28 +714,31 @@ export default function Dashboard() {
 
       const saved = await res.json().catch(() => null);
       setAllTracking((prev) => {
-        const nextList = prev.map((t) =>
-          t.habit_id === habit.id && t.completion_date === today
-            ? {
-                ...t,
-                ...(saved && saved.habit_id ? saved : { status: restoreStatus, quantity_completed: restoreQty }),
-              }
-            : t
-        );
+        const patch = (saved && saved.habit_id)
+          ? saved
+          : { status: restoreStatus, quantity_completed: restoreQty };
+        const nextList = patchSingleTrackingRow(prev, habit.id, targetDate, patch, { matchDate: true });
         if (user?.id) saveCachedData(user.id, 'tracking', nextList);
         return nextList;
       });
       window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
       if (!restoreStatus) {
         window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
-          detail: { targetType: 'habit', entityId: habit.id, date: undoBody.completion_date || today },
+          detail: { targetType: 'habit', entityId: habit.id, date: targetDate },
         }));
       }
       setToast({ message: `Reverted "${habit.habit_name}".`, type: 'info' });
       return { ok: true, saved };
     } catch (err) {
-      setAllTracking(preUndoTracking);
-      if (preUndoStats) setStats(preUndoStats);
+      setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow, { matchDate: true }));
+      if (statusWasCompletedDelta !== 0) {
+        setStats((prevStats) => {
+          if (!prevStats) return prevStats;
+          const restoredCompleted = Math.min(prevStats.totalHabits || habitsList.length || 1, (prevStats.completedToday || 0) - statusWasCompletedDelta);
+          const total = prevStats.totalHabits || habitsList.length || 1;
+          return { ...prevStats, completedToday: restoredCompleted, completionPercentage: calculateCappedPercent(restoredCompleted, total) };
+        });
+      }
       console.warn('[Dashboard] Undo error:', err);
       setToast({ message: 'Failed to undo timer completion. Restored current state.', type: 'error' });
       return { ok: false, error: err?.message || 'Network error' };
