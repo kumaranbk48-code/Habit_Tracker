@@ -212,6 +212,7 @@ export default async function handler(req, res) {
             ? countHabitEligibleDaysInRange(h, startDate, effectiveEnd, {
                 timeZone,
                 includePaused: false,
+                todayYMD: today,
               })
             : 0;
           const rate = calculateCappedPercent(completions, expectedDays);

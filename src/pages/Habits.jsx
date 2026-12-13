@@ -571,7 +571,7 @@ export default function Habits() {
     }
     setTracking(updatedTracking);
 
-    const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, archivedHabits });
+    const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, todayYMD: today, archivedHabits });
 
     if (newStatus) {
       if (achievedPerfect) {
@@ -685,7 +685,7 @@ export default function Habits() {
 
     const wasComplete = existing?.status === true;
     if (!wasComplete && newStatus) {
-      const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, archivedHabits });
+      const { isPerfectDay: achievedPerfect } = computeHabitProgressSummary(habits, updatedTracking, { today, todayYMD: today, archivedHabits });
       if (achievedPerfect) {
         firePerfectDay();
       } else {
@@ -951,7 +951,7 @@ export default function Habits() {
     percent: progressPercent,
     isPerfectDay: perfectDay,
     hasZeroActive,
-  } = computeHabitProgressSummary(habits, tracking, { today, archivedHabits });
+  } = computeHabitProgressSummary(habits, tracking, { today, todayYMD: today, archivedHabits });
   const categories = ['Health', 'Fitness', 'Learning', 'Productivity', 'Mindfulness', 'Other'];
   const frequencies = ['Daily', 'Weekly', 'Monthly'];
 

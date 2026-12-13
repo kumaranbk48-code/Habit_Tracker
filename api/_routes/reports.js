@@ -142,6 +142,7 @@ export default async function handler(req, res) {
               timeZone,
               includePaused: false,
               respectSchedule: true,
+              todayYMD: today,
             })
           : 0;
         return {
@@ -172,6 +173,7 @@ export default async function handler(req, res) {
       const dayStats = computeDayHabitStats(habits || [], rowsByDate.get(dStr) || [], dStr, {
         timeZone,
         includePaused: false,
+        todayYMD: today,
       });
       const count = dayStats.completed;
       const effectiveDayTotal = dayStats.possible;

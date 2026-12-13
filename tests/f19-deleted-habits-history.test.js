@@ -203,26 +203,26 @@ test('F19 required same-day + next-day test: 3 live + 1 deleted today (1 live + 
     await dashboardHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, dashRes);
     assert.equal(dashRes.statusCode, 200);
     assert.equal(dashRes.body.completedToday, 2, 'Dashboard API completedToday must count deleted-today habit completion');
-    assert.equal(dashRes.body.totalHabits, 4, 'Dashboard API totalHabits must include habit deleted today');
-    assert.equal(dashRes.body.completionPercentage, 50);
+    assert.equal(dashRes.body.totalHabits, 3, 'FIX 3: Dashboard API totalHabits excludes habit deleted today so today ring can reach 100%');
+    assert.equal(dashRes.body.completionPercentage, 67);
     assert.equal(dashRes.body.currentStreak, 2, 'Streak preserves deleted habit tick from Dec 5 + Dec 6');
     const dec6Week = dashRes.body.weeklyData.find((d) => d.date === '2026-12-06');
-    assert.deepEqual(dec6Week, { date: '2026-12-06', completed: 2, total: 4 });
+    assert.deepEqual(dec6Week, { date: '2026-12-06', completed: 2, total: 3 });
     xpSameDay = calculateXP(dashRes.body);
     assert.ok(xpSameDay >= 30, 'XP must count all 3 completions including deleted habit ticks');
 
-    // 2. Dashboard tile & ring client helper (uses same shared helper as Dashboard.jsx)
-    const dashUiToday = habitEligibility.computeDayHabitStats(habits, tracking, '2026-12-06', { timeZone: 'UTC' });
+    // 2. Dashboard tile & ring client helper (uses same shared helper as Dashboard.jsx, with todayYMD)
+    const dashUiToday = habitEligibility.computeDayHabitStats(habits, tracking, '2026-12-06', { timeZone: 'UTC', todayYMD: '2026-12-06' });
     assert.equal(dashUiToday.completed, 2);
-    assert.equal(dashUiToday.possible, 4);
-    assert.equal(dashUiToday.percent, 50);
+    assert.equal(dashUiToday.possible, 3);
+    assert.equal(dashUiToday.percent, 67);
 
-    // 3. Habits page banner (only 3 live active cards, but today progress is 2 of 4 = 50%)
+    // 3. Habits page banner (only 3 live active cards, and today possible excludes habit deleted today)
     const habitsBanner = computeHabitProgressSummary(habits, tracking, { today: '2026-12-06', timeZone: 'UTC' });
     assert.equal(habitsBanner.activeHabits.length, 3, 'Live active list excludes archived habit');
     assert.equal(habitsBanner.completedCount, 2);
-    assert.equal(habitsBanner.possibleCount, 4);
-    assert.equal(habitsBanner.percent, 50);
+    assert.equal(habitsBanner.possibleCount, 3);
+    assert.equal(habitsBanner.percent, 67);
 
     // 4. Calendar day + Monthly analytics (archive date Dec 6 inclusive even if not completed)
     const calMonth = calculateMonthlyAnalytics(habits, tracking, 2026, 11, '2026-12-06');
@@ -242,18 +242,18 @@ test('F19 required same-day + next-day test: 3 live + 1 deleted today (1 live + 
       assert.equal(repRes.statusCode, 200);
       const dec6Rep = repRes.body.dailyBreakdown.find((d) => d.date === '2026-12-06');
       assert.equal(dec6Rep.completed, 2, `Reports ${type} completed today must be 2`);
-      assert.equal(dec6Rep.possible, 4, `Reports ${type} possible today must be 4`);
-      assert.equal(dec6Rep.rate, 50, `Reports ${type} rate today must be 50%`);
+      assert.equal(dec6Rep.possible, 3, `Reports ${type} possible today excludes habit deleted today`);
+      assert.equal(dec6Rep.rate, 67, `Reports ${type} rate today must be 67%`);
     }
 
     // 6. Heatmap API + Heatmap tooltip helper
     const heatRes = createMockRes();
     await heatmapHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, heatRes);
     assert.equal(heatRes.statusCode, 200);
-    assert.equal(heatRes.body.totalHabits, 4);
-    assert.deepEqual(heatRes.body.data['2026-12-06'], { completed: 2, total: 4 });
+    assert.equal(heatRes.body.totalHabits, 3);
+    assert.deepEqual(heatRes.body.data['2026-12-06'], { completed: 2, total: 3 });
     const tooltip = habitEligibility.computeHeatmapCellStats(heatRes.body.data['2026-12-06'], heatRes.body.totalHabits);
-    assert.deepEqual(tooltip, { completed: 2, total: 4, pct: 50 });
+    assert.deepEqual(tooltip, { completed: 2, total: 3, pct: 67 });
 
     // Confirm Dashboard.jsx, Habits.jsx, and HabitHeatmap.jsx use the shared logic
     const dashCode = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'Dashboard.jsx'), 'utf8');

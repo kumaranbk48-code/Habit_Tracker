@@ -40,11 +40,13 @@ function computePerfectDayCountFromIndex(validHabits, rowsByDate, timeZone = 'UT
     return 0;
   }
   const includePaused = options?.includePaused ?? false;
+  const todayYMD = options?.todayYMD ?? getDateInTimeZone(new Date(), timeZone);
   let perfectDayCount = 0;
   for (const [date, rows] of rowsByDate.entries()) {
     const dayStats = computeDayHabitStats(validHabits, rows, date, {
       timeZone,
       includePaused,
+      todayYMD,
     });
     if (dayStats.isPerfectDay) {
       perfectDayCount += 1;
@@ -161,6 +163,7 @@ export default async function handler(req, res) {
     const todayStats = computeDayHabitStats(allHabits, rowsByDate.get(today) || [], today, {
       timeZone,
       includePaused: false,
+      todayYMD: today,
     });
     const totalHabits = todayStats.possible;
     const completedToday = todayStats.completed;
@@ -191,7 +194,7 @@ export default async function handler(req, res) {
 
     // ── Perfect days count (for XP bonus) ────────────────────────────────
     // Judge each historical day against habits that existed on that date (created <= d & not archived <= d)
-    const perfectDayCount = computePerfectDayCountFromIndex(allHabits, rowsByDate, timeZone);
+    const perfectDayCount = computePerfectDayCountFromIndex(allHabits, rowsByDate, timeZone, { todayYMD: today });
 
     // ── Goals ─────────────────────────────────────────────────────────────
     const goals = goalsRes.data || [];
@@ -206,6 +209,7 @@ export default async function handler(req, res) {
       const dayStats = computeDayHabitStats(allHabits, rowsByDate.get(d) || [], d, {
         timeZone,
         includePaused: false,
+        todayYMD: today,
       });
       last7.push({ date: d, completed: dayStats.completed, total: dayStats.possible });
     }

@@ -239,6 +239,8 @@ export function isHabitEligibleOnDate(habit, dateStr, options = {}) {
 
 export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, options = {}) {
   if (!habit || !startDateStr || !endDateStr || startDateStr > endDateStr) return 0;
+  const { timeZone = null, todayYMD = null } = options || {};
+  const archivedDate = todayYMD ? getHabitArchivedDateStr(habit, { timeZone }) : null;
   const [sy, sm, sd] = startDateStr.split('-').map(Number);
   const [ey, em, ed] = endDateStr.split('-').map(Number);
   const startMs = Date.UTC(sy, (sm || 1) - 1, sd || 1);
@@ -247,6 +249,9 @@ export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, o
   for (let ts = startMs; ts <= endMs; ts += 86400000) {
     const dt = new Date(ts);
     const dStr = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    if (todayYMD && dStr === todayYMD && archivedDate === todayYMD) {
+      continue;
+    }
     if (isHabitEligibleOnDate(habit, dStr, options)) {
       count += 1;
     }
@@ -262,17 +267,25 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
     respectSchedule = true,
     matchRowsWithoutDate = false,
     activeSeasonHabitIds = null,
+    todayYMD = null,
   } = options || {};
 
-  const eligibleHabits = (habits || []).filter((h) =>
-    isHabitEligibleOnDate(h, dateStr, {
+  const isEvaluatingToday = Boolean(todayYMD) && dateStr === todayYMD;
+  const eligibleHabits = (habits || []).filter((h) => {
+    if (!isHabitEligibleOnDate(h, dateStr, {
       timeZone,
       defaultCreatedToday,
       includePaused,
       respectSchedule,
       activeSeasonHabitIds,
-    })
-  );
+    })) {
+      return false;
+    }
+    if (isEvaluatingToday && getHabitArchivedDateStr(h, { timeZone }) === todayYMD) {
+      return false;
+    }
+    return true;
+  });
   const possible = eligibleHabits.length;
 
   const eligibleHabitIds = new Set();
@@ -462,6 +475,7 @@ export function computeWeeklyCompletionSummary(
       timeZone,
       includePaused: false,
       activeSeasonHabitIds,
+      todayYMD,
     });
     done += dayStats.completed;
     possible += dayStats.possible;
@@ -479,6 +493,7 @@ export function computeWeeklyCompletionSummary(
       timeZone,
       includePaused: false,
       activeSeasonHabitIds,
+      todayYMD,
     });
     prevDone += dayStats.completed;
     prevPossible += dayStats.possible;

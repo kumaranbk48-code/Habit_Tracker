@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { calculateMonthlyAnalytics, getHabitStartDateStr } from '../lib/calendarLogic';
-import { isHabitEligibleOnDate } from '../lib/habitEligibility';
+import { isHabitEligibleOnDate, computeDayHabitStats } from '../lib/habitEligibility';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { fetchSharedJson } from '../lib/sharedDataStore';
 import { useAppStats } from '../contexts/AppStatsContext';
@@ -135,20 +135,30 @@ export default function CalendarPage() {
     return map;
   }, [trackingLogs]);
 
-  // Habits scheduled on selected day (never display habits before creation, while paused, or after archive date)
-  const habitsOnSelectedDay = useMemo(() => {
-    return habits.filter((h) =>
-      isHabitEligibleOnDate(h, selectedDayStr, {
-        defaultCreatedToday: true,
-        includePaused: false,
-        respectSchedule: true,
-      })
-    );
-  }, [habits, selectedDayStr]);
+  const selectedDayStats = useMemo(() => {
+    return computeDayHabitStats(habits, trackingLogs, selectedDayStr, {
+      defaultCreatedToday: true,
+      includePaused: false,
+      respectSchedule: true,
+      todayYMD: todayStr,
+    });
+  }, [habits, trackingLogs, selectedDayStr, todayStr]);
 
-  const completedOnSelectedDayCount = useMemo(() => {
-    return habitsOnSelectedDay.filter(h => trackingMap.get(`${h.id}_${selectedDayStr}`) === true).length;
-  }, [habitsOnSelectedDay, trackingMap, selectedDayStr]);
+  // Habits scheduled on selected day (never display habits before creation, while paused on today+, or deleted today/post-archive)
+  const habitsOnSelectedDay = useMemo(() => {
+    if (selectedDayStr > todayStr) {
+      return habits.filter((h) =>
+        isHabitEligibleOnDate(h, selectedDayStr, {
+          defaultCreatedToday: true,
+          includePaused: false,
+          respectSchedule: true,
+        })
+      );
+    }
+    return selectedDayStats.eligibleHabits;
+  }, [habits, selectedDayStr, todayStr, selectedDayStats]);
+
+  const completedOnSelectedDayCount = selectedDayStats.completed;
 
   const isSelectedFuture = selectedDayStr > todayStr;
   const isSelectedToday = selectedDayStr === todayStr;

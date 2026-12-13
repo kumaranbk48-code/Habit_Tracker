@@ -833,7 +833,7 @@ export default function Dashboard() {
     allHabitsList.length > 0 ? allHabitsList : habitsList,
     allTracking,
     today,
-    { activeSeasonHabitIds: activeSeasonSet }
+    { activeSeasonHabitIds: activeSeasonSet, todayYMD: today }
   );
   const doneTodayCount       = todayStatsSummary.completed;
   const possibleTodayCount   = todayStatsSummary.possible;

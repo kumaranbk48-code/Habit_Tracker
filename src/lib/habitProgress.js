@@ -45,10 +45,12 @@ export function computeHabitProgressSummary(habits = [], tracking = [], optionsO
   const pausedHabits = nonArchived.filter((h) => isHabitPaused(h));
 
   const todayStr = options.today || formatLocalDateYMD();
+  const todayYMD = options.todayYMD ?? todayStr;
   const dayStats = computeDayHabitStats(allHabits, tracking, todayStr, {
     timeZone: options.timeZone ?? null,
     matchRowsWithoutDate: true,
     includePaused: false,
+    todayYMD,
   });
 
   const activeCount = activeHabits.length;

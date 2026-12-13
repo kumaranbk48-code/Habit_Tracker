@@ -3,7 +3,7 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { isHabitEligibleOnDate, computeDayHabitStats } from '../../src/lib/habitEligibility.js';
+import { computeDayHabitStats } from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -36,9 +36,11 @@ export default async function handler(req, res) {
     }
 
     const allHabits = habits || [];
-    const totalHabits = allHabits.filter((h) =>
-      isHabitEligibleOnDate(h, today, { timeZone, includePaused: false })
-    ).length;
+    const totalHabits = computeDayHabitStats(allHabits, [], today, {
+      timeZone,
+      includePaused: false,
+      todayYMD: today,
+    }).possible;
     // Keep all habitIds (including archived) so past completions stay rendered on the yearly heatmap
     const habitIds = allHabits.map((h) => h.id);
 
@@ -82,6 +84,7 @@ export default async function handler(req, res) {
       const dayStats = computeDayHabitStats(allHabits, rows, date, {
         timeZone,
         includePaused: false,
+        todayYMD: today,
       });
       if (dayStats.completed > 0) {
         byDate[date] = { completed: dayStats.completed, total: dayStats.possible };
