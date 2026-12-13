@@ -242,7 +242,7 @@ export default function Reports() {
       await exportUnicodeReportToPdf({
         reportType,
         data,
-        createDoc: () => new jsPDF(),
+        createDoc: (opts) => new jsPDF({ compress: true, ...(opts || {}) }),
         autoTableImpl: autoTable,
       });
     } catch (err) {

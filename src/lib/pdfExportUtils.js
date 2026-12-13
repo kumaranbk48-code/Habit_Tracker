@@ -1,4 +1,4 @@
-const UNICODE_FONT_FAMILY =
+export const UNICODE_FONT_FAMILY =
   'system-ui, -apple-system, "Segoe UI", "Nirmala UI", "Noto Sans Devanagari", "Noto Sans Tamil", "Noto Sans", Roboto, Arial, sans-serif';
 
 export function sanitizePdfPlainText(value) {
@@ -108,7 +108,7 @@ export async function exportUnicodeReportToPdf({
     sanitizePdfPlainText(g.status || ''),
   ]);
 
-  const doc = createDoc();
+  const doc = createDoc({ compress: true });
   const pageWidthMm = doc.internal?.pageSize?.getWidth?.() || 210;
   const pageHeightMm = doc.internal?.pageSize?.getHeight?.() || 297;
 
@@ -292,8 +292,9 @@ export async function exportUnicodeReportToPdf({
   pages.forEach((pageCanvas, idx) => {
     if (idx > 0) doc.addPage();
     const imgData = pageCanvas.toDataURL('image/png');
-    doc.addImage(imgData, 'PNG', 0, 0, pageWidthMm, pageHeightMm);
+    doc.addImage(imgData, 'PNG', 0, 0, pageWidthMm, pageHeightMm, undefined, 'SLOW');
   });
 
   doc.save(`habiz-report-${reportType}-${data.fromDate}.pdf`);
+  return doc;
 }
