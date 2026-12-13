@@ -38,7 +38,7 @@ export function computeGoalProgress(goal, milestones = []) {
       const isCompleted = milestonesReached && numericReached;
       const pct = isCompleted
         ? 100
-        : Math.min(99, Math.min(numericPct ?? 0, milestonesPct));
+        : Math.min(99, numericPct ?? 0);
       const status = isCompleted
         ? 'Completed'
         : (done > 0 || (numericPct ?? 0) > 0 || milestonesReached || numericReached || goal?.status === 'In Progress')

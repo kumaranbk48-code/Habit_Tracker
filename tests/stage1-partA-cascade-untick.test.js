@@ -543,7 +543,9 @@ test('Part A & A-EXTRA offline cache helpers cascade children on completion and 
   cachedG = await getCachedData('u1', 'goals');
   cachedM = await getCachedData('u1', 'milestones');
   assert.equal(cachedG[0].status, 'In Progress');
-  assert.equal(computeGoalProgress(cachedG[0], cachedM).pct, 75);
+  const untickedProg = computeGoalProgress(cachedG[0], cachedM);
+  assert.equal(untickedProg.milestonesPct, 75);
+  assert.equal(untickedProg.pct, 99);
 
   // Tick last milestone back -> Completed 100%
   await updateCachedMilestoneDone('u1', 'cm2', true, 'g-cache');
