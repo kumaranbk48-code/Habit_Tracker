@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import { calculateXP, checkNewBadges, getLevelInfo, calculateCategoryStreaks } from '../hooks/useGamification';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { fetchSharedJson } from '../lib/sharedDataStore';
+import { formatProfileDaysActiveLabel } from '../lib/readoutLabels';
 import { useAppStats } from '../contexts/AppStatsContext';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import {
@@ -680,7 +681,7 @@ export default function Profile() {
               {dashStats ? (
                 <>
                   <span className="px-3 py-1 rounded-full bg-black/50 backdrop-blur-md border border-white/10">
-                    🔥 {streak} Days Active
+                    🔥 {formatProfileDaysActiveLabel(dashStats)}
                   </span>
                   <span className="px-3 py-1 rounded-full bg-black/50 backdrop-blur-md border border-white/10">
                     ✅ {totalCompletions} Completed

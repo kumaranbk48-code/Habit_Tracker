@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { BADGES, TIERS } from '../hooks/useGamification';
 import { Lock, Award, Sparkles, CheckCircle2, Star, Flame, Trophy } from 'lucide-react';
 import HorizontalPillBar from './HorizontalPillBar';
+import { formatCategoryStreakLabel } from '../lib/readoutLabels';
 
 const CATEGORY_ORDER = ['General', 'Daily', 'Weekly', 'Monthly'];
 const CATEGORY_META = {
@@ -236,13 +237,13 @@ export default function BadgeGrid({
 
           return (
             <div key={cat} className="space-y-3.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-base">{meta.emoji}</span>
                   <h3 className="text-xs font-bold text-white uppercase tracking-wider">{meta.label}</h3>
                   {streakVal > 0 && (
                     <span className="text-[10px] font-semibold text-amber-300 bg-amber-950/60 border border-amber-500/30 px-2 py-0.2 rounded-full">
-                      🔥 {streakVal}d streak
+                      🔥 {formatCategoryStreakLabel(cat, streakVal)}
                     </span>
                   )}
                 </div>
