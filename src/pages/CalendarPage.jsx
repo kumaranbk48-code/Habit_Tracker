@@ -89,15 +89,15 @@ export default function CalendarPage() {
     setViewDate(prev => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
   };
 
-  // Monthly Analytics Calculations
+  // Monthly Analytics Calculations using the exact same shared eligibility rules as Calendar Day & Reports
   const analytics = useMemo(() => {
-    const activeHabits = habits.filter(h => !h.is_archived);
     return calculateMonthlyAnalytics(
-      activeHabits,
+      habits,
       trackingLogs,
       viewDate.getFullYear(),
       viewDate.getMonth(),
-      todayStr
+      todayStr,
+      { defaultCreatedToday: false }
     );
   }, [habits, trackingLogs, viewDate, todayStr]);
 
@@ -138,19 +138,19 @@ export default function CalendarPage() {
 
   const selectedDayStats = useMemo(() => {
     return computeDayHabitStats(habits, trackingLogs, selectedDayStr, {
-      defaultCreatedToday: true,
+      defaultCreatedToday: false,
       includePaused: false,
       respectSchedule: true,
       todayYMD: todayStr,
     });
   }, [habits, trackingLogs, selectedDayStr, todayStr]);
 
-  // Habits scheduled on selected day (never display habits before creation, while paused on today+, or deleted today/post-archive)
+  // Habits scheduled on selected day (matching Calendar month & Reports date bounds)
   const habitsOnSelectedDay = useMemo(() => {
     if (selectedDayStr > todayStr) {
       return habits.filter((h) =>
         isHabitEligibleOnDate(h, selectedDayStr, {
-          defaultCreatedToday: true,
+          defaultCreatedToday: false,
           includePaused: false,
           respectSchedule: true,
         })

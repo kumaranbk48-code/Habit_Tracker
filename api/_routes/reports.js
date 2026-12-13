@@ -6,13 +6,13 @@ import { fetchAllSupabaseRows } from './paginate-query.js';
 import {
   computeDayHabitStats,
   calculateCappedPercent,
-  countHabitEligibleDaysInRange,
   getHabitCreatedDateStr,
   isHabitWithinDateBounds,
   matchesHabitScheduleOnDate,
+  toHabitDateYMD,
 } from '../../src/lib/habitEligibility.js';
 
-export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) {
+export function computeEffectiveReportWindow({ fromDate, toDate, today }) {
   let effectiveFrom = fromDate;
   let effectiveTo = toDate;
 
@@ -22,21 +22,40 @@ export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) 
     effectiveTo = temp;
   }
 
-  // FIX 8 + F3: Current month and custom ranges include only days up to and including today; past months keep full month
-  if ((type === 'monthly' || type === 'custom') && today && effectiveFrom) {
-    if (effectiveFrom > today) {
-      return { fromDate: effectiveFrom, toDate: null, daysCount: 0 };
-    }
-    if (effectiveTo && effectiveTo > today) {
-      effectiveTo = today;
-    }
+  const requestedFrom = effectiveFrom;
+  const requestedTo = effectiveTo;
+
+  // Never include future days in measured results, and never return a reversed range (fromDate > toDate)
+  if (today && effectiveFrom && effectiveFrom > today) {
+    return {
+      requestedFrom,
+      requestedTo,
+      fromDate: requestedFrom,
+      toDate: requestedTo,
+      measuredFrom: null,
+      measuredTo: null,
+      daysCount: 0,
+      isFutureRange: true,
+    };
+  }
+  if (today && effectiveTo && effectiveTo > today) {
+    effectiveTo = today;
   }
 
   const fromDateObj = new Date(effectiveFrom + 'T00:00:00');
   const toDateObj = new Date(effectiveTo + 'T00:00:00');
   const diffMs = toDateObj - fromDateObj;
   const daysCount = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)) + 1);
-  return { fromDate: effectiveFrom, toDate: effectiveTo, daysCount };
+  return {
+    requestedFrom,
+    requestedTo,
+    fromDate: effectiveFrom,
+    toDate: effectiveTo,
+    measuredFrom: effectiveFrom,
+    measuredTo: effectiveTo,
+    daysCount,
+    isFutureRange: false,
+  };
 }
 
 export default async function handler(req, res) {
@@ -86,8 +105,31 @@ export default async function handler(req, res) {
 
     const windowInfo = computeEffectiveReportWindow({ type, fromDate, toDate, today });
     fromDate = windowInfo.fromDate;
-    toDate = windowInfo.toDate || today;
+    toDate = windowInfo.toDate || windowInfo.requestedTo || today;
     const daysCount = windowInfo.daysCount;
+    const isFutureRange = Boolean(windowInfo.isFutureRange || daysCount <= 0);
+
+    if (isFutureRange) {
+      return res.status(200).json({
+        type,
+        fromDate,
+        toDate,
+        requestedFrom: windowInfo.requestedFrom,
+        requestedTo: windowInfo.requestedTo,
+        measuredFrom: null,
+        measuredTo: null,
+        daysCount: 0,
+        isFutureRange: true,
+        habits: [],
+        habitStats: [],
+        habitBreakdown: [],
+        dailyBreakdown: [],
+        goals: [],
+        totalCompletions: 0,
+        totalPossible: 0,
+        completionRate: 0,
+      });
+    }
 
     const { data: habits, error: habitsErr } = await fetchAllSupabaseRows(() =>
       supabase.from('habits').select('*').eq('user_id', user_id).order('id', { ascending: true })
@@ -126,48 +168,20 @@ export default async function handler(req, res) {
         status: h.status || 'active',
         archived_at: h.archived_at || null,
         count: 0,
-        _habit: h,
+        eligibleDays: 0,
       };
-    }
-    for (const t of tracking) {
-      const entry = habitStats[t.habit_id];
-      if (!entry) continue;
-      if (!isHabitWithinDateBounds(entry._habit, t.completion_date, { timeZone })) continue;
-      if (!matchesHabitScheduleOnDate(entry._habit, t.completion_date)) continue;
-      entry.count++;
     }
 
     const unarchivedHabits = habitsInPeriod.filter(h => !h.archived_at);
 
-    // Keep non-archived habits created on or before period end + archived habits active/completed in this period
-    const habitStatsList = Object.values(habitStats)
-      .filter(h => !h.archived_at || h.count > 0)
-      .map(({ _habit, ...rest }) => {
-        const eligibleDays = daysCount > 0
-          ? countHabitEligibleDaysInRange(_habit, fromDate, toDate, {
-              timeZone,
-              includePaused: true,
-              respectSchedule: true,
-            })
-          : 0;
-        return {
-          ...rest,
-          eligibleDays,
-          rate: calculateCappedPercent(rest.count, eligibleDays),
-        };
-      })
-      .sort((a, b) => {
-        const diff = (Number(b.count) || 0) - (Number(a.count) || 0);
-        if (diff !== 0) return diff;
-        return String(a.name || '').localeCompare(String(b.name || ''));
-      });
-
-    const habitBreakdown = habitStatsList.filter((h) => (Number(h.count) || 0) > 0);
-
-    // Build daily breakdown timeline using shared per-day eligibility helper
+    // Index valid completion logs by date
     const rowsByDate = new Map();
     for (const t of tracking) {
       if (!t?.completion_date) continue;
+      const entryHabit = (habits || []).find((h) => h.id === t.habit_id);
+      if (!entryHabit) continue;
+      if (!isHabitWithinDateBounds(entryHabit, t.completion_date, { timeZone })) continue;
+      if (!matchesHabitScheduleOnDate(entryHabit, t.completion_date)) continue;
       let list = rowsByDate.get(t.completion_date);
       if (!list) {
         list = [];
@@ -176,6 +190,7 @@ export default async function handler(req, res) {
       list.push(t);
     }
 
+    // Drive BOTH dailyBreakdown/totals AND per-habit counts/eligibleDays from one single pass of computeDayHabitStats
     const dailyBreakdown = [];
     let totalPossible = 0;
     let totalValidCompletions = 0;
@@ -185,12 +200,23 @@ export default async function handler(req, res) {
       const dayStats = computeDayHabitStats(habits || [], rowsByDate.get(dStr) || [], dStr, {
         timeZone,
         includePaused: false,
+        respectSchedule: true,
         todayYMD: today,
       });
       const count = dayStats.completed;
       const effectiveDayTotal = dayStats.possible;
       totalPossible += effectiveDayTotal;
       totalValidCompletions += count;
+
+      for (const h of dayStats.eligibleHabits) {
+        const entry = habitStats[h.id];
+        if (!entry) continue;
+        entry.eligibleDays += 1;
+        if (dayStats.completedHabitIds.has(h.id)) {
+          entry.count += 1;
+        }
+      }
+
       const rate = calculateCappedPercent(count, effectiveDayTotal);
       const [yr, mo, da] = dStr.split('-').map(Number);
       const curDateUtc = new Date(Date.UTC(yr, mo - 1, da));
@@ -206,10 +232,34 @@ export default async function handler(req, res) {
       });
     }
 
+    const habitStatsList = Object.values(habitStats)
+      .filter((h) => !h.archived_at || h.eligibleDays > 0 || h.count > 0)
+      .map((rest) => ({
+        ...rest,
+        rate: calculateCappedPercent(rest.count, rest.eligibleDays),
+      }))
+      .sort((a, b) => {
+        const diff = (Number(b.count) || 0) - (Number(a.count) || 0);
+        if (diff !== 0) return diff;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+
+    const habitBreakdown = habitStatsList.filter((h) => (Number(h.count) || 0) > 0);
+
     const { data: goals, error: goalsErr } = await fetchAllSupabaseRows(() =>
       supabase.from('goals').select('*').eq('user_id', user_id).order('id', { ascending: true })
     );
     if (goalsErr) throw goalsErr;
+
+    // Exclude goals created AFTER the report window ended (don't back-project future goals into historical reports)
+    const goalsInPeriod = (goals || []).filter((g) => {
+      if (!g) return false;
+      const createdDate = g.created_at
+        ? toHabitDateYMD(g.created_at, timeZone)
+        : (g.start_date ? toHabitDateYMD(g.start_date, timeZone) : null);
+      if (createdDate && toDate && createdDate > toDate) return false;
+      return true;
+    });
 
     const completionRate = calculateCappedPercent(totalValidCompletions, totalPossible);
 
@@ -217,12 +267,17 @@ export default async function handler(req, res) {
       type,
       fromDate,
       toDate,
+      requestedFrom: windowInfo.requestedFrom,
+      requestedTo: windowInfo.requestedTo,
+      measuredFrom: windowInfo.measuredFrom,
+      measuredTo: windowInfo.measuredTo,
       daysCount,
+      isFutureRange: false,
       habits: unarchivedHabits,
       habitStats: habitStatsList,
       habitBreakdown,
       dailyBreakdown,
-      goals: goals || [],
+      goals: goalsInPeriod,
       totalCompletions: totalValidCompletions,
       totalPossible,
       completionRate,

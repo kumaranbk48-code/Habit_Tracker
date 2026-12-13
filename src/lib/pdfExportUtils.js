@@ -80,6 +80,9 @@ export async function exportUnicodeReportToPdf({
   createCanvas = () => document.createElement('canvas'),
 } = {}) {
   if (!data) return;
+  if (data.isFutureRange || (data.fromDate && data.toDate && String(data.fromDate) > String(data.toDate))) {
+    throw new Error('Cannot export a future-only or reversed date range to PDF.');
+  }
 
   const headerCopy = formatReportPdfHeaderCopy({
     reportType,
@@ -128,7 +131,7 @@ export async function exportUnicodeReportToPdf({
       });
       autoTableImpl(doc, {
         startY: (doc.lastAutoTable?.finalY ?? 46) + 10,
-        head: [['Goal', 'Target Date', 'Status']],
+        head: [['Goal', 'Target Date', 'Current Status']],
         body: goalRows,
         headStyles: { fillColor: [23, 130, 116] },
       });
@@ -281,7 +284,7 @@ export async function exportUnicodeReportToPdf({
 
   drawTable(
     'Goals Summary',
-    ['Goal', 'Target Date', 'Status'],
+    ['Goal', 'Target Date', 'Current Status'],
     goalRows,
     [0.56, 0.22, 0.22]
   );

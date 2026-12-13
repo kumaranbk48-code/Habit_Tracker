@@ -209,21 +209,29 @@ export default function Reports() {
         setMonthOffset(prev => prev + 1);
       }
     } else {
+      if (customEnd >= todayYMD) return;
       clearReportForChange();
       const s = new Date(customStart + 'T00:00:00');
       const e = new Date(customEnd + 'T00:00:00');
       s.setDate(s.getDate() + 7);
       e.setDate(e.getDate() + 7);
-      setCustomStart(formatLocalYMD(s));
-      setCustomEnd(formatLocalYMD(e));
+      const nextStartStr = formatLocalYMD(s);
+      const nextEndStr = formatLocalYMD(e);
+      setCustomStart(nextStartStr > todayYMD ? todayYMD : nextStartStr);
+      setCustomEnd(nextEndStr > todayYMD ? todayYMD : nextEndStr);
     }
   };
 
-  const isNextDisabled = reportType === 'weekly' ? weekOffset >= 0 : reportType === 'monthly' ? monthOffset >= 0 : false;
+  const isNextDisabled = reportType === 'weekly'
+    ? weekOffset >= 0
+    : reportType === 'monthly'
+    ? monthOffset >= 0
+    : customEnd >= todayYMD;
 
   // PDF Export (canvas-backed Unicode rendering; lazy-load jspdf + autotable only when clicked)
+  const isExportDisabled = !data || pdfLoading || Boolean(data.isFutureRange) || (data.daysCount ?? 0) <= 0;
   const exportPDF = async () => {
-    if (!data || pdfLoading) return;
+    if (isExportDisabled) return;
     setPdfLoading(true);
     try {
       const [{ jsPDF }, autoTableMod] = await Promise.all([
@@ -541,9 +549,9 @@ export default function Reports() {
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={exportPDF}
-            disabled={!data || pdfLoading}
+            disabled={isExportDisabled}
             className="inline-flex items-center gap-1.5 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 border border-white/[0.08] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-            title="Download PDF Summary"
+            title={data?.isFutureRange ? 'Future range has no measured activity to export' : 'Download PDF Summary'}
           >
             {pdfLoading ? (
               <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -573,6 +581,14 @@ export default function Reports() {
         <HabizLoader size="lg" text="Loading reports & analytics..." />
       ) : (
         <div className="space-y-6">
+          {data?.isFutureRange && (
+            <div className="flex items-center gap-3 p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl text-xs text-amber-200">
+              <Clock size={16} className="text-amber-400 flex-shrink-0" />
+              <span>
+                The selected range ({data.fromDate} to {data.toDate}) is in the future and has no measured activity yet. Choose dates up to today to view metrics or export a PDF.
+              </span>
+            </div>
+          )}
           {/* ── Top Hero: Habit Completion Rate Panel ── */}
           <div className="habiz-panel p-4 sm:p-6 rounded-3xl relative overflow-hidden">
             <div className="absolute top-0 right-10 w-80 h-80 bg-teal-500/5 rounded-full blur-3xl pointer-events-none" />
@@ -711,7 +727,7 @@ export default function Reports() {
                 </Suspense>
               ) : (
                 <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
-                  No completions this week yet
+                  No completions in this period.
                 </div>
               )}
             </div>
@@ -727,7 +743,7 @@ export default function Reports() {
                 </Suspense>
               ) : (
                 <div className="h-60 flex items-center justify-center text-slate-400 text-xs text-center px-4">
-                  No completions this week yet
+                  No completions in this period.
                 </div>
               )}
             </div>
@@ -750,7 +766,7 @@ export default function Reports() {
                   <tr>
                     <th className="px-6 py-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Goal</th>
                     <th className="px-6 py-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Target Date</th>
-                    <th className="px-6 py-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Status</th>
+                    <th className="px-6 py-3 text-xs font-semibold text-slate-400 uppercase tracking-wider">Current Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.04]">

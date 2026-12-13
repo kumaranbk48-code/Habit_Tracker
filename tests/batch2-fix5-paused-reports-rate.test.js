@@ -100,7 +100,7 @@ test('FIX 5: paused habit with 5 check-ins over 8 eligible days ending today ret
   createDbMock(t, { habits, habit_tracking: tracking, goals: [] }, 'u1', 'UTC');
 
   // 8-day window Dec 5..Dec 12 when today IS Dec 12:
-  // If reports.js passed includePaused: false + todayYMD, Dec 12 would be excluded giving eligibleDays 7 (rate 71) instead of 8 (rate 63).
+  // Past days (Dec 5..Dec 11 = 7 days) preserve paused habit history; today Dec 12 (paused) is excluded consistently across daily & per-habit totals.
   await withMockedClock('2026-12-12T12:00:00.000Z', async () => {
     const res = createMockRes();
     await reportsHandler({
@@ -113,8 +113,9 @@ test('FIX 5: paused habit with 5 check-ins over 8 eligible days ending today ret
     const stat = res.body.habitStats.find((h) => h.id === 'h-paused');
     assert.ok(stat, 'Paused habit must appear in habitStats');
     assert.equal(stat.count, 5);
-    assert.equal(stat.eligibleDays, 8, '8-day window ending today must give eligibleDays 8 for paused habit');
-    assert.equal(stat.rate, 63, '5 / 8 = 62.5 -> 63%');
-    assert.equal(res.body.totalCompletions, 5, 'Past completions of paused habit must count in totalCompletions');
+    assert.equal(stat.eligibleDays, 7, 'Past Dec 5..Dec 11 gives 7 eligible days (paused Dec 12 today excluded)');
+    assert.equal(stat.rate, 71, '5 / 7 = 71.4% -> 71%');
+    assert.equal(res.body.totalPossible, 7);
+    assert.equal(res.body.totalCompletions, 5, 'Past completions of paused habit stay in totalCompletions');
   });
 });

@@ -175,9 +175,8 @@ test('F6: Dashboard, Habits, Reports, Heatmap, and Calendar share weekly/monthly
     await reportsHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: { type: 'weekly' } }, repRes);
     assert.equal(repRes.statusCode, 200);
     const sunRep = repRes.body.dailyBreakdown.find((d) => d.date === '2026-12-06');
-    const monRep = repRes.body.dailyBreakdown.find((d) => d.date === '2026-12-07');
     assert.equal(sunRep.possible, 1, 'Reports Sunday possible must exclude unscheduled Weekly/Monthly');
-    assert.equal(monRep.possible, 2, 'Reports Monday possible must include Daily + Weekly');
+    assert.equal(repRes.body.dailyBreakdown.some((d) => d.date > '2026-12-06'), false, 'Reports must never measure future days');
 
     const heatRes = createMockRes();
     await heatmapHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: {} }, heatRes);
@@ -206,6 +205,12 @@ test('F6: Dashboard, Habits, Reports, Heatmap, and Calendar share weekly/monthly
     assert.equal(heatMon.statusCode, 200);
     assert.equal(heatMon.body.totalHabits, 2);
     assert.deepEqual(heatMon.body.data['2026-12-07'], { completed: 1, total: 2 });
+
+    const repMonRes = createMockRes();
+    await reportsHandler({ method: 'GET', headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' }, query: { type: 'weekly' } }, repMonRes);
+    assert.equal(repMonRes.statusCode, 200);
+    const monRep = repMonRes.body.dailyBreakdown.find((d) => d.date === '2026-12-07');
+    assert.equal(monRep.possible, 2, 'Reports Monday possible must include Daily + Weekly');
   });
 
   // Dec 6 perfect day directly via computePerfectDayCount

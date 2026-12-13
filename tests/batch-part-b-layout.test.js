@@ -97,7 +97,7 @@ test('B0 & B11: Modal mobile sheet, HorizontalPillBar, CustomPickers, SeasonMana
   assert.match(reportsSrc, /calc\(100vw-1\.5rem\)/);
   assert.match(reportsSrc, /hasHabitBreakdownData/);
   assert.match(reportsSrc, /hasCompletionRatioData/);
-  assert.match(reportsSrc, /No completions this week yet/);
+  assert.match(reportsSrc, /No completions in this period\./);
 });
 
 test('Phone display fixes: getAvatarInitials, UserAvatar fallback, BadgeGrid wrap, and HorizontalPillBar fade clearing', () => {

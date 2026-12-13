@@ -3,6 +3,7 @@ import {
   getHabitArchivedDateStr as getSharedHabitArchivedDateStr,
   isHabitScheduledOnDate as sharedIsHabitScheduledOnDate,
   calculateCappedPercent,
+  computeDayHabitStats,
 } from './habitEligibility.js';
 
 export { sharedIsHabitScheduledOnDate as isHabitScheduledOnDate };
@@ -83,8 +84,10 @@ export function getCellStatus(habit, dateStr, log, todayStr, options = {}) {
     };
   }
 
-  // 3. Paused Habits
-  if (habit?.status === 'paused') {
+  // 3. Paused Habits: paused only on today and future dates; past days keep historical eligibility
+  const isPastDay = Boolean(todayStr) && dateStr < todayStr;
+  const includePausedOnPastDays = options?.includePausedOnPastDays !== false;
+  if (habit?.status === 'paused' && (!isPastDay || !includePausedOnPastDays)) {
     return {
       type: 'PAUSED',
       symbol: '⏸',
@@ -217,52 +220,74 @@ export function getCellStatus(habit, dateStr, log, todayStr, options = {}) {
  */
 export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYear, viewMonth, todayStr, options = {}) {
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const trackingMap = new Map();
+  const timeZone = options?.timeZone ?? null;
+  const defaultCreatedToday = options?.defaultCreatedToday ?? false;
 
-  trackingLogs.forEach(t => {
-    trackingMap.set(`${t.habit_id}_${t.completion_date}`, t);
-  });
+  const rowsByDate = new Map();
+  for (const t of trackingLogs || []) {
+    if (!t || t.status !== true || !t.completion_date) continue;
+    let list = rowsByDate.get(t.completion_date);
+    if (!list) {
+      list = [];
+      rowsByDate.set(t.completion_date, list);
+    }
+    list.push(t);
+  }
 
   let totalScheduledOpportunities = 0;
   let completedScheduledOpportunities = 0;
+  const perHabitMap = new Map();
+  for (const h of habits || []) {
+    if (h && h.id !== undefined && h.id !== null) {
+      perHabitMap.set(h.id, { habit: h, scheduledDays: 0, completedDays: 0 });
+    }
+  }
 
-  const habitPerformance = habits.map(habit => {
-    let scheduledDays = 0;
-    let completedDays = 0;
+  const dailySummaryMap = {};
+  for (let day = 1; day <= daysInMonth; day++) {
+    const mm = String(viewMonth + 1).padStart(2, '0');
+    const dd = String(day).padStart(2, '0');
+    const dateStr = `${viewYear}-${mm}-${dd}`;
+    const isFuture = Boolean(todayStr) && dateStr > todayStr;
 
-    for (let day = 1; day <= daysInMonth; day++) {
-      const mm = String(viewMonth + 1).padStart(2, '0');
-      const dd = String(day).padStart(2, '0');
-      const dateStr = `${viewYear}-${mm}-${dd}`;
-
-      // Only count days up to today for historical accuracy
-      if (dateStr > todayStr) continue;
-
-      const startDate = getHabitStartDateStr(habit, options);
-      if (startDate && dateStr < startDate) {
-        continue;
+    const dayStats = computeDayHabitStats(
+      habits || [],
+      isFuture ? [] : (rowsByDate.get(dateStr) || []),
+      dateStr,
+      {
+        timeZone,
+        defaultCreatedToday,
+        includePaused: false,
+        respectSchedule: true,
+        todayYMD: todayStr,
       }
+    );
 
-      if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
-        const log = trackingMap.get(`${habit.id}_${dateStr}`);
-        const status = getCellStatus(habit, dateStr, log, todayStr, options);
-        if (status.type === 'PAUSED' || status.type === 'NOT_CREATED' || status.type === 'ARCHIVED') {
-          // Feature 3, Uncreated, & Archive Dates: Excluded from completion-rate math
-          continue;
-        }
-        scheduledDays++;
-        totalScheduledOpportunities++;
+    dailySummaryMap[dateStr] = {
+      scheduled: dayStats.possible,
+      completed: isFuture ? 0 : dayStats.completed,
+      rate: isFuture ? 0 : dayStats.percent,
+      isAllDone: !isFuture && dayStats.isPerfectDay,
+    };
 
-        if (status.isDone) {
-          completedDays++;
-          completedScheduledOpportunities++;
+    if (!isFuture) {
+      totalScheduledOpportunities += dayStats.possible;
+      completedScheduledOpportunities += dayStats.completed;
+      for (const h of dayStats.eligibleHabits) {
+        const entry = perHabitMap.get(h.id);
+        if (!entry) continue;
+        entry.scheduledDays += 1;
+        if (dayStats.completedHabitIds.has(h.id)) {
+          entry.completedDays += 1;
         }
       }
     }
+  }
 
-    const rate = calculateCappedPercent(completedDays, scheduledDays);
-    return { habit, scheduledDays, completedDays, rate };
-  });
+  const habitPerformance = Array.from(perHabitMap.values()).map((entry) => ({
+    ...entry,
+    rate: calculateCappedPercent(entry.completedDays, entry.scheduledDays),
+  }));
 
   const completionRate = calculateCappedPercent(completedScheduledOpportunities, totalScheduledOpportunities);
 
@@ -273,43 +298,8 @@ export function calculateMonthlyAnalytics(habits = [], trackingLogs = [], viewYe
 
   const bestHabit = sortedHabits.length > 0 ? sortedHabits[0] : null;
 
-  // Daily summary map
-  const dailySummaryMap = {};
-  for (let day = 1; day <= daysInMonth; day++) {
-    const mm = String(viewMonth + 1).padStart(2, '0');
-    const dd = String(day).padStart(2, '0');
-    const dateStr = `${viewYear}-${mm}-${dd}`;
-
-    let dayScheduled = 0;
-    let dayCompleted = 0;
-
-    habits.forEach(habit => {
-      const startDate = getHabitStartDateStr(habit, options);
-      if (startDate && dateStr < startDate) {
-        return;
-      }
-
-      if (sharedIsHabitScheduledOnDate(habit, dateStr)) {
-        const log = trackingMap.get(`${habit.id}_${dateStr}`);
-        const status = getCellStatus(habit, dateStr, log, todayStr, options);
-        if (status.type !== 'PAUSED' && status.type !== 'NOT_CREATED' && status.type !== 'ARCHIVED') {
-          dayScheduled++;
-          if (status.isDone) dayCompleted++;
-        }
-      }
-    });
-
-    const rate = calculateCappedPercent(dayCompleted, dayScheduled);
-    dailySummaryMap[dateStr] = {
-      scheduled: dayScheduled,
-      completed: dayCompleted,
-      rate,
-      isAllDone: dayScheduled > 0 && dayCompleted === dayScheduled,
-    };
-  }
-
   return {
-    totalActiveHabits: habits.length,
+    totalActiveHabits: (habits || []).length,
     totalScheduledOpportunities,
     completedScheduledOpportunities,
     completionRate,
