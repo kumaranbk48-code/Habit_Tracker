@@ -27,7 +27,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate } from '../lib/goalProgressUtils';
-import { computeGoalProgress } from '../lib/completionProgress';
+import { computeGoalProgress, computeOverallGoalProgress } from '../lib/completionProgress';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 function getLocalGoalsMeta(userId) {
@@ -941,10 +941,8 @@ export default function Goals() {
     'On Hold': goals.filter((g) => g.status === 'On Hold').length,
   };
 
-  // Calculate overall goal completion percentage for the inspiration gauge
-  const totalGoalItems = goals.length;
-  const completedGoalsCount = counts.Completed;
-  const overallGoalPercent = totalGoalItems > 0 ? Math.round((completedGoalsCount / totalGoalItems) * 100) : 0;
+  // Calculate overall goal completion percentage for the inspiration gauge (aligned with Dashboard tile)
+  const overallGoalPercent = computeOverallGoalProgress(goals, milestonesByGoal);
 
   return (
     <div className="space-y-6 page-enter pb-10">

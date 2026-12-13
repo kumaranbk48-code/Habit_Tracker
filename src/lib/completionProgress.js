@@ -109,6 +109,46 @@ export function computeGoalProgress(goal, milestones = []) {
   };
 }
 
+/**
+ * Computes overall Goal Progress by averaging qualifying (non-'On Hold') goals
+ * using each goal's card progress (`Completed` always contributes 100).
+ */
+export function computeOverallGoalProgress(goals = [], milestonesOrMap = []) {
+  const qualifyingGoals = (goals || []).filter((g) => g && g.status !== 'On Hold');
+  if (qualifyingGoals.length === 0) return 0;
+
+  let byGoalMap = milestonesOrMap instanceof Map ? milestonesOrMap : null;
+  if (!byGoalMap) {
+    byGoalMap = new Map();
+    if (Array.isArray(milestonesOrMap)) {
+      for (const m of milestonesOrMap) {
+        if (!m || m.goal_id === undefined || m.goal_id === null) continue;
+        let list = byGoalMap.get(m.goal_id);
+        if (!list) {
+          list = [];
+          byGoalMap.set(m.goal_id, list);
+        }
+        list.push(m);
+      }
+    } else if (milestonesOrMap && typeof milestonesOrMap === 'object') {
+      for (const [gid, list] of Object.entries(milestonesOrMap)) {
+        byGoalMap.set(gid, Array.isArray(list) ? list : []);
+      }
+    }
+  }
+
+  let totalPct = 0;
+  for (const g of qualifyingGoals) {
+    const gMilestones = g.id !== undefined && g.id !== null ? (byGoalMap.get(g.id) || []) : [];
+    const gPct = g.status === 'Completed'
+      ? 100
+      : computeGoalProgress(g, gMilestones).pct;
+    totalPct += Number.isFinite(gPct) ? gPct : 0;
+  }
+
+  return Math.round(totalPct / qualifyingGoals.length);
+}
+
 export function computeTopicProgress(topic) {
   const tasks = Array.isArray(topic?.tasks) ? topic.tasks : null;
   if (tasks && tasks.length > 0) {

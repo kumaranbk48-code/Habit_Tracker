@@ -15,6 +15,7 @@ import {
   computeDayHabitStats,
   computeWeeklyCompletionSummary,
 } from '../../src/lib/habitEligibility.js';
+import { computeOverallGoalProgress } from '../../src/lib/completionProgress.js';
 
 export { invalidateDashboardCache };
 
@@ -122,8 +123,8 @@ export default async function handler(req, res) {
       return habitsData || [];
     };
 
-    // Fetch minimal projections for habits, tracking, and goals in parallel (single roundtrip)
-    const [allHabits, rawTrackingRes, goalsRes] = await Promise.all([
+    // Fetch minimal projections for habits, tracking, goals, and milestones in parallel (single roundtrip)
+    const [allHabits, rawTrackingRes, goalsRes, goalMilestonesRes] = await Promise.all([
       fetchHabits(),
       fetchAllSupabaseRows(() =>
         supabase.from('habit_tracking').select('completion_date, habit_id')
@@ -132,12 +133,16 @@ export default async function handler(req, res) {
           .order('id', { ascending: true })
       ),
       fetchAllSupabaseRows(() =>
-        supabase.from('goals').select('status').eq('user_id', user_id).order('id', { ascending: true })
+        supabase.from('goals').select('id, status, start_value, current_value, target_value').eq('user_id', user_id).order('id', { ascending: true })
+      ),
+      fetchAllSupabaseRows(() =>
+        supabase.from('goal_milestones').select('id, goal_id, completed').eq('user_id', user_id).order('id', { ascending: true })
       ),
     ]);
 
     if (rawTrackingRes.error) throw rawTrackingRes.error;
     if (goalsRes.error) throw goalsRes.error;
+    if (goalMilestonesRes.error) throw goalMilestonesRes.error;
 
     const allHabitIdSet = new Set(allHabits.map((h) => h.id));
     const dateSet = new Set();
@@ -234,7 +239,7 @@ export default async function handler(req, res) {
       totalGoals,
       activeGoals,
       completedGoals,
-      goalProgress: totalGoals > 0 ? Math.round((completedGoals / totalGoals) * 100) : 0,
+      goalProgress: computeOverallGoalProgress(goals, goalMilestonesRes.data || []),
       weeklyData: last7,
       // ── New in Round 2 (gamification) ─────────────────────────────────
       totalAllTimeCompletions,
