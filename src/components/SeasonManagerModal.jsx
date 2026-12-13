@@ -1,10 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Modal from './Modal';
 import ConfirmDialog from './ConfirmDialog';
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import { computeSeasonDayState, computeSeasonEndDate } from '../lib/habitEligibility';
+import {
+  createInitialSeasonDraftState,
+  createEditSeasonDraftState,
+  createBlankNewSeasonDraftState,
+  applyUserDraftEdit,
+  reconcileSeasonModalAsyncUpdate,
+} from '../lib/seasonDraft';
 import {
   Calendar, Check, Plus, Pause, Play, Award, Sparkles, AlertCircle,
   Clock, ArrowRight, History, CheckCircle2, Trash2, Edit3, ShieldCheck
@@ -20,24 +27,36 @@ export default function SeasonManagerModal({
   onOpenReview,
   initialCreateData = null,
 }) {
-  const [tab, setTab] = useState('active'); // 'active' | 'create' | 'past'
   const [seasonsList, setSeasonsList] = useState([]);
   const [fetching, setFetching] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  // Create/Edit Form State
-  const [formName, setFormName] = useState('');
-  const [formDesc, setFormDesc] = useState('');
-  const [formStartDate, setFormStartDate] = useState('');
-  const [formEndDate, setFormEndDate] = useState('');
-  const [selectedHabitIds, setSelectedHabitIds] = useState([]);
-  const [isEditingExisting, setIsEditingExisting] = useState(false);
-  const [editingSeasonId, setEditingSeasonId] = useState(null);
   const [selectedActiveSeasonId, setSelectedActiveSeasonId] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
 
   const todayStr = formatLocalYMD();
+  const [draft, setDraft] = useState(() =>
+    createInitialSeasonDraftState({
+      todayStr,
+      allHabits,
+      activeSeason,
+      seasonsList: [],
+      initialCreateData,
+    })
+  );
+  const {
+    tab,
+    formName,
+    formDesc,
+    formStartDate,
+    formEndDate,
+    selectedHabitIds,
+    isEditingExisting,
+    editingSeasonId,
+  } = draft;
+  const setTab = (nextTab) =>
+    setDraft((prev) => ({ ...prev, tab: nextTab, explicitTabChosen: true }));
+  const draftSessionKeyRef = useRef(null);
 
   // Fetch all seasons from server
   const fetchAllSeasons = async () => {
@@ -62,46 +81,63 @@ export default function SeasonManagerModal({
   };
 
   useEffect(() => {
+    if (!isOpen) {
+      draftSessionKeyRef.current = null;
+      return;
+    }
+    const templateKey = initialCreateData
+      ? `tpl:${initialCreateData.name || ''}:${initialCreateData.start_date || ''}:${initialCreateData.end_date || ''}`
+      : 'default';
+    if (draftSessionKeyRef.current !== templateKey) {
+      draftSessionKeyRef.current = templateKey;
+      setErrorMsg('');
+      setDraft(
+        createInitialSeasonDraftState({
+          todayStr,
+          allHabits,
+          activeSeason,
+          seasonsList,
+          initialCreateData,
+        })
+      );
+    }
+  }, [isOpen, initialCreateData]);
+
+  useEffect(() => {
     if (isOpen) {
       fetchAllSeasons();
     }
   }, [isOpen]);
 
-  // Reset or pre-fill form
+  // Gently sync initial empty habit defaults / server active tab ONLY when draft is completely untouched
   useEffect(() => {
-    if (initialCreateData) {
-      setTab('create');
-      setFormName(initialCreateData.name || '');
-      setFormDesc(initialCreateData.description || '');
-      const start = initialCreateData.start_date || todayStr;
-      setFormStartDate(start);
-      setFormEndDate(initialCreateData.end_date || computeSeasonEndDate(start, 60));
-      setSelectedHabitIds(initialCreateData.active_habit_ids || []);
-      setIsEditingExisting(false);
-      setEditingSeasonId(null);
-    } else if (!activeSeason && seasonsList.filter(s => s.status === 'active').length === 0) {
-      setTab('create');
-      setFormName('');
-      setFormDesc('');
-      setFormStartDate(todayStr);
-      setFormEndDate(computeSeasonEndDate(todayStr, 60));
-      setSelectedHabitIds(allHabits.map(h => h.id));
-      setIsEditingExisting(false);
-      setEditingSeasonId(null);
-    } else {
-      setTab('active');
-    }
-  }, [initialCreateData, activeSeason, allHabits, isOpen, seasonsList.length]);
+    if (!isOpen) return;
+    setDraft((prev) =>
+      reconcileSeasonModalAsyncUpdate(prev, {
+        allHabits,
+        activeSeason,
+        seasonsList,
+      })
+    );
+  }, [isOpen, activeSeason, allHabits, seasonsList]);
 
   const handleToggleHabitSelection = (habitId) => {
-    setSelectedHabitIds(prev =>
-      prev.includes(habitId) ? prev.filter(id => id !== habitId) : [...prev, habitId]
-    );
+    setDraft((prev) => {
+      const exists = prev.selectedHabitIds.includes(habitId);
+      const nextIds = exists
+        ? prev.selectedHabitIds.filter((id) => id !== habitId)
+        : [...prev.selectedHabitIds, habitId];
+      return applyUserDraftEdit(prev, { selectedHabitIds: nextIds });
+    });
   };
 
   const handleSetDuration = (days) => {
-    const base = formStartDate || todayStr;
-    setFormEndDate(computeSeasonEndDate(base, days));
+    setDraft((prev) => {
+      const base = prev.formStartDate || todayStr;
+      return applyUserDraftEdit(prev, {
+        formEndDate: computeSeasonEndDate(base, days),
+      });
+    });
   };
 
   // Create or Update Season submit
@@ -199,9 +235,14 @@ export default function SeasonManagerModal({
       await fetchAllSeasons();
       if (onSeasonUpdated) await onSeasonUpdated();
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
-      setTab('active');
-      setIsEditingExisting(false);
-      setEditingSeasonId(null);
+      setDraft((prev) => ({
+        ...prev,
+        tab: 'active',
+        isEditingExisting: false,
+        editingSeasonId: null,
+        dirty: false,
+        explicitTabChosen: true,
+      }));
     } catch (err) {
       setErrorMsg(err.message || 'An error occurred. Please try again.');
     } finally {
@@ -402,15 +443,7 @@ export default function SeasonManagerModal({
   const startEditMode = (s) => {
     const target = s || activeSeason || seasonsList.find(item => item.status === 'active');
     if (!target) return;
-    setEditingSeasonId(target.id);
-    setFormName(target.name);
-    setFormDesc(target.description || '');
-    setFormStartDate(target.start_date);
-    setFormEndDate(target.end_date);
-    const activeIds = target.activeHabitIds || target.active_habit_ids || allHabits.filter(h => h.status !== 'paused').map(h => h.id);
-    setSelectedHabitIds(activeIds);
-    setIsEditingExisting(true);
-    setTab('create');
+    setDraft(createEditSeasonDraftState({ season: target, allHabits }));
   };
 
   if (!isOpen) return null;
@@ -431,7 +464,15 @@ export default function SeasonManagerModal({
         {/* Navigation Tabs */}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-[#1a2129] rounded-xl border border-slate-200/60 dark:border-slate-800">
           <button
-            onClick={() => { setTab('active'); setIsEditingExisting(false); setEditingSeasonId(null); }}
+            onClick={() =>
+              setDraft((prev) => ({
+                ...prev,
+                tab: 'active',
+                isEditingExisting: false,
+                editingSeasonId: null,
+                explicitTabChosen: true,
+              }))
+            }
             className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               tab === 'active'
                 ? 'bg-white dark:bg-[#222b35] text-[#3d7a75] dark:text-[#7fd1b9] shadow-xs'
@@ -448,14 +489,11 @@ export default function SeasonManagerModal({
 
           <button
             onClick={() => {
-              setTab('create');
+              if (!isEditingExisting && tab === 'create') return;
               if (!isEditingExisting) {
-                setFormName('');
-                setFormDesc('');
-                setFormStartDate(todayStr);
-                setFormEndDate(computeSeasonEndDate(todayStr, 60));
-                setSelectedHabitIds(allHabits.filter(h => h.status !== 'paused').map(h => h.id));
-                setEditingSeasonId(null);
+                setDraft(createBlankNewSeasonDraftState({ todayStr, allHabits }));
+              } else {
+                setTab('create');
               }
             }}
             className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
@@ -468,7 +506,15 @@ export default function SeasonManagerModal({
           </button>
 
           <button
-            onClick={() => { setTab('past'); setIsEditingExisting(false); setEditingSeasonId(null); }}
+            onClick={() =>
+              setDraft((prev) => ({
+                ...prev,
+                tab: 'past',
+                isEditingExisting: false,
+                editingSeasonId: null,
+                explicitTabChosen: true,
+              }))
+            }
             className={`flex-1 min-w-[100px] min-h-[38px] py-1.5 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
               tab === 'past'
                 ? 'bg-white dark:bg-[#222b35] text-[#3d7a75] dark:text-[#7fd1b9] shadow-xs'
@@ -512,7 +558,7 @@ export default function SeasonManagerModal({
                 </p>
                 <button
                   type="button"
-                  onClick={() => { setTab('create'); setIsEditingExisting(false); setEditingSeasonId(null); }}
+                  onClick={() => setDraft(createBlankNewSeasonDraftState({ todayStr, allHabits }))}
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-[#3d7a75] text-white hover:bg-[#2f5f5b] transition-all cursor-pointer shadow-md inline-flex items-center gap-1.5"
                 >
                   <Plus size={14} />
@@ -721,7 +767,7 @@ export default function SeasonManagerModal({
               <input
                 type="text"
                 value={formName}
-                onChange={e => setFormName(e.target.value)}
+                onChange={e => setDraft((prev) => applyUserDraftEdit(prev, { formName: e.target.value }))}
                 placeholder="e.g. Q1 Exam Term, Spring Running Focus, Deep Coding Quarter"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
                 required
@@ -735,7 +781,7 @@ export default function SeasonManagerModal({
               <input
                 type="text"
                 value={formDesc}
-                onChange={e => setFormDesc(e.target.value)}
+                onChange={e => setDraft((prev) => applyUserDraftEdit(prev, { formDesc: e.target.value }))}
                 placeholder="What is your main intention for this season?"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
               />
@@ -750,7 +796,7 @@ export default function SeasonManagerModal({
                 <input
                   type="date"
                   value={formStartDate}
-                  onChange={e => setFormStartDate(e.target.value)}
+                  onChange={e => setDraft((prev) => applyUserDraftEdit(prev, { formStartDate: e.target.value }))}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
                   required
                 />
@@ -763,7 +809,7 @@ export default function SeasonManagerModal({
                 <input
                   type="date"
                   value={formEndDate}
-                  onChange={e => setFormEndDate(e.target.value)}
+                  onChange={e => setDraft((prev) => applyUserDraftEdit(prev, { formEndDate: e.target.value }))}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#1f2730] text-xs font-medium focus:ring-2 focus:ring-[#3d7a75] focus:outline-hidden"
                   required
                 />
@@ -804,7 +850,7 @@ export default function SeasonManagerModal({
                 <div className="flex items-center gap-1.5 text-xs">
                   <button
                     type="button"
-                    onClick={() => setSelectedHabitIds(allHabits.map(h => h.id))}
+                    onClick={() => setDraft((prev) => applyUserDraftEdit(prev, { selectedHabitIds: allHabits.map(h => h.id) }))}
                     className="text-[#3d7a75] dark:text-[#7fd1b9] font-medium hover:underline text-[11px]"
                   >
                     Select All
@@ -812,7 +858,7 @@ export default function SeasonManagerModal({
                   <span className="text-slate-300">•</span>
                   <button
                     type="button"
-                    onClick={() => setSelectedHabitIds([])}
+                    onClick={() => setDraft((prev) => applyUserDraftEdit(prev, { selectedHabitIds: [] }))}
                     className="text-slate-500 font-medium hover:underline text-[11px]"
                   >
                     Clear
@@ -915,9 +961,14 @@ export default function SeasonManagerModal({
                         Completed
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
+                    <p className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                       <Calendar size={12} />
                       <span>{s.start_date} → {s.end_date}</span>
+                      {s.actual_end_date && s.actual_end_date < s.end_date && (
+                        <span className="text-[10px] font-semibold text-teal-600 dark:text-teal-300">
+                          • Ended early {s.actual_end_date}
+                        </span>
+                      )}
                     </p>
                     {s.description && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-1 italic">

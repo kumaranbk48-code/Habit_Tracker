@@ -26,6 +26,8 @@ export default function SeasonReviewModal({
     stuckCount = 0,
     habitStats = [],
     encouragingMessage = '',
+    actualEndDate = null,
+    isEarlyEnded = false,
   } = reviewData;
 
   return (
@@ -40,15 +42,17 @@ export default function SeasonReviewModal({
                 <span>
                   {!hasStarted && daysUntilStart > 0
                     ? `Starts in ${daysUntilStart} ${daysUntilStart === 1 ? 'day' : 'days'}`
+                    : isEarlyEnded && actualEndDate
+                    ? `Ended Early • ${actualEndDate}`
                     : 'Term Completed'}
                 </span>
               </div>
               <h2 className="text-2xl font-bold tracking-tight">{season?.name || 'Season Focus'}</h2>
-              <p className="text-sm text-teal-100/90 mt-1 flex items-center gap-2">
+              <p className="text-sm text-teal-100/90 mt-1 flex flex-wrap items-center gap-2">
                 <Calendar size={14} />
                 <span>{season?.start_date} → {season?.end_date}</span>
                 <span>•</span>
-                <span>{totalDurationDays} Days Total</span>
+                <span>{totalDurationDays} {isEarlyEnded ? 'Days Planned' : 'Days Total'}</span>
               </p>
             </div>
 
