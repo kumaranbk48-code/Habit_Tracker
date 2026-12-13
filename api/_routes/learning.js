@@ -320,7 +320,13 @@ export default async function handler(req, res) {
         journey_title: journeys.find(journey => journey.id === task.journey_id)?.title || 'Journey'
       }));
 
-      const { streak, totalActiveDays } = computeLearningActivityStats(activities, timeZone);
+      const taskActivities = tasks
+        .filter((task) => Boolean(task?.completed_at))
+        .map((task) => ({ created_at: task.completed_at }));
+      const { streak, totalActiveDays } = computeLearningActivityStats(
+        [...activities, ...taskActivities],
+        timeZone
+      );
 
       return res.status(200).json({
         db_configured: true,
