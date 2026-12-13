@@ -140,9 +140,8 @@ export default async function handler(req, res) {
         const eligibleDays = daysCount > 0
           ? countHabitEligibleDaysInRange(_habit, fromDate, toDate, {
               timeZone,
-              includePaused: false,
+              includePaused: true,
               respectSchedule: true,
-              todayYMD: today,
             })
           : 0;
         return {
