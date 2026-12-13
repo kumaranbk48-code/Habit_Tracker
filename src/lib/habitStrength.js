@@ -12,11 +12,23 @@
  */
 
 import { formatLocalYMD } from './goalReminderUtils.js';
+import {
+  getHabitCreatedDateStr,
+  getHabitArchivedDateStr,
+  matchesHabitScheduleOnDate,
+} from './habitEligibility.js';
 
-export function calculateHabitStrength(habitId, trackingLogs, days = 30, referenceDate = new Date()) {
-  if (!habitId || !Array.isArray(trackingLogs)) return 0;
+export function calculateHabitStrength(habitOrId, trackingLogs, days = 30, referenceDate = new Date()) {
+  if (!habitOrId || !Array.isArray(trackingLogs)) return 0;
 
-  // Build a set or map of completion dates for this habit
+  const habit = typeof habitOrId === 'object' ? habitOrId : null;
+  const habitId = habit ? habit.id : habitOrId;
+  if (!habitId) return 0;
+
+  const createdDate = habit ? getHabitCreatedDateStr(habit) : null;
+  const archivedDate = habit ? getHabitArchivedDateStr(habit) : null;
+
+  // Build a set of completion dates for this habit
   const completedDates = new Set(
     trackingLogs
       .filter(t => t.habit_id === habitId && t.status === true)
@@ -24,14 +36,25 @@ export function calculateHabitStrength(habitId, trackingLogs, days = 30, referen
   );
 
   let strength = 0;
+  let maxStrength = 0;
+  let scheduledCount = 0;
   const decayFactor = 0.92; // Half-life of approx 8.3 days
 
   const now = referenceDate instanceof Date ? new Date(referenceDate.getTime()) : new Date();
 
-  // Iterate from `days` ago up to today using local calendar dates
+  // Iterate from `days` ago up to today using local calendar dates, skipping non-due / non-existent days
   for (let i = days - 1; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
     const dateStr = formatLocalYMD(d);
+
+    if (habit) {
+      if (createdDate && dateStr < createdDate) continue;
+      if (archivedDate && dateStr > archivedDate) continue;
+      if (!matchesHabitScheduleOnDate(habit, dateStr)) continue;
+    }
+
+    scheduledCount += 1;
+    maxStrength = maxStrength * decayFactor + (100 * (1 - decayFactor));
 
     const isCompleted = completedDates.has(dateStr);
 
@@ -42,16 +65,22 @@ export function calculateHabitStrength(habitId, trackingLogs, days = 30, referen
     }
   }
 
-  return Math.min(100, Math.max(0, Math.round(strength)));
+  if (scheduledCount === 0 || maxStrength <= 0) return 0;
+  const targetCeiling = 100 * (1 - Math.pow(decayFactor, days));
+  const scaled = scheduledCount === days
+    ? strength
+    : (strength / maxStrength) * targetCeiling;
+
+  return Math.min(100, Math.max(0, Math.round(scaled)));
 }
 
 /**
  * Calculates overall user habit strength score across all habits.
  */
-export function calculateOverallHabitStrength(habits, trackingLogs, days = 30) {
+export function calculateOverallHabitStrength(habits, trackingLogs, days = 30, referenceDate = new Date()) {
   if (!Array.isArray(habits) || habits.length === 0) return 0;
-  
-  const scores = habits.map(h => calculateHabitStrength(h.id, trackingLogs, days));
+
+  const scores = habits.map(h => calculateHabitStrength(h, trackingLogs, days, referenceDate));
   const total = scores.reduce((acc, score) => acc + score, 0);
   return Math.round(total / habits.length);
 }
