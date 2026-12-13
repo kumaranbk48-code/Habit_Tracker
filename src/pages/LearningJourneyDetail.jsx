@@ -24,6 +24,20 @@ import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { addLearningNote, editLearningNote, deleteLearningNote } from '../lib/learningNotesActions';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../lib/habitEligibility';
+import {
+  resolvePersistedLearningId,
+  getTopicActionBlockReason,
+  getTaskActionBlockReason,
+  reconcileSavedTopicInDetail,
+  reconcileSavedTopicSelection,
+  mergeDetailWithPendingTopics,
+  reconcileSelectedTopicOnRefresh,
+  reconcileSavedTaskInTopics,
+  reconcileSavedTaskSelection,
+  runAddTopicAction,
+  runAddTaskAction,
+  runAddResourceAction,
+} from '../lib/learningPending';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
@@ -39,6 +53,8 @@ export default function LearningJourneyDetail() {
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [quickTopicTitle, setQuickTopicTitle] = useState('');
   const [addTopicOpen, setAddTopicOpen] = useState(false);
+  const [savingTopic, setSavingTopic] = useState(false);
+  const [addTopicError, setAddTopicError] = useState('');
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [fetchError, setFetchError] = useState('');
   const [confirmModalData, setConfirmModalData] = useState(null);
@@ -46,12 +62,27 @@ export default function LearningJourneyDetail() {
   const [toast, setToast] = useState(null);
   const menuRef = useRef(null);
   const initialLoadDone = useRef(false);
+  const tempIdMapRef = useRef(new Map());
+  const inFlightKeysRef = useRef(new Set());
+  const activeJourneyIdRef = useRef(id);
+  const detailEpochRef = useRef(0);
+
+  useEffect(() => {
+    activeJourneyIdRef.current = id;
+    tempIdMapRef.current.clear();
+    inFlightKeysRef.current.clear();
+    detailEpochRef.current += 1;
+    setSavingTopic(false);
+    setAddTopicError('');
+  }, [id]);
 
   const fetchJourneyDetail = useCallback(async (silent = false) => {
     if (!session || !id) {
       setLoading(false);
       return;
     }
+    const targetJourneyId = id;
+    const startEpoch = detailEpochRef.current;
     // Only show full loading spinner on initial mount; keep background refetches seamless
     if (!silent && !initialLoadDone.current) {
       setLoading(true);
@@ -60,18 +91,20 @@ export default function LearningJourneyDetail() {
       const res = await fetch(`/api/learning?action=journey_detail&id=${id}`, {
         headers: { Authorization: `Bearer ${session.access_token}` }
       });
+      if (activeJourneyIdRef.current !== targetJourneyId || detailEpochRef.current !== startEpoch) {
+        return;
+      }
       if (res.ok) {
         const json = await res.json();
-        setJourneyData(json);
+        if (activeJourneyIdRef.current !== targetJourneyId || detailEpochRef.current !== startEpoch) {
+          return;
+        }
+        setJourneyData((prev) => mergeDetailWithPendingTopics(json, prev));
         if (user?.id) {
           saveCachedData(user.id, 'learning_journey', json, id);
         }
-        // If topic modal is open, refresh selected topic reference seamlessly
-        setSelectedTopic(prev => {
-          if (!prev) return null;
-          const fresh = json.topics?.find(t => t.id === prev.id);
-          return fresh ? { ...fresh, tasks: fresh.tasks || [] } : prev;
-        });
+        // If topic modal is open, refresh selected topic reference seamlessly (including temp->server ID mapping)
+        setSelectedTopic((prev) => reconcileSelectedTopicOnRefresh(prev, json.topics || [], tempIdMapRef.current));
       } else {
         setFetchError('Failed to load learning journey');
       }
@@ -144,21 +177,39 @@ export default function LearningJourneyDetail() {
     setTopicModalOpen(true);
   };
 
-  const handleToggleTask = async (taskId, completed) => {
-    if (!session) return;
+  const handleToggleTask = async (rawTaskId, completed) => {
+    if (!session) return { ok: false, error: 'Not signed in.' };
+    const taskId = resolvePersistedLearningId(rawTaskId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const taskBlock = getTaskActionBlockReason(rawTaskId, knownTopics, tempIdMapRef.current);
+    if (taskBlock) {
+      setToast({ message: taskBlock.error, type: 'info' });
+      return taskBlock;
+    }
+
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
         message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
         type: 'error',
       });
-      return;
+      return { ok: false, error: 'Offline' };
     }
 
     const prevSelectedTopic = selectedTopic;
     const prevJourneyData = journeyData;
     const targetTopic = (journeyData?.topics || []).find((tp) => (tp.tasks || []).some((tk) => tk.id === taskId))
       || (selectedTopic?.tasks?.some((tk) => tk.id === taskId) ? selectedTopic : null);
+    if (targetTopic) {
+      const topicBlock = getTopicActionBlockReason(targetTopic.id, knownTopics, tempIdMapRef.current);
+      if (topicBlock) {
+        setToast({ message: topicBlock.error, type: 'info' });
+        return topicBlock;
+      }
+    }
     const prevTopicStatus = targetTopic?.status;
     const prevJourneyStatus = journeyData?.journey?.status;
 
@@ -282,104 +333,93 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleAddTask = async (topicId, title) => {
-    if (!session || !id) return;
-    const tempTaskId = `temp_task_${Date.now()}`;
-    const newTask = { id: tempTaskId, topic_id: topicId, journey_id: id, title, completed: false };
-
-    // Optimistic task addition for instant feedback
-    setSelectedTopic(prev => {
-      if (!prev || prev.id !== topicId) return prev;
-      return {
-        ...prev,
-        tasks: [...(prev.tasks || []), newTask]
-      };
-    });
-    setJourneyData(prev => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        topics: (prev.topics || []).map(topic => (
-          topic.id === topicId ? { ...topic, tasks: [...(topic.tasks || []), newTask] } : topic
-        ))
-      };
-    });
-
-    try {
-      const res = await fetch('/api/learning?action=add_task', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({ topic_id: topicId, journey_id: id, title })
-      });
-      if (res.ok) {
-        const savedTask = await res.json().catch(() => null);
-        if (savedTask?.id) {
-          setSelectedTopic(prev => {
-            if (!prev || prev.id !== topicId) return prev;
-            return {
-              ...prev,
-              tasks: (prev.tasks || []).map(t => (t.id === tempTaskId ? { ...t, ...savedTask, id: savedTask.id } : t))
-            };
-          });
-          setJourneyData(prev => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              topics: (prev.topics || []).map(topic => (
-                topic.id === topicId
-                  ? { ...topic, tasks: (topic.tasks || []).map(t => (t.id === tempTaskId ? { ...t, ...savedTask, id: savedTask.id } : t)) }
-                  : topic
-              ))
-            };
-          });
-        }
-        fetchJourneyDetail(true);
-      } else {
-        // Rollback
-        setSelectedTopic(prev => {
-          if (!prev || prev.id !== topicId) return prev;
-          return {
-            ...prev,
-            tasks: (prev.tasks || []).filter(t => t.id !== tempTaskId)
-          };
+  const handleAddTask = async (rawTopicId, title) => {
+    if (!session || !id) return { ok: false, error: 'Not signed in.' };
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const result = await runAddTaskAction({
+      journeyId: id,
+      topicId: rawTopicId,
+      title,
+      session,
+      isOnline: getOnlineStatus() || Capacitor.isNativePlatform(),
+      journeyTopics: knownTopics,
+      tempIdMap: tempIdMapRef.current,
+      inFlightKeys: inFlightKeysRef.current,
+      getCurrentJourneyId: () => activeJourneyIdRef.current,
+      applyOptimisticTask: (resolvedTopicId, newTask) => {
+        setSelectedTopic((prev) => {
+          if (!prev || prev.id !== resolvedTopicId) return prev;
+          return { ...prev, tasks: [...(prev.tasks || []), newTask] };
         });
-        setJourneyData(prev => {
+        setJourneyData((prev) => {
           if (!prev) return prev;
           return {
             ...prev,
-            topics: (prev.topics || []).map(topic => (
-              topic.id === topicId ? { ...topic, tasks: (topic.tasks || []).filter(t => t.id !== tempTaskId) } : topic
-            ))
+            topics: (prev.topics || []).map((topic) =>
+              topic.id === resolvedTopicId
+                ? { ...topic, tasks: [...(topic.tasks || []), newTask] }
+                : topic
+            ),
           };
         });
-      }
-    } catch (err) {
-      console.error('Failed to add task:', err);
-      // Rollback
-      setSelectedTopic(prev => {
-        if (!prev || prev.id !== topicId) return prev;
-        return {
-          ...prev,
-          tasks: (prev.tasks || []).filter(t => t.id !== tempTaskId)
-        };
-      });
-      setJourneyData(prev => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          topics: (prev.topics || []).map(topic => (
-            topic.id === topicId ? { ...topic, tasks: (topic.tasks || []).filter(t => t.id !== tempTaskId) } : topic
-          ))
-        };
-      });
+      },
+      reconcileSavedTask: (resolvedTopicId, tempTaskId, savedTask) => {
+        detailEpochRef.current += 1;
+        setSelectedTopic((prev) =>
+          reconcileSavedTaskSelection(prev, resolvedTopicId, tempTaskId, savedTask)
+        );
+        setJourneyData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            topics: reconcileSavedTaskInTopics(prev.topics || [], resolvedTopicId, tempTaskId, savedTask),
+          };
+        });
+        fetchJourneyDetail(true);
+      },
+      rollbackTempTask: (resolvedTopicId, tempTaskId) => {
+        setSelectedTopic((prev) => {
+          if (!prev || prev.id !== resolvedTopicId) return prev;
+          return { ...prev, tasks: (prev.tasks || []).filter((t) => t.id !== tempTaskId) };
+        });
+        setJourneyData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            topics: (prev.topics || []).map((topic) =>
+              topic.id === resolvedTopicId
+                ? { ...topic, tasks: (topic.tasks || []).filter((t) => t.id !== tempTaskId) }
+                : topic
+            ),
+          };
+        });
+      },
+    });
+    if (!result.ok && !result.aborted && result.error) {
+      setToast({ message: result.error, type: result.pending ? 'info' : 'error' });
     }
+    return result;
   };
 
-  const handleDeleteTask = async (topicId, taskId) => {
-    if (!session || !id) return;
+  const handleDeleteTask = async (rawTopicId, rawTaskId) => {
+    if (!session || !id) return { ok: false, error: 'Not signed in.' };
+    const topicId = resolvePersistedLearningId(rawTopicId, tempIdMapRef.current);
+    const taskId = resolvePersistedLearningId(rawTaskId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const block =
+      getTopicActionBlockReason(rawTopicId, knownTopics, tempIdMapRef.current) ||
+      getTaskActionBlockReason(rawTaskId, knownTopics, tempIdMapRef.current);
+    if (block) {
+      setToast({ message: block.error, type: 'info' });
+      return block;
+    }
+
     const taskToDelete = selectedTopic?.tasks?.find(t => t.id === taskId)
       || journeyData?.topics?.find(tp => tp.id === topicId)?.tasks?.find(t => t.id === taskId);
     // Optimistic update
@@ -411,29 +451,35 @@ export default function LearningJourneyDetail() {
         body: JSON.stringify({ id: taskId, type: 'task' })
       });
       if (res.ok) {
+        detailEpochRef.current += 1;
         fetchJourneyDetail(true);
-      } else if (taskToDelete) {
-        setSelectedTopic(prev => {
-          if (!prev || prev.id !== topicId) return prev;
-          return {
-            ...prev,
-            tasks: prev.tasks?.some(t => t.id === taskId) ? prev.tasks : [...(prev.tasks || []), taskToDelete]
-          };
-        });
-        setJourneyData(prev => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            topics: (prev.topics || []).map(topic => (
-              topic.id === topicId
-                ? { ...topic, tasks: topic.tasks?.some(t => t.id === taskId) ? topic.tasks : [...(topic.tasks || []), taskToDelete] }
-                : topic
-            ))
-          };
-        });
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setToast({ message: errJson.error || 'Failed to delete subtask.', type: 'error' });
+        if (taskToDelete) {
+          setSelectedTopic(prev => {
+            if (!prev || prev.id !== topicId) return prev;
+            return {
+              ...prev,
+              tasks: prev.tasks?.some(t => t.id === taskId) ? prev.tasks : [...(prev.tasks || []), taskToDelete]
+            };
+          });
+          setJourneyData(prev => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              topics: (prev.topics || []).map(topic => (
+                topic.id === topicId
+                  ? { ...topic, tasks: topic.tasks?.some(t => t.id === taskId) ? topic.tasks : [...(topic.tasks || []), taskToDelete] }
+                  : topic
+              ))
+            };
+          });
+        }
       }
     } catch (err) {
       console.error('Failed to delete task:', err);
+      setToast({ message: 'Network error — failed to delete subtask.', type: 'error' });
       if (taskToDelete) {
         setSelectedTopic(prev => {
           if (!prev || prev.id !== topicId) return prev;
@@ -457,8 +503,18 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const executeDeleteTopic = async (topicId) => {
+  const executeDeleteTopic = async (rawTopicId) => {
     if (!session || !id) return;
+    const topicId = resolvePersistedLearningId(rawTopicId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const block = getTopicActionBlockReason(rawTopicId, knownTopics, tempIdMapRef.current);
+    if (block) {
+      setToast({ message: block.error, type: 'info' });
+      return;
+    }
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
@@ -546,8 +602,18 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleDeleteTopic = (topicId, skipNativeConfirm = false) => {
+  const handleDeleteTopic = (rawTopicId, skipNativeConfirm = false) => {
     if (!session || !id) return;
+    const topicId = resolvePersistedLearningId(rawTopicId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const block = getTopicActionBlockReason(rawTopicId, knownTopics, tempIdMapRef.current);
+    if (block) {
+      setToast({ message: block.error, type: 'info' });
+      return;
+    }
     if (skipNativeConfirm) {
       executeDeleteTopic(topicId);
       return;
@@ -643,7 +709,7 @@ export default function LearningJourneyDetail() {
   const handleDeleteResource = async (resourceId) => {
     if (!session) return;
     try {
-      await fetch('/api/learning', {
+      const res = await fetch('/api/learning', {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -651,8 +717,29 @@ export default function LearningJourneyDetail() {
         },
         body: JSON.stringify({ id: resourceId, type: 'resource' })
       });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        setToast({ message: errJson.error || 'Failed to delete resource.', type: 'error' });
+        return;
+      }
+      detailEpochRef.current += 1;
+      setSelectedTopic((prev) =>
+        prev ? { ...prev, resources: (prev.resources || []).filter((r) => r.id !== resourceId) } : prev
+      );
+      setJourneyData((prev) =>
+        prev
+          ? {
+              ...prev,
+              topics: (prev.topics || []).map((t) => ({
+                ...t,
+                resources: (t.resources || []).filter((r) => r.id !== resourceId),
+              })),
+            }
+          : prev
+      );
     } catch (err) {
       console.error('Failed to delete resource:', err);
+      setToast({ message: 'Network error — failed to delete resource.', type: 'error' });
     }
     fetchJourneyDetail(true);
   };
@@ -808,15 +895,25 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleUpdateTopic = async (topicId, payload) => {
-    if (!session) return;
+  const handleUpdateTopic = async (rawTopicId, payload) => {
+    if (!session) return { ok: false, error: 'Not signed in.' };
+    const topicId = resolvePersistedLearningId(rawTopicId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const block = getTopicActionBlockReason(rawTopicId, knownTopics, tempIdMapRef.current);
+    if (block) {
+      setToast({ message: block.error, type: 'info' });
+      return block;
+    }
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
       setToast({
         message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
         type: 'error',
       });
-      return;
+      return { ok: false, error: 'Offline' };
     }
 
     const prevTopic = journeyData?.topics?.find((t) => t.id === topicId) || selectedTopic;
@@ -952,63 +1049,123 @@ export default function LearningJourneyDetail() {
     }
   };
 
-  const handleAddTopic = async (e) => {
+  const handleAddTopic = async (e, overrideTitle = null) => {
     if (e?.preventDefault) e.preventDefault();
-    const title = quickTopicTitle.trim();
-    if (!title || !session || !id) return;
-    
-    // Optimistic topic creation
-    const tempTopic = {
-      id: crypto.randomUUID(),
-      journey_id: id,
-      phase_id: null,
-      title,
-      description: '',
-      priority: 'Medium',
-      status: 'Not Started',
-      completion_progress: 0,
-      understanding_progress: 0,
-      order_index: Date.now(),
-      created_at: new Date().toISOString(),
-      tasks: []
-    };
-    setJourneyData(prev => prev ? { ...prev, topics: [...(prev.topics || []), tempTopic] } : prev);
+    const rawTitle = typeof overrideTitle === 'string' ? overrideTitle : quickTopicTitle;
+    const title = rawTitle.trim();
+    if (!title || !session || !id || savingTopic) return;
+
+    setAddTopicError('');
+    setSavingTopic(true);
     setQuickTopicTitle('');
     setAddTopicOpen(false);
 
-    try {
-      await fetch('/api/learning?action=add_topic', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({ journey_id: id, title })
+    const result = await runAddTopicAction({
+      journeyId: id,
+      title,
+      session,
+      isOnline: getOnlineStatus() || Capacitor.isNativePlatform(),
+      tempIdMap: tempIdMapRef.current,
+      inFlightKeys: inFlightKeysRef.current,
+      getCurrentJourneyId: () => activeJourneyIdRef.current,
+      applyOptimisticTopic: (tempTopic) => {
+        setJourneyData((prev) => (prev ? { ...prev, topics: [...(prev.topics || []), tempTopic] } : prev));
+      },
+      reconcileSavedTopic: (tempTopicId, savedTopic) => {
+        detailEpochRef.current += 1;
+        setJourneyData((prev) => reconcileSavedTopicInDetail(prev, tempTopicId, savedTopic));
+        setSelectedTopic((prev) => reconcileSavedTopicSelection(prev, tempTopicId, savedTopic));
+        fetchJourneyDetail(true);
+      },
+      rollbackTempTopic: (tempTopicId) => {
+        setJourneyData((prev) =>
+          prev ? { ...prev, topics: (prev.topics || []).filter((t) => t.id !== tempTopicId) } : prev
+        );
+        setSelectedTopic((prev) => {
+          if (prev && (prev.id === tempTopicId || prev._tempId === tempTopicId)) {
+            setTopicModalOpen(false);
+            return null;
+          }
+          return prev;
+        });
+      },
+    });
+
+    setSavingTopic(false);
+    if (!result.ok && !result.aborted && !result.duplicate) {
+      const preserved = result.preservedTitle || title;
+      setQuickTopicTitle(preserved);
+      setAddTopicOpen(true);
+      setAddTopicError(result.error || 'Failed to add topic.');
+      setToast({
+        message: result.error || 'Failed to add topic.',
+        type: 'error',
+        actionLabel: 'Retry',
+        onAction: () => handleAddTopic(null, preserved),
       });
-    } catch (err) {
-      console.error('Failed to add topic:', err);
     }
-    fetchJourneyDetail(true);
+    return result;
   };
 
-  const handleAddResource = async (topicId, title, url, resource_type) => {
-    if (!session || !id) return;
-    try {
-      await fetch('/api/learning?action=add_resource', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`
-        },
-        body: JSON.stringify({ journey_id: id, topic_id: topicId, title, url, resource_type })
-      });
-    } catch (err) {
-      console.error('Failed to add resource:', err);
+  const handleAddResource = async (rawTopicId, title, url, resource_type) => {
+    if (!session || !id) return { ok: false, error: 'Not signed in.' };
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const result = await runAddResourceAction({
+      journeyId: id,
+      topicId: rawTopicId,
+      title,
+      url,
+      resourceType: resource_type,
+      session,
+      isOnline: getOnlineStatus() || Capacitor.isNativePlatform(),
+      journeyTopics: knownTopics,
+      tempIdMap: tempIdMapRef.current,
+      inFlightKeys: inFlightKeysRef.current,
+      getCurrentJourneyId: () => activeJourneyIdRef.current,
+      applySavedResource: (resolvedTopicId, savedResource) => {
+        detailEpochRef.current += 1;
+        setSelectedTopic((prev) =>
+          prev && prev.id === resolvedTopicId
+            ? { ...prev, resources: [...(prev.resources || []), savedResource] }
+            : prev
+        );
+        setJourneyData((prev) =>
+          prev
+            ? {
+                ...prev,
+                topics: (prev.topics || []).map((t) =>
+                  t.id === resolvedTopicId
+                    ? { ...t, resources: [...(t.resources || []), savedResource] }
+                    : t
+                ),
+              }
+            : prev
+        );
+        fetchJourneyDetail(true);
+      },
+    });
+    if (!result.ok && !result.aborted) {
+      setToast({ message: result.error || 'Failed to add resource.', type: result.pending ? 'info' : 'error' });
+    } else if (result.ok) {
+      setToast({ message: 'Resource saved', type: 'success' });
     }
-    fetchJourneyDetail(true);
+    return result;
   };
 
-  const handleAddNote = async (topicId, content) => {
+  const handleAddNote = async (rawTopicId, content) => {
+    const topicId = resolvePersistedLearningId(rawTopicId, tempIdMapRef.current);
+    const knownTopics = [
+      ...(journeyData?.topics || []),
+      ...(selectedTopic ? [selectedTopic] : []),
+    ];
+    const block = getTopicActionBlockReason(rawTopicId, knownTopics, tempIdMapRef.current);
+    if (block) {
+      setToast({ message: block.error, type: 'info' });
+      return block;
+    }
     const res = await addLearningNote({
       journeyId: id,
       topicId,
@@ -1021,6 +1178,7 @@ export default function LearningJourneyDetail() {
       setToast({ message: res.error, type: 'error' });
       return res;
     }
+    detailEpochRef.current += 1;
     setSelectedTopic((prev) =>
       prev && prev.id === topicId
         ? { ...prev, notes: [res.note, ...(prev.notes || [])] }
@@ -1243,27 +1401,37 @@ export default function LearningJourneyDetail() {
 
       {/* QUICK ADD TOPIC FORM */}
       {addTopicOpen && (
-        <div className="p-3.5 sm:p-4 bg-white dark:bg-gray-800 border border-[#3d7a75]/30 dark:border-[#5fae9e]/30 rounded-2xl flex flex-wrap sm:flex-nowrap gap-2 animate-fadeIn">
-          <input
-            type="text"
-            placeholder="Topic title..."
-            value={quickTopicTitle}
-            onChange={e => setQuickTopicTitle(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleAddTopic();
-              }
-            }}
-            className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs dark:text-white"
-          />
-          <button
-            type="button"
-            onClick={() => handleAddTopic()}
-            className="w-full sm:w-auto min-h-[42px] text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl cursor-pointer shadow-xs transition-colors"
-          >
-            Add Topic
-          </button>
+        <div className="p-3.5 sm:p-4 bg-white dark:bg-gray-800 border border-[#3d7a75]/30 dark:border-[#5fae9e]/30 rounded-2xl space-y-2 animate-fadeIn">
+          <div className="flex flex-wrap sm:flex-nowrap gap-2">
+            <input
+              type="text"
+              placeholder="Topic title..."
+              value={quickTopicTitle}
+              onChange={e => {
+                setQuickTopicTitle(e.target.value);
+                if (addTopicError) setAddTopicError('');
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddTopic();
+                }
+              }}
+              disabled={savingTopic}
+              className="flex-1 min-w-0 min-h-[42px] px-3.5 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-xs dark:text-white disabled:opacity-60"
+            />
+            <button
+              type="button"
+              onClick={() => handleAddTopic()}
+              disabled={savingTopic || !quickTopicTitle.trim()}
+              className="w-full sm:w-auto min-h-[42px] text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] disabled:opacity-50 text-white px-4 py-2 rounded-xl cursor-pointer shadow-xs transition-colors"
+            >
+              {savingTopic ? 'Saving...' : 'Add Topic'}
+            </button>
+          </div>
+          {addTopicError && (
+            <p className="text-xs text-red-500 dark:text-red-400">{addTopicError}</p>
+          )}
         </div>
       )}
 

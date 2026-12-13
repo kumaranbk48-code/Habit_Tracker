@@ -1,5 +1,6 @@
 import { saveCachedData } from './offlineDb.js';
 import { getOnlineStatus } from './networkStatus.js';
+import { isTempLearningId, PENDING_TOPIC_ERROR } from './learningPending.js';
 
 export const OFFLINE_NOTES_MESSAGE = "You're offline. Notes can be changed when you're back online";
 
@@ -15,6 +16,9 @@ export async function addLearningNote({
 } = {}) {
   if (!session?.access_token || !journeyId || !fetchImpl) {
     return { ok: false, error: 'Not signed in.' };
+  }
+  if (isTempLearningId(topicId)) {
+    return { ok: false, pending: true, error: PENDING_TOPIC_ERROR };
   }
   if (!isOnline) {
     return { ok: false, offline: true, error: OFFLINE_NOTES_MESSAGE };

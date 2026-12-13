@@ -126,14 +126,16 @@ test('Audit Fix 3: Optimistic Updates & Saving Feedback', async (t) => {
 
   const learningPath = path.resolve(process.cwd(), 'src', 'pages', 'LearningJourneyDetail.jsx');
   const learningCode = fs.readFileSync(learningPath, 'utf8');
+  const learningPendingPath = path.resolve(process.cwd(), 'src', 'lib', 'learningPending.js');
+  const learningPendingCode = fs.readFileSync(learningPendingPath, 'utf8');
 
   await t.test('LearningJourneyDetail replaces tempTaskId with server task ID and targets rollback', () => {
     assert.ok(
-      learningCode.includes('savedTask?.id'),
-      'Learning subtasks must inspect returned server task id'
+      learningPendingCode.includes('savedTask?.id') && learningCode.includes('reconcileSavedTask'),
+      'Learning subtasks must inspect returned server task id via reconcileSavedTask'
     );
     assert.ok(
-      learningCode.includes('t.id === tempTaskId ? { ...t, ...savedTask, id: savedTask.id } : t'),
+      learningPendingCode.includes('id: savedTask.id') && learningPendingCode.includes('tempTaskId'),
       'Learning subtasks must replace tempTaskId with real savedTask.id'
     );
     assert.ok(

@@ -3,6 +3,7 @@ import Modal from '../Modal';
 import ConfirmDialog from '../ConfirmDialog';
 import CustomSelect from '../CustomSelect';
 import ContextualInfo from './ContextualInfo';
+import { isPendingLearningTopic, isPendingLearningTask } from '../../lib/learningPending';
 import {
   CheckSquare, Square, Plus, Link, FileText, Sparkles, Sliders,
   Trash2, Pencil, ExternalLink, Globe, Video, BookOpen, Layers, CheckCircle
@@ -26,9 +27,13 @@ export default function TopicWorkspaceModal({
 }) {
   const [activeTab, setActiveTab] = useState('tasks');
   const [taskInput, setTaskInput] = useState('');
+  const [savingAddTask, setSavingAddTask] = useState(false);
+  const [addTaskError, setAddTaskError] = useState('');
   const [resourceTitle, setResourceTitle] = useState('');
   const [resourceUrl, setResourceUrl] = useState('');
   const [resourceType, setResourceType] = useState('Website');
+  const [savingAddResource, setSavingAddResource] = useState(false);
+  const [addResourceError, setAddResourceError] = useState('');
   const [noteContent, setNoteContent] = useState('');
   const [savingAddNote, setSavingAddNote] = useState(false);
   const [addNoteError, setAddNoteError] = useState('');
@@ -39,6 +44,8 @@ export default function TopicWorkspaceModal({
   const [confirmState, setConfirmState] = useState(null); // { type: 'topic' | 'note', id: string }
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [masteryValue, setMasteryValue] = useState(0);
+
+  const topicIdentityKey = topic?._tempId || topic?.id || '';
 
   useEffect(() => {
     if (topic) {
@@ -51,34 +58,64 @@ export default function TopicWorkspaceModal({
     setEditNoteText('');
     setEditNoteError('');
     setAddNoteError('');
+    setAddTaskError('');
+    setAddResourceError('');
     setConfirmState(null);
-  }, [topic?.id]);
+  }, [topicIdentityKey]);
 
   if (!isOpen || !topic) return null;
 
+  const isTopicPending = isPendingLearningTopic(topic);
   const tasks = topic.tasks || [];
   const resources = topic.resources || [];
   const notes = topic.notes || [];
 
-  const handleAddTaskSubmit = (e) => {
+  const handleAddTaskSubmit = async (e) => {
     e.preventDefault();
-    if (!taskInput.trim()) return;
-    onAddTask(topic.id, taskInput.trim());
-    setTaskInput('');
+    const trimmed = taskInput.trim();
+    if (!trimmed || savingAddTask || isTopicPending) return;
+    setSavingAddTask(true);
+    setAddTaskError('');
+    try {
+      const res = await onAddTask(topic.id, trimmed);
+      if (res && res.ok === false) {
+        setAddTaskError(res.error || 'Failed to add task.');
+      } else {
+        setTaskInput('');
+      }
+    } catch (err) {
+      setAddTaskError(err?.message || 'Failed to add task.');
+    } finally {
+      setSavingAddTask(false);
+    }
   };
 
-  const handleAddResourceSubmit = (e) => {
+  const handleAddResourceSubmit = async (e) => {
     e.preventDefault();
-    if (!resourceTitle.trim() || !resourceUrl.trim()) return;
-    onAddResource(topic.id, resourceTitle.trim(), resourceUrl.trim(), resourceType);
-    setResourceTitle('');
-    setResourceUrl('');
+    const trimmedTitle = resourceTitle.trim();
+    const trimmedUrl = resourceUrl.trim();
+    if (!trimmedTitle || !trimmedUrl || savingAddResource || isTopicPending) return;
+    setSavingAddResource(true);
+    setAddResourceError('');
+    try {
+      const res = await onAddResource(topic.id, trimmedTitle, trimmedUrl, resourceType);
+      if (res && res.ok === false) {
+        setAddResourceError(res.error || 'Failed to add resource.');
+      } else {
+        setResourceTitle('');
+        setResourceUrl('');
+      }
+    } catch (err) {
+      setAddResourceError(err?.message || 'Failed to add resource.');
+    } finally {
+      setSavingAddResource(false);
+    }
   };
 
   const handleAddNoteSubmit = async (e) => {
     e.preventDefault();
     const trimmed = noteContent.trim();
-    if (!trimmed || savingAddNote) return;
+    if (!trimmed || savingAddNote || isTopicPending) return;
     setSavingAddNote(true);
     setAddNoteError('');
     try {
@@ -146,6 +183,7 @@ export default function TopicWorkspaceModal({
   };
 
   const handleMasteryChange = (val) => {
+    if (isTopicPending) return;
     const num = Math.min(100, Math.max(0, Number(val) || 0));
     setMasteryValue(num);
     onUpdateTopic(topic.id, { understanding_progress: num });
@@ -154,6 +192,12 @@ export default function TopicWorkspaceModal({
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={topic.title} maxWidth="max-w-3xl">
       <div className="py-1 space-y-4">
+        {isTopicPending && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/70 dark:border-amber-700/60 text-xs font-medium text-amber-800 dark:text-amber-200">
+            Saving topic to server... Controls will unlock automatically as soon as saving finishes.
+          </div>
+        )}
+
         {/* Dual Progress Rating Slider */}
         <div className="p-4 bg-[#eae7f5]/70 dark:bg-[#232042]/50 border border-[#eae7f5] dark:border-[#232042] rounded-2xl space-y-2">
           <div className="flex items-center justify-between text-xs">
@@ -172,8 +216,9 @@ export default function TopicWorkspaceModal({
             min="0"
             max="100"
             value={masteryValue}
+            disabled={isTopicPending}
             onChange={e => handleMasteryChange(e.target.value)}
-            className="w-full h-2 bg-[#eae7f5] dark:bg-[#232042] rounded-lg appearance-none cursor-pointer accent-[#7570ab]"
+            className="w-full h-2 bg-[#eae7f5] dark:bg-[#232042] rounded-lg appearance-none cursor-pointer accent-[#7570ab] disabled:opacity-50 disabled:cursor-not-allowed"
           />
         </div>
 
@@ -227,64 +272,86 @@ export default function TopicWorkspaceModal({
         {/* TAB 1: TASKS CHECKLIST */}
         {activeTab === 'tasks' && (
           <div className="space-y-3 animate-fadeIn">
-            <form onSubmit={handleAddTaskSubmit} className="flex gap-2">
-              <input
-                type="text"
-                placeholder="Add a new action step..."
-                value={taskInput}
-                onChange={e => setTaskInput(e.target.value)}
-                className="flex-1 px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white"
-              />
-              <button
-                type="submit"
-                className="flex items-center gap-1 text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-all"
-              >
-                <Plus size={14} /> Add Task
-              </button>
+            <form onSubmit={handleAddTaskSubmit} className="space-y-1.5">
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder={isTopicPending ? 'Saving topic...' : 'Add a new action step...'}
+                  value={taskInput}
+                  disabled={isTopicPending || savingAddTask}
+                  onChange={e => {
+                    setTaskInput(e.target.value);
+                    if (addTaskError) setAddTaskError('');
+                  }}
+                  className="flex-1 px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white disabled:opacity-50"
+                />
+                <button
+                  type="submit"
+                  disabled={isTopicPending || savingAddTask || !taskInput.trim()}
+                  className="flex items-center gap-1 text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus size={14} /> {savingAddTask ? 'Saving...' : 'Add Task'}
+                </button>
+              </div>
+              {addTaskError && (
+                <p className="text-xs text-red-500 dark:text-red-400">{addTaskError}</p>
+              )}
             </form>
 
             <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
               {tasks.length > 0 ? (
-                tasks.map(task => (
-                  <div
-                    key={task.id}
-                    className="flex items-center justify-between p-3 bg-white dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-xl hover:border-[#3d7a75]/50 dark:hover:border-[#5fae9e]/50 transition-all group"
-                  >
+                tasks.map(task => {
+                  const isTaskPending = isTopicPending || isPendingLearningTask(task);
+                  return (
                     <div
-                      onClick={() => onToggleTask(task.id, !task.completed)}
-                      className="flex items-center gap-3 flex-1 cursor-pointer"
+                      key={task.id}
+                      className="flex items-center justify-between p-3 bg-white dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-xl hover:border-[#3d7a75]/50 dark:hover:border-[#5fae9e]/50 transition-all group"
                     >
-                      {task.completed ? (
-                        <CheckSquare size={18} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
-                      ) : (
-                        <Square size={18} className="text-gray-400 flex-shrink-0" />
-                      )}
-                      <span className={`text-xs opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200 font-medium'}`}>
-                        {task.title}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {task.priority && (
-                        <span className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase">
-                          {task.priority}
+                      <div
+                        onClick={() => {
+                          if (!isTaskPending) onToggleTask(task.id, !task.completed);
+                        }}
+                        aria-disabled={isTaskPending}
+                        className={`flex items-center gap-3 flex-1 ${isTaskPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        {task.completed ? (
+                          <CheckSquare size={18} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
+                        ) : (
+                          <Square size={18} className="text-gray-400 flex-shrink-0" />
+                        )}
+                        <span className={`text-xs opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200 font-medium'}`}>
+                          {task.title}
                         </span>
-                      )}
-                      {onDeleteTask && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteTask(topic.id, task.id);
-                          }}
-                          className="text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors cursor-pointer"
-                          title="Delete task"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
+                        {isTaskPending && (
+                          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                            Saving...
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {task.priority && (
+                          <span className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase">
+                            {task.priority}
+                          </span>
+                        )}
+                        {onDeleteTask && (
+                          <button
+                            type="button"
+                            disabled={isTaskPending}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!isTaskPending) onDeleteTask(topic.id, task.id);
+                            }}
+                            className="text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={isTaskPending ? 'Subtask is still saving...' : 'Delete task'}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               ) : (
                 <div className="text-center py-6 text-gray-400 dark:text-gray-500 text-xs">
                   No tasks added yet for this topic. Add your first action step above.
@@ -303,15 +370,23 @@ export default function TopicWorkspaceModal({
                   type="text"
                   placeholder="Resource Title"
                   value={resourceTitle}
-                  onChange={e => setResourceTitle(e.target.value)}
-                  className="px-3 py-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white"
+                  disabled={isTopicPending || savingAddResource}
+                  onChange={e => {
+                    setResourceTitle(e.target.value);
+                    if (addResourceError) setAddResourceError('');
+                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white disabled:opacity-50"
                 />
                 <input
                   type="url"
                   placeholder="URL (https://...)"
                   value={resourceUrl}
-                  onChange={e => setResourceUrl(e.target.value)}
-                  className="px-3 py-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white"
+                  disabled={isTopicPending || savingAddResource}
+                  onChange={e => {
+                    setResourceUrl(e.target.value);
+                    if (addResourceError) setAddResourceError('');
+                  }}
+                  className="px-3 py-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg text-xs dark:text-white disabled:opacity-50"
                 />
                 <CustomSelect
                   value={resourceType}
@@ -326,11 +401,15 @@ export default function TopicWorkspaceModal({
                   <option value="Other">Other</option>
                 </CustomSelect>
               </div>
+              {addResourceError && (
+                <p className="text-xs text-red-500 dark:text-red-400">{addResourceError}</p>
+              )}
               <button
                 type="submit"
-                className="w-full text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white py-2 rounded-lg transition-colors flex items-center justify-center gap-1"
+                disabled={isTopicPending || savingAddResource || !resourceTitle.trim() || !resourceUrl.trim()}
+                className="w-full text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white py-2 rounded-lg transition-colors flex items-center justify-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Plus size={14} /> Add Resource Link
+                <Plus size={14} /> {savingAddResource ? 'Saving...' : 'Add Resource Link'}
               </button>
             </form>
 
@@ -354,8 +433,10 @@ export default function TopicWorkspaceModal({
                     </div>
                     {onDeleteResource && (
                       <button
+                        type="button"
+                        disabled={isTopicPending}
                         onClick={() => onDeleteResource(res.id)}
-                        className="text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] p-1"
+                        className="text-gray-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] p-1 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -377,18 +458,19 @@ export default function TopicWorkspaceModal({
             <form onSubmit={handleAddNoteSubmit} className="space-y-2">
               <textarea
                 rows={3}
-                placeholder="Write your personal notes, formulas, reflections, or cheat sheets..."
+                placeholder={isTopicPending ? 'Saving topic...' : 'Write your personal notes, formulas, reflections, or cheat sheets...'}
                 value={noteContent}
+                disabled={isTopicPending || savingAddNote}
                 onChange={e => setNoteContent(e.target.value)}
-                className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white resize-none"
+                className="w-full px-3.5 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl text-xs focus:ring-2 focus:ring-[#3d7a75] dark:focus:ring-[#5fae9e] focus:outline-none dark:text-white resize-none disabled:opacity-50"
               />
               {addNoteError && (
                 <p className="text-xs text-red-500 dark:text-red-400">{addNoteError}</p>
               )}
               <button
                 type="submit"
-                disabled={savingAddNote || !noteContent.trim()}
-                className="text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-colors flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                disabled={isTopicPending || savingAddNote || !noteContent.trim()}
+                className="text-xs font-semibold bg-[#3d7a75] hover:bg-[#2f5f5b] text-white px-4 py-2 rounded-xl transition-colors flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               >
                 <Plus size={14} /> {savingAddNote ? 'Saving...' : 'Save Note'}
               </button>
@@ -495,8 +577,9 @@ export default function TopicWorkspaceModal({
             </p>
             <button
               type="button"
+              disabled={isTopicPending}
               onClick={() => setConfirmState({ type: 'topic', id: topic.id })}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-red-500/40 text-red-500 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-red-500/40 text-red-500 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Trash2 size={14} /> Delete Topic
             </button>

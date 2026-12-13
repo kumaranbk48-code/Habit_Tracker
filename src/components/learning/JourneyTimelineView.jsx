@@ -4,6 +4,7 @@ import {
   Trash2, Plus, CheckSquare, Square, ChevronDown, ChevronUp, ExternalLink
 } from 'lucide-react';
 import { computeTopicProgress } from '../../lib/completionProgress';
+import { isPendingLearningTopic, isPendingLearningTask } from '../../lib/learningPending';
 
 export default function JourneyTimelineView({
   phases = [],
@@ -18,6 +19,8 @@ export default function JourneyTimelineView({
 }) {
   const [expandedTopics, setExpandedTopics] = useState({});
   const [newSubtaskTitle, setNewSubtaskTitle] = useState({});
+  const [addingSubtaskByTopic, setAddingSubtaskByTopic] = useState({});
+  const [subtaskErrorByTopic, setSubtaskErrorByTopic] = useState({});
 
   const toggleExpand = (topicId) => {
     setExpandedTopics(prev => ({
@@ -73,6 +76,7 @@ export default function JourneyTimelineView({
   };
 
   const renderTopicNode = (topic, idx, isLast) => {
+    const isTopicPending = isPendingLearningTopic(topic);
     const topicProgress = computeTopicProgress(topic);
     const isTopicCompleted = topicProgress.isCompleted;
     const topicPct = topicProgress.pct;
@@ -91,6 +95,7 @@ export default function JourneyTimelineView({
         <div
           onClick={(e) => {
             e.stopPropagation();
+            if (isTopicPending) return;
             if (onUpdateTopic) {
               const nextStatus = isTopicCompleted ? 'In Progress' : 'Completed';
               onUpdateTopic(topic.id, { status: nextStatus });
@@ -98,8 +103,15 @@ export default function JourneyTimelineView({
               onSelectTopic(topic);
             }
           }}
-          className={`w-8 h-8 rounded-full border-2 flex items-center justify-center flex-shrink-0 z-10 cursor-pointer shadow-sm transition-transform duration-200 hover:scale-110 ${statusMeta.color}`}
-          title={isTopicCompleted ? 'Click to mark In Progress' : 'Click to mark as Completed'}
+          aria-disabled={isTopicPending}
+          className={`w-8 h-8 rounded-full border-2 flex items-center justify-center flex-shrink-0 z-10 shadow-sm transition-transform duration-200 ${
+            isTopicPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer hover:scale-110'
+          } ${statusMeta.color}`}
+          title={
+            isTopicPending
+              ? 'Saving topic...'
+              : (isTopicCompleted ? 'Click to mark In Progress' : 'Click to mark as Completed')
+          }
         >
           <StatusIcon size={16} />
         </div>
@@ -118,23 +130,37 @@ export default function JourneyTimelineView({
             </div>
 
             <div className="flex items-center gap-2">
-              <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${statusMeta.badgeColor}`}>
-                {statusMeta.badge}
-              </span>
+              {isTopicPending ? (
+                <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+                  Saving...
+                </span>
+              ) : (
+                <span className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full ${statusMeta.badgeColor}`}>
+                  {statusMeta.badge}
+                </span>
+              )}
 
               {onUpdateTopic && (
                 <button
                   type="button"
+                  disabled={isTopicPending}
                   onClick={() => {
+                    if (isTopicPending) return;
                     const nextStatus = isTopicCompleted ? 'In Progress' : 'Completed';
                     onUpdateTopic(topic.id, { status: nextStatus });
                   }}
-                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    isTopicCompleted
-                      ? 'bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
-                      : 'bg-[#e3f3ee] dark:bg-[#1c3a32] text-[#2f6b5c] dark:text-[#7fd1b9] hover:bg-[#d5ece4]'
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition-colors ${
+                    isTopicPending
+                      ? 'opacity-50 cursor-not-allowed bg-gray-100 dark:bg-gray-700 text-gray-400'
+                      : isTopicCompleted
+                      ? 'cursor-pointer bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 hover:bg-gray-200'
+                      : 'cursor-pointer bg-[#e3f3ee] dark:bg-[#1c3a32] text-[#2f6b5c] dark:text-[#7fd1b9] hover:bg-[#d5ece4]'
                   }`}
-                  title={isTopicCompleted ? 'Mark as In Progress' : 'Mark Topic as Completed'}
+                  title={
+                    isTopicPending
+                      ? 'Topic is still saving...'
+                      : (isTopicCompleted ? 'Mark as In Progress' : 'Mark Topic as Completed')
+                  }
                 >
                   {isTopicCompleted ? 'Undo Complete' : 'Mark Complete'}
                 </button>
@@ -143,12 +169,13 @@ export default function JourneyTimelineView({
               {onDeleteTopic && (
                 <button
                   type="button"
+                  disabled={isTopicPending}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onDeleteTopic(topic.id);
+                    if (!isTopicPending) onDeleteTopic(topic.id);
                   }}
-                  className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-                  title="Delete topic"
+                  className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={isTopicPending ? 'Topic is still saving...' : 'Delete topic'}
                 >
                   <Trash2 size={14} />
                 </button>
@@ -215,39 +242,55 @@ export default function JourneyTimelineView({
               <div className="space-y-2 mt-2">
                 {topic.tasks && topic.tasks.length > 0 ? (
                   <div className="space-y-1.5">
-                    {topic.tasks.map(task => (
-                      <div
-                        key={task.id}
-                        className="flex items-center justify-between p-2 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200/60 dark:border-gray-700/60 hover:bg-gray-100/80 dark:hover:bg-gray-700/60 transition-colors"
-                      >
+                    {topic.tasks.map(task => {
+                      const isTaskPending = isTopicPending || isPendingLearningTask(task);
+                      return (
                         <div
-                          onClick={() => onToggleTask && onToggleTask(task.id, !task.completed)}
-                          className="flex items-center gap-2.5 flex-1 cursor-pointer min-w-0"
+                          key={task.id}
+                          className="flex items-center justify-between p-2 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200/60 dark:border-gray-700/60 hover:bg-gray-100/80 dark:hover:bg-gray-700/60 transition-colors"
                         >
-                          {task.completed ? (
-                            <CheckSquare size={16} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
-                          ) : (
-                            <Square size={16} className="text-gray-400 flex-shrink-0" />
-                          )}
-                          <span className={`text-xs truncate opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
-                            {task.title}
-                          </span>
-                        </div>
-                        {onDeleteTask && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteTask(topic.id, task.id);
+                          <div
+                            onClick={() => {
+                              if (!isTaskPending && onToggleTask) {
+                                onToggleTask(task.id, !task.completed);
+                              }
                             }}
-                            className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 p-1 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer flex-shrink-0 ml-2"
-                            title="Delete subtask"
+                            aria-disabled={isTaskPending}
+                            className={`flex items-center gap-2.5 flex-1 min-w-0 ${
+                              isTaskPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
                           >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                            {task.completed ? (
+                              <CheckSquare size={16} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
+                            ) : (
+                              <Square size={16} className="text-gray-400 flex-shrink-0" />
+                            )}
+                            <span className={`text-xs truncate opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
+                              {task.title}
+                            </span>
+                            {isTaskPending && (
+                              <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-300 flex-shrink-0">
+                                Saving...
+                              </span>
+                            )}
+                          </div>
+                          {onDeleteTask && (
+                            <button
+                              type="button"
+                              disabled={isTaskPending}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!isTaskPending) onDeleteTask(topic.id, task.id);
+                              }}
+                              className="text-gray-400 hover:text-red-500 dark:hover:text-red-400 p-1 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors cursor-pointer flex-shrink-0 ml-2 disabled:opacity-40 disabled:cursor-not-allowed"
+                              title={isTaskPending ? 'Subtask is still saving...' : 'Delete subtask'}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="text-[11px] text-gray-400 dark:text-gray-500 italic py-1">
@@ -257,30 +300,54 @@ export default function JourneyTimelineView({
 
                 {/* Inline Add Subtask Input */}
                 {onAddTask && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const val = newSubtaskTitle[topic.id]?.trim();
-                      if (!val) return;
-                      onAddTask(topic.id, val);
-                      setNewSubtaskTitle(prev => ({ ...prev, [topic.id]: '' }));
-                    }}
-                    className="flex items-center gap-1.5 pt-1"
-                  >
-                    <input
-                      type="text"
-                      placeholder="Add subtask / action step..."
-                      value={newSubtaskTitle[topic.id] || ''}
-                      onChange={(e) => setNewSubtaskTitle(prev => ({ ...prev, [topic.id]: e.target.value }))}
-                      className="flex-1 text-xs px-2.5 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg dark:text-white outline-none focus:ring-1 focus:ring-[#3d7a75]"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white text-xs font-semibold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                  <div className="space-y-1 pt-1">
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const val = newSubtaskTitle[topic.id]?.trim();
+                        if (!val || isTopicPending || addingSubtaskByTopic[topic.id]) return;
+                        setAddingSubtaskByTopic((prev) => ({ ...prev, [topic.id]: true }));
+                        setSubtaskErrorByTopic((prev) => ({ ...prev, [topic.id]: '' }));
+                        try {
+                          const res = await onAddTask(topic.id, val);
+                          if (res && res.ok === false) {
+                            setSubtaskErrorByTopic((prev) => ({ ...prev, [topic.id]: res.error || 'Failed to add subtask.' }));
+                          } else {
+                            setNewSubtaskTitle((prev) => ({ ...prev, [topic.id]: '' }));
+                          }
+                        } catch (err) {
+                          setSubtaskErrorByTopic((prev) => ({ ...prev, [topic.id]: err?.message || 'Failed to add subtask.' }));
+                        } finally {
+                          setAddingSubtaskByTopic((prev) => ({ ...prev, [topic.id]: false }));
+                        }
+                      }}
+                      className="flex items-center gap-1.5"
                     >
-                      <Plus size={12} /> Add
-                    </button>
-                  </form>
+                      <input
+                        type="text"
+                        placeholder={isTopicPending ? 'Saving topic...' : 'Add subtask / action step...'}
+                        value={newSubtaskTitle[topic.id] || ''}
+                        onChange={(e) => {
+                          setNewSubtaskTitle((prev) => ({ ...prev, [topic.id]: e.target.value }));
+                          if (subtaskErrorByTopic[topic.id]) {
+                            setSubtaskErrorByTopic((prev) => ({ ...prev, [topic.id]: '' }));
+                          }
+                        }}
+                        disabled={isTopicPending || addingSubtaskByTopic[topic.id]}
+                        className="flex-1 text-xs px-2.5 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg dark:text-white outline-none focus:ring-1 focus:ring-[#3d7a75] disabled:opacity-50"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isTopicPending || addingSubtaskByTopic[topic.id] || !(newSubtaskTitle[topic.id] || '').trim()}
+                        className="px-3 py-1.5 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white text-xs font-semibold rounded-lg flex items-center gap-1 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Plus size={12} /> {addingSubtaskByTopic[topic.id] ? 'Saving...' : 'Add'}
+                      </button>
+                    </form>
+                    {subtaskErrorByTopic[topic.id] && (
+                      <p className="text-[11px] text-red-500 dark:text-red-400">{subtaskErrorByTopic[topic.id]}</p>
+                    )}
+                  </div>
                 )}
               </div>
             )}

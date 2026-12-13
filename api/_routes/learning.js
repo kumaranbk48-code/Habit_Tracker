@@ -1119,6 +1119,9 @@ export default async function handler(req, res) {
 
       if (error) {
         console.error('[/api/learning] add_resource error:', error);
+        if (error.code === '23503') {
+          return res.status(404).json({ error: 'Learning topic or journey not found or access denied' });
+        }
         return res.status(500).json({ error: 'Failed to add resource' });
       }
 
@@ -1150,6 +1153,9 @@ export default async function handler(req, res) {
 
       if (error) {
         console.error('[/api/learning] add_note error:', error);
+        if (error.code === '23503') {
+          return res.status(404).json({ error: 'Learning topic or journey not found or access denied' });
+        }
         return res.status(500).json({ error: 'Failed to add note' });
       }
 
