@@ -209,7 +209,8 @@ function buildCanonicalSchedule(schedule = {}, fallbackFreq = null) {
   const rawFreq = hasExplicitRawFreq || schedule?.target_frequency !== undefined
     ? (freqSource || null)
     : (fallbackFreq || null);
-  const days = normalizeWeekdayList(
+  const explicitDaysArray = normalizeWeekdayList(schedule?.days_of_week, null);
+  const weeklyFallbackDays = normalizeWeekdayList(
     schedule?.days_of_week,
     schedule?.scheduled_weekday ?? schedule?.weekday ?? schedule?.day_of_week ?? null
   );
@@ -217,26 +218,53 @@ function buildCanonicalSchedule(schedule = {}, fallbackFreq = null) {
     schedule?.day_of_month ?? schedule?.target_day ?? schedule?.monthly_day
   );
 
-  if (!hasFreq && Array.isArray(days) && days.length > 0) {
+  if (!hasFreq && Array.isArray(explicitDaysArray) && explicitDaysArray.length > 0) {
     return {
       target_frequency: null,
-      days_of_week: days,
+      days_of_week: explicitDaysArray,
       day_of_month: null,
       unset_frequency_with_days: true,
+      custom_days_override: true,
     };
   }
 
   const freq = rawFreq || 'Daily';
   if (freq === 'Daily') {
-    return { target_frequency: 'Daily', days_of_week: null, day_of_month: null, unset_frequency_with_days: false };
+    const hasLegacyDays = Array.isArray(explicitDaysArray) && explicitDaysArray.length > 0;
+    return {
+      target_frequency: 'Daily',
+      days_of_week: hasLegacyDays ? explicitDaysArray : null,
+      day_of_month: null,
+      unset_frequency_with_days: false,
+      custom_days_override: hasLegacyDays,
+    };
   }
   if (freq === 'Weekly') {
-    return { target_frequency: 'Weekly', days_of_week: days, day_of_month: null, unset_frequency_with_days: false };
+    return {
+      target_frequency: 'Weekly',
+      days_of_week: weeklyFallbackDays,
+      day_of_month: null,
+      unset_frequency_with_days: false,
+      custom_days_override: false,
+    };
   }
   if (freq === 'Monthly') {
-    return { target_frequency: 'Monthly', days_of_week: null, day_of_month: dom, unset_frequency_with_days: false };
+    const hasLegacyDays = Array.isArray(explicitDaysArray) && explicitDaysArray.length > 0;
+    return {
+      target_frequency: 'Monthly',
+      days_of_week: hasLegacyDays ? explicitDaysArray : null,
+      day_of_month: dom,
+      unset_frequency_with_days: false,
+      custom_days_override: hasLegacyDays,
+    };
   }
-  return { target_frequency: freq, days_of_week: days, day_of_month: dom, unset_frequency_with_days: false };
+  return {
+    target_frequency: freq,
+    days_of_week: weeklyFallbackDays,
+    day_of_month: dom,
+    unset_frequency_with_days: false,
+    custom_days_override: Array.isArray(explicitDaysArray) && explicitDaysArray.length > 0,
+  };
 }
 
 function toScheduleComparisonKey(normSchedule) {
@@ -244,6 +272,10 @@ function toScheduleComparisonKey(normSchedule) {
   if (s.unset_frequency_with_days) {
     const sorted = [...(s.days_of_week || [])].sort();
     return `unset:${sorted.join(',')}`;
+  }
+  if (s.custom_days_override && Array.isArray(s.days_of_week) && s.days_of_week.length > 0) {
+    const sorted = [...s.days_of_week].sort();
+    return `legacy:${s.target_frequency}:${sorted.join(',')}`;
   }
   if (s.target_frequency === 'Weekly') {
     const days = Array.isArray(s.days_of_week) && s.days_of_week.length > 0
@@ -265,6 +297,7 @@ export function resolveHabitScheduleForDate(habit, dateStr = null) {
       days_of_week: null,
       day_of_month: null,
       unset_frequency_with_days: false,
+      custom_days_override: false,
     };
   }
 
@@ -295,6 +328,7 @@ export function resolveHabitScheduleForDate(habit, dateStr = null) {
         days_of_week: resolved.days_of_week,
         day_of_month: resolved.day_of_month,
         unset_frequency_with_days: resolved.unset_frequency_with_days,
+        custom_days_override: resolved.custom_days_override,
       };
     }
   }
@@ -305,6 +339,7 @@ export function resolveHabitScheduleForDate(habit, dateStr = null) {
     days_of_week: base.days_of_week,
     day_of_month: base.day_of_month,
     unset_frequency_with_days: base.unset_frequency_with_days,
+    custom_days_override: base.custom_days_override,
   };
 }
 
@@ -336,10 +371,10 @@ export function formatHabitScheduleLabel(habit, dateStr = null) {
   if (!habit) return '';
   const effective = resolveHabitScheduleForDate(habit, dateStr);
   const freq = effective.target_frequency || 'Daily';
-  if (freq === 'Weekly' || effective.unset_frequency_with_days) {
+  if (freq === 'Weekly' || effective.unset_frequency_with_days || effective.custom_days_override) {
     const { days, isLegacyDefault } = getEffectiveWeeklyDays(habit, dateStr);
     const joined = days.join(', ');
-    if (effective.unset_frequency_with_days) {
+    if (effective.unset_frequency_with_days || effective.custom_days_override) {
       return `Every ${joined}`;
     }
     return isLegacyDefault ? `Every ${joined} (default)` : `Every ${joined}`;
@@ -462,6 +497,13 @@ export function buildUpdatedScheduleHistory(existingHabit, nextSchedule, created
     if (s.unset_frequency_with_days) {
       return { target_frequency: null, days_of_week: s.days_of_week, day_of_month: null };
     }
+    if (s.custom_days_override && Array.isArray(s.days_of_week) && s.days_of_week.length > 0) {
+      return {
+        target_frequency: s.target_frequency,
+        days_of_week: s.days_of_week,
+        day_of_month: s.target_frequency === 'Monthly' ? s.day_of_month : null,
+      };
+    }
     if (s.target_frequency === 'Daily') {
       return { target_frequency: 'Daily', days_of_week: null, day_of_month: null };
     }
@@ -516,8 +558,8 @@ export function matchesHabitScheduleOnDate(habit, dateStr) {
   const effective = resolveHabitScheduleForDate(habit, dateStr);
   const freq = effective.target_frequency || 'Daily';
 
-  // Legacy habits with omitted target_frequency only honor custom days_of_week
-  if (effective.unset_frequency_with_days && Array.isArray(effective.days_of_week) && effective.days_of_week.length > 0) {
+  // Legacy rows with non-empty days_of_week (including Daily/Monthly or omitted frequency) honor days_of_week first
+  if ((effective.custom_days_override || effective.unset_frequency_with_days) && Array.isArray(effective.days_of_week) && effective.days_of_week.length > 0) {
     const customDays = effective.days_of_week.map((day) => String(day).trim().toLowerCase());
     return (
       customDays.includes(dayNameShort) ||

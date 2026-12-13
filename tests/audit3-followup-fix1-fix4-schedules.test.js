@@ -447,6 +447,157 @@ test('Fix 1 (UI metadata omission, legacy unset/multi-day defaults, and older-cl
   assert.equal(habitEligibility.matchesHabitScheduleOnDate(updatedUnset, '2026-12-08'), false, 'Tue Dec 8 must stay unscheduled under prior unset-frequency [Mon, Wed]');
 });
 
+test('Fix 1 (legacy non-empty days_of_week on Daily/Monthly): honors days_of_week on reads & baseline seeding while keeping explicit rules for new/edited habits', async (t) => {
+  const legacyMonthlyWed = {
+    id: 'h-leg-m-wed',
+    user_id: 'u1',
+    habit_name: 'Legacy Monthly Wed',
+    target_frequency: 'Monthly',
+    days_of_week: ['Wed'],
+    day_of_month: null,
+    status: 'active',
+    created_at: '2026-12-01T00:00:00.000Z',
+    archived_at: null,
+  };
+  const legacyDailyWed = {
+    id: 'h-leg-d-wed',
+    user_id: 'u1',
+    habit_name: 'Legacy Daily Wed',
+    target_frequency: 'Daily',
+    days_of_week: ['Wed'],
+    day_of_month: null,
+    status: 'active',
+    created_at: '2026-12-01T00:00:00.000Z',
+    archived_at: null,
+  };
+
+  // 1. Reads with NO edit: Monthly [Wed] counts Wednesday Dec 9 tick; Daily [Wed] does NOT add other days
+  assert.equal(habitEligibility.matchesHabitScheduleOnDate(legacyMonthlyWed, '2026-12-09'), true, 'Legacy Monthly [Wed] matches Wed Dec 9');
+  assert.equal(habitEligibility.matchesHabitScheduleOnDate(legacyMonthlyWed, '2026-12-01'), false, 'Legacy Monthly [Wed] honors [Wed] before default 1st');
+  assert.equal(habitEligibility.formatHabitScheduleLabel(legacyMonthlyWed, '2026-12-09'), 'Every Wed');
+
+  assert.equal(habitEligibility.matchesHabitScheduleOnDate(legacyDailyWed, '2026-12-09'), true, 'Legacy Daily [Wed] matches Wed Dec 9');
+  assert.equal(habitEligibility.matchesHabitScheduleOnDate(legacyDailyWed, '2026-12-10'), false, 'Legacy Daily [Wed] must NOT add Thu Dec 10');
+  assert.equal(
+    habitEligibility.countHabitEligibleDaysInRange(legacyDailyWed, '2026-12-07', '2026-12-13', { timeZone: 'UTC' }),
+    1,
+    'Legacy Daily [Wed] only counts 1 eligible day across the week'
+  );
+
+  const wedDayStats = habitEligibility.computeDayHabitStats(
+    [legacyMonthlyWed, legacyDailyWed],
+    [
+      { id: 't-m', habit_id: 'h-leg-m-wed', completion_date: '2026-12-09', status: true },
+      { id: 't-d', habit_id: 'h-leg-d-wed', completion_date: '2026-12-09', status: true },
+    ],
+    '2026-12-09',
+    { timeZone: 'UTC', todayYMD: '2026-12-10', respectSchedule: true }
+  );
+  assert.equal(wedDayStats.completed, 2);
+  assert.equal(wedDayStats.possible, 2);
+
+  const thuDayStats = habitEligibility.computeDayHabitStats(
+    [legacyMonthlyWed, legacyDailyWed],
+    [],
+    '2026-12-10',
+    { timeZone: 'UTC', todayYMD: '2026-12-10', respectSchedule: true }
+  );
+  assert.equal(thuDayStats.possible, 0, 'Neither legacy [Wed] habit adds Thursday as possible');
+
+  // 2. API Reports + Edit + Create behavior
+  const state = {
+    habits: [{ ...legacyMonthlyWed }, { ...legacyDailyWed }],
+    habit_tracking: [
+      { id: 't-m', user_id: 'u1', habit_id: 'h-leg-m-wed', completion_date: '2026-12-09', status: true },
+      { id: 't-d', user_id: 'u1', habit_id: 'h-leg-d-wed', completion_date: '2026-12-09', status: true },
+    ],
+  };
+  createSchemaAwareDbMock(t, state, { userId: 'u1', timeZone: 'UTC' });
+
+  await withMockedClock('2026-12-10T10:00:00.000Z', async () => {
+    // Reports counts Wed Dec 9 tick on unedited legacy Monthly [Wed] and only Wed eligible day for Daily [Wed]
+    const repBefore = createMockRes();
+    await reportsHandler({
+      method: 'GET',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      query: { type: 'custom', fromDate: '2026-12-07', toDate: '2026-12-10' },
+    }, repBefore);
+    assert.equal(repBefore.statusCode, 200);
+    const mStatBefore = repBefore.body.habitStats.find((s) => s.id === 'h-leg-m-wed');
+    const dStatBefore = repBefore.body.habitStats.find((s) => s.id === 'h-leg-d-wed');
+    assert.equal(mStatBefore.count, 1);
+    assert.equal(mStatBefore.eligibleDays, 1);
+    assert.equal(dStatBefore.count, 1);
+    assert.equal(dStatBefore.eligibleDays, 1);
+
+    // Edit legacy Monthly [Wed] -> explicit Monthly 15th: seeds baseline [Wed] in schedule_history[0] & applies 15th prospectively
+    const editMRes = createMockRes();
+    await habitsHandler({
+      method: 'PUT',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      body: { id: 'h-leg-m-wed', target_frequency: 'Monthly', day_of_month: 15 },
+    }, editMRes);
+    assert.equal(editMRes.statusCode, 200);
+    assert.equal(editMRes.body.days_of_week, null);
+    assert.equal(editMRes.body.day_of_month, 15);
+    assert.deepEqual(editMRes.body.schedule_history[0], {
+      effective_from: '2026-12-01',
+      target_frequency: 'Monthly',
+      days_of_week: ['Wed'],
+      day_of_month: null,
+    });
+    assert.deepEqual(editMRes.body.schedule_history[1], {
+      effective_from: '2026-12-11',
+      target_frequency: 'Monthly',
+      days_of_week: null,
+      day_of_month: 15,
+    });
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(editMRes.body, '2026-12-09'), true, 'Past Wed Dec 9 tick stays valid via baseline history');
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(editMRes.body, '2026-12-15'), true, 'Edited Monthly 15th takes effect');
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(editMRes.body, '2026-12-16'), false, 'Next Wed Dec 16 follows explicit Monthly rule');
+
+    // Edit legacy Daily [Wed] -> explicit Daily (clearing days_of_week): seeds baseline [Wed], becomes daily starting Dec 11
+    const editDRes = createMockRes();
+    await habitsHandler({
+      method: 'PUT',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      body: { id: 'h-leg-d-wed', target_frequency: 'Daily', days_of_week: null },
+    }, editDRes);
+    assert.equal(editDRes.statusCode, 200);
+    assert.equal(editDRes.body.days_of_week, null);
+    assert.deepEqual(editDRes.body.schedule_history[0], {
+      effective_from: '2026-12-01',
+      target_frequency: 'Daily',
+      days_of_week: ['Wed'],
+      day_of_month: null,
+    });
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(editDRes.body, '2026-12-10'), false, 'Today Dec 10 still keeps baseline [Wed]');
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(editDRes.body, '2026-12-11'), true, 'Tomorrow Dec 11 follows explicit Daily');
+
+    // Newly created Daily/Monthly habits keep explicit frequency rules even if stale days_of_week is sent
+    const newDaily = createMockRes();
+    await habitsHandler({
+      method: 'POST',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      body: { habit_name: 'New Explicit Daily', target_frequency: 'Daily', days_of_week: ['Wed'] },
+    }, newDaily);
+    assert.equal(newDaily.statusCode, 201);
+    assert.equal(newDaily.body.days_of_week, null);
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(newDaily.body, '2026-12-10'), true);
+
+    const newMonthly = createMockRes();
+    await habitsHandler({
+      method: 'POST',
+      headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
+      body: { habit_name: 'New Explicit Monthly', target_frequency: 'Monthly', day_of_month: 15, days_of_week: ['Wed'] },
+    }, newMonthly);
+    assert.equal(newMonthly.statusCode, 201);
+    assert.equal(newMonthly.body.days_of_week, null);
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(newMonthly.body, '2026-12-16'), false, 'Wed Dec 16 is not due under explicit Monthly 15th');
+    assert.equal(habitEligibility.matchesHabitScheduleOnDate(newMonthly.body, '2026-12-15'), true);
+  });
+});
+
 test('Fix 4: strict missing-column detection, days_of_week read fallback without check-in guessing, and 503 on unmigrated schedule writes', async (t) => {
   // 1. Missing schedule_history must NEVER match day_of_month or generic 'habits' text, nor non-schema codes
   const schedHistErr = {

@@ -86,7 +86,7 @@ export default function HabitGroupTable({
                         {(() => {
                           const effectiveSched = resolveHabitScheduleForDate(habit, effectiveToday);
                           const pendingChange = getPendingScheduleChange(habit, effectiveToday);
-                          const showSchedBadge = (effectiveSched.target_frequency && effectiveSched.target_frequency !== 'Daily') || effectiveSched.unset_frequency_with_days;
+                          const showSchedBadge = effectiveSched.custom_days_override || (effectiveSched.target_frequency && effectiveSched.target_frequency !== 'Daily') || effectiveSched.unset_frequency_with_days;
                           return (
                             <>
                               {showSchedBadge && (
