@@ -82,13 +82,13 @@ test('F12: weekly digest uses shared XP/level/streak logic, all-time data, user 
   // Total completions = 20 + 3 = 23 -> base = 230
   // Current streak = 3 -> streakBonus = 6
   // Completed goals = 1 -> goalBonus = 100
-  // Perfect days = 10 (Nov 16..25 when paused excluded) + 3 (Dec 7,8,9 when paused excluded & deleted already past archived_at!) = 13 -> perfectBonus = 650
-  // Total XP = 230 + 6 + 100 + 650 = 986 -> Level 4 (Consistent=250, Dedicated=500, Motivated=1000)
+  // FIX 4: h-paused existed since 2026-11-01, so past days without h-paused (Nov 16..25 & Dec 7..9) are NOT perfect days (0)
+  // Total XP = 230 + 6 + 100 + 0 = 336 -> Level 2 (Consistent=250)
   const expectedXp = calculateXP({
     totalAllTimeCompletions: 23,
     currentStreak: 3,
     completedGoals: 1,
-    perfectDayCount: 13,
+    perfectDayCount: 0,
   });
   const expectedLevel = getLevelInfo(expectedXp).current.level;
 

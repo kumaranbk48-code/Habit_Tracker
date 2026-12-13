@@ -114,7 +114,7 @@ test('F13: season review uses max(start, created_at), never falls back to all ha
     status: 'active',
   };
 
-  // Season dec 1..dec 20 with h1 (9 eligible days Dec 1..9), h2 (5 eligible days Dec 5..9), h3 paused (0 eligible)
+  // Season dec 1..dec 20 with h1 (9 eligible days Dec 1..9), h2 (5 eligible days Dec 5..9), h3 paused (8 past days Dec 1..8 count per FIX 4, Dec 9 excluded)
   const activeSeason = {
     id: 's-active',
     user_id: 'u1',
@@ -179,8 +179,8 @@ test('F13: season review uses max(start, created_at), never falls back to all ha
     assert.equal(h1Stat.expectedDays, 9);
     assert.equal(h2Stat.expectedDays, 5, 'h2 created Dec 5 only has 5 eligible days through Dec 9, not 9');
     assert.equal(h2Stat.rate, 60, '3 / 5 = 60%');
-    assert.equal(h3Stat.expectedDays, 0, 'Paused habit excluded from expectedDays');
-    assert.equal(revRes.body.overallRate, Math.round((4 / 14) * 100));
+    assert.equal(h3Stat.expectedDays, 8, 'Paused habit keeps past days Dec 1..8 (< Dec 9) and excludes today Dec 9');
+    assert.equal(revRes.body.overallRate, Math.round((4 / 22) * 100));
 
     // 3. Future season returns "Starts in 5 days" and dayNumber 0 / progressPct 0 before start
     const listRes = createMockRes();

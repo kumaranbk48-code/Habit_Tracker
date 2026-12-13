@@ -239,7 +239,7 @@ export function isHabitEligibleOnDate(habit, dateStr, options = {}) {
 
 export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, options = {}) {
   if (!habit || !startDateStr || !endDateStr || startDateStr > endDateStr) return 0;
-  const { timeZone = null, todayYMD = null } = options || {};
+  const { timeZone = null, todayYMD = null, includePaused = false } = options || {};
   const archivedDate = todayYMD ? getHabitArchivedDateStr(habit, { timeZone }) : null;
   const [sy, sm, sd] = startDateStr.split('-').map(Number);
   const [ey, em, ed] = endDateStr.split('-').map(Number);
@@ -252,7 +252,9 @@ export function countHabitEligibleDaysInRange(habit, startDateStr, endDateStr, o
     if (todayYMD && dStr === todayYMD && archivedDate === todayYMD) {
       continue;
     }
-    if (isHabitEligibleOnDate(habit, dStr, options)) {
+    const isPastDay = Boolean(todayYMD) && dStr < todayYMD;
+    const effectiveIncludePaused = Boolean(includePaused) || isPastDay;
+    if (isHabitEligibleOnDate(habit, dStr, { ...options, includePaused: effectiveIncludePaused })) {
       count += 1;
     }
   }
@@ -270,12 +272,14 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
     todayYMD = null,
   } = options || {};
 
+  const isPastDay = Boolean(todayYMD) && dateStr < todayYMD;
+  const effectiveIncludePaused = includePaused || isPastDay;
   const isEvaluatingToday = Boolean(todayYMD) && dateStr === todayYMD;
   const eligibleHabits = (habits || []).filter((h) => {
     if (!isHabitEligibleOnDate(h, dateStr, {
       timeZone,
       defaultCreatedToday,
-      includePaused,
+      includePaused: effectiveIncludePaused,
       respectSchedule,
       activeSeasonHabitIds,
     })) {
@@ -300,7 +304,7 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
   for (const h of habits || []) {
     if (h && h.id !== undefined && h.id !== null) {
       habitById.set(h.id, h);
-      if (!includePaused && isHabitPaused(h)) {
+      if (!effectiveIncludePaused && isHabitPaused(h)) {
         pausedHabitIds.add(h.id);
       }
     }
@@ -318,7 +322,7 @@ export function computeDayHabitStats(habits = [], trackingLogs = [], dateStr, op
     }
 
     if (row.habit_id !== undefined && row.habit_id !== null) {
-      if (!includePaused && pausedHabitIds.has(row.habit_id)) continue;
+      if (!effectiveIncludePaused && pausedHabitIds.has(row.habit_id)) continue;
       const habit = habitById.get(row.habit_id);
       const isArchivedHabit = Boolean(habit?.archived_at);
       if (!eligibleHabitIds.has(row.habit_id) && !isArchivedHabit) {
