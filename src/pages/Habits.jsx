@@ -34,6 +34,14 @@ import {
 } from '../lib/optimisticCrud';
 import { computeHabitProgressSummary, formatTodayCounts } from '../lib/habitProgress';
 import {
+  SCHEDULE_WEEKDAY_OPTIONS,
+  matchesHabitScheduleOnDate,
+  validateHabitScheduleInput,
+  getEffectiveWeeklyDay,
+  getEffectiveMonthlyDay,
+  formatHabitScheduleLabel,
+} from '../lib/habitEligibility';
+import {
   MAX_HABIT_NAME_LENGTH,
   getMaxQuantityForUnit,
   validateHabitName,
@@ -97,6 +105,8 @@ export default function Habits() {
     habit_name: '',
     category: 'Health',
     target_frequency: 'Daily',
+    scheduled_weekday: '',
+    day_of_month: '',
     tracking_type: 'boolean',
     target_quantity: '',
     unit: '',
@@ -337,6 +347,8 @@ export default function Habits() {
       habit_name: '',
       category: 'Health',
       target_frequency: 'Daily',
+      scheduled_weekday: '',
+      day_of_month: '',
       tracking_type: 'boolean',
       target_quantity: '',
       unit: '',
@@ -349,11 +361,15 @@ export default function Habits() {
 
   const openEdit = (habit) => {
     const isOldBlue = (c) => !c || ['#3b82f6', '#2563eb', '#1d4ed8', '#60a5fa', '#93c5fd', '#1e40af', '#1e3a8a', '#0075ff', '#38bdf8', '#0284c7'].includes(String(c).toLowerCase().trim());
+    const weeklyInfo = habit.target_frequency === 'Weekly' ? getEffectiveWeeklyDay(habit, today) : null;
+    const monthlyInfo = habit.target_frequency === 'Monthly' ? getEffectiveMonthlyDay(habit, today) : null;
     setEditing(habit);
     setForm({
       habit_name: habit.habit_name,
       category: habit.category,
       target_frequency: habit.target_frequency,
+      scheduled_weekday: weeklyInfo ? weeklyInfo.day : '',
+      day_of_month: monthlyInfo ? String(monthlyInfo.day) : '',
       tracking_type: habit.tracking_type || 'boolean',
       target_quantity: habit.target_quantity ?? '',
       unit: habit.unit || '',
@@ -371,6 +387,16 @@ export default function Habits() {
     const nameCheck = validateHabitName(form.habit_name);
     if (!nameCheck.valid) {
       setToast({ message: `Habit name must be 1–${MAX_HABIT_NAME_LENGTH} characters.`, type: 'error' });
+      return;
+    }
+
+    const scheduleCheck = validateHabitScheduleInput({
+      target_frequency: form.target_frequency,
+      scheduled_weekday: form.scheduled_weekday,
+      day_of_month: form.day_of_month,
+    }, { requireExplicit: true });
+    if (!scheduleCheck.valid) {
+      setToast({ message: scheduleCheck.error, type: 'error' });
       return;
     }
 
@@ -394,15 +420,29 @@ export default function Habits() {
     const originalHabit = editing ? habits.find((h) => h.id === editing.id) : null;
     let tempHabitId = null;
 
+    const schedulePayload = {
+      target_frequency: scheduleCheck.target_frequency,
+      days_of_week: scheduleCheck.days_of_week,
+      day_of_month: scheduleCheck.day_of_month,
+    };
+    const apiPayload = {
+      habit_name: form.habit_name.trim(),
+      category: form.category,
+      ...schedulePayload,
+      tracking_type: form.tracking_type,
+      target_quantity: form.tracking_type === 'quantity' ? Number(form.target_quantity) : null,
+      unit: form.tracking_type === 'quantity' ? form.unit.trim() : '',
+      time_of_day: form.time_of_day,
+      color: form.color,
+      timer_duration: form.timer_duration || null,
+    };
+
     // Apply optimistic create/edit immediately so the list reflects changes without delay
     if (editing) {
-      setHabits((prev) => prev.map((h) => (h.id === editing.id ? { ...h, ...form } : h)));
+      setHabits((prev) => prev.map((h) => (h.id === editing.id ? { ...h, ...apiPayload } : h)));
     } else {
       const draftHabit = {
-        ...form,
-        habit_name: form.habit_name.trim(),
-        target_quantity: form.tracking_type === 'quantity' ? Number(form.target_quantity) : null,
-        unit: form.tracking_type === 'quantity' ? form.unit.trim() : '',
+        ...apiPayload,
         status: 'active',
         created_at: new Date().toISOString(),
       };
@@ -414,7 +454,7 @@ export default function Habits() {
 
     try {
       const method = editing ? 'PUT' : 'POST';
-      const body = editing ? { ...form, id: editing.id } : form;
+      const body = editing ? { ...apiPayload, id: editing.id } : apiPayload;
       const res = await fetch('/api/habits', {
         method,
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
@@ -559,6 +599,14 @@ export default function Habits() {
     const existing = tracking.find((t) => t.habit_id === habitId);
     const newStatus = existing ? !existing.status : true;
 
+    if (newStatus && targetHabit && !matchesHabitScheduleOnDate(targetHabit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(targetHabit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
+
     setPoppingHabit(habitId);
     setTimeout(() => setPoppingHabit(null), 400);
 
@@ -661,7 +709,22 @@ export default function Habits() {
       setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
       return;
     }
+
+    if (!matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
     const existing = tracking.find((t) => t.habit_id === habitId);
+    if (!reset && habit && !matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
     const oldQty = existing?.quantity_completed || 0;
     const newQty = reset ? 0 : Math.max(0, oldQty + Number(amount));
     if (!reset) {
@@ -782,6 +845,14 @@ export default function Habits() {
 
     if (habit?.status === 'paused' || habit?.archived_at) {
       setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
+      return;
+    }
+
+    if (!matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
       return;
     }
 
@@ -1290,10 +1361,10 @@ export default function Habits() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3 text-xs text-slate-400 mb-4">
+                        <div className="flex items-center gap-3 text-xs text-slate-400 mb-4 flex-wrap">
                           <span className="flex items-center gap-1">
                             <Flame size={13} className="text-amber-400" />
-                            {habit.target_frequency}
+                            {formatHabitScheduleLabel(habit, today)}
                           </span>
                           {habit.timer_duration && (
                             <span className="flex items-center gap-1 text-teal-400">
@@ -1310,6 +1381,45 @@ export default function Habits() {
                           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
                             ⏸ Paused
                           </span>
+                        ) : !matchesHabitScheduleOnDate(habit, today) ? (
+                          habit.tracking_type === 'quantity' ? (
+                            quantityDone > 0 ? (
+                              <div className="min-w-[104px] flex-1 max-w-full">
+                                <QuantityTracker
+                                  current={quantityDone}
+                                  target={habit.target_quantity}
+                                  unit={habit.unit}
+                                  disableAdd={true}
+                                  onAdd={(amt) => handleLogQuantity(habit.id, amt)}
+                                  onReset={() => handleLogQuantity(habit.id, null, true)}
+                                />
+                              </div>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/[0.03] text-slate-400 border border-white/[0.08]"
+                                title={`Scheduled: ${formatHabitScheduleLabel(habit, today)}`}
+                              >
+                                Not due today
+                              </span>
+                            )
+                          ) : done ? (
+                            <motion.button
+                              whileTap={{ scale: 0.92 }}
+                              onClick={() => toggleHabit(habit.id)}
+                              className="flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-200 border cursor-pointer min-w-0 max-w-full bg-[#178274] border-teal-500 text-white shadow-md shadow-teal-950/40"
+                              title="Undo existing check-in"
+                            >
+                              <Check size={15} className="flex-shrink-0 text-white" />
+                              <span className="truncate">Completed ✓</span>
+                            </motion.button>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/[0.03] text-slate-400 border border-white/[0.08]"
+                              title={`Scheduled: ${formatHabitScheduleLabel(habit, today)}`}
+                            >
+                              Not due today
+                            </span>
+                          )
                         ) : habit.tracking_type === 'quantity' ? (
                           <div className="min-w-[104px] flex-1 max-w-full">
                             <QuantityTracker
@@ -1387,6 +1497,7 @@ export default function Habits() {
                 icon={Sun}
                 habits={dailyHabits}
                 poppingHabit={poppingHabit}
+                today={today}
                 isCompleted={isCompleted}
                 getQuantity={getQuantity}
                 onToggle={toggleHabit}
@@ -1399,6 +1510,7 @@ export default function Habits() {
                 icon={CalendarDays}
                 habits={weeklyHabits}
                 poppingHabit={poppingHabit}
+                today={today}
                 isCompleted={isCompleted}
                 getQuantity={getQuantity}
                 onToggle={toggleHabit}
@@ -1411,6 +1523,7 @@ export default function Habits() {
                 icon={CalendarRange}
                 habits={monthlyHabits}
                 poppingHabit={poppingHabit}
+                today={today}
                 isCompleted={isCompleted}
                 getQuantity={getQuantity}
                 onToggle={toggleHabit}
@@ -1474,7 +1587,15 @@ export default function Habits() {
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Frequency</label>
               <CustomSelect
                 value={form.target_frequency}
-                onChange={(e) => setForm({ ...form, target_frequency: e.target.value })}
+                onChange={(e) => {
+                  const nextFreq = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    target_frequency: nextFreq,
+                    scheduled_weekday: nextFreq === 'Weekly' ? prev.scheduled_weekday : '',
+                    day_of_month: nextFreq === 'Monthly' ? prev.day_of_month : '',
+                  }));
+                }}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
               >
                 {frequencies.map((f) => (
@@ -1495,6 +1616,61 @@ export default function Habits() {
               />
             </div>
           </div>
+
+          {form.target_frequency === 'Weekly' && (
+            <div className="min-w-0">
+              <label htmlFor="habit-weekday-select" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Scheduled Weekday <span className="text-rose-400">*</span>
+              </label>
+              <CustomSelect
+                id="habit-weekday-select"
+                name="scheduled_weekday"
+                required
+                value={form.scheduled_weekday}
+                onChange={(e) => setForm({ ...form, scheduled_weekday: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="">Choose weekday...</option>
+                {SCHEDULE_WEEKDAY_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </CustomSelect>
+              {editing?.target_frequency === 'Weekly' && !(Array.isArray(editing.days_of_week) && editing.days_of_week.length > 0) && (
+                <p className="mt-1 text-[11px] text-amber-400">
+                  Legacy unset schedule defaults to Monday. Saving updates the explicit weekday from today forward.
+                </p>
+              )}
+            </div>
+          )}
+
+          {form.target_frequency === 'Monthly' && (
+            <div className="min-w-0">
+              <label htmlFor="habit-monthday-select" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Day of Month (1–31) <span className="text-rose-400">*</span>
+              </label>
+              <CustomSelect
+                id="habit-monthday-select"
+                name="day_of_month"
+                required
+                value={form.day_of_month}
+                onChange={(e) => setForm({ ...form, day_of_month: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="">Choose day (1–31)...</option>
+                {Array.from({ length: 31 }, (_, i) => i + 1).map((dayNum) => (
+                  <option key={dayNum} value={String(dayNum)}>Day {dayNum}</option>
+                ))}
+              </CustomSelect>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Shorter months use the last day of the month (e.g. 31st falls on Feb 28 or Feb 29).
+              </p>
+              {editing?.target_frequency === 'Monthly' && (editing.day_of_month === null || editing.day_of_month === undefined) && (
+                <p className="mt-0.5 text-[11px] text-amber-400">
+                  Legacy unset schedule defaults to the 1st of the month.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Color Palette Selector */}
           <div>

@@ -4,6 +4,8 @@ import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getMaxQuantityForUnit } from '../../src/lib/inputLimits.js';
+import { isMissingHabitColumnError } from './habit-query.js';
+import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -71,22 +73,25 @@ export default async function handler(req, res) {
       }
 
       // Verify habit belongs to this user
-      let { data: habit, error: habitErr } = await supabase
-        .from('habits')
-        .select('tracking_type, target_quantity, unit, status, archived_at')
-        .eq('id', habit_id)
-        .eq('user_id', user_id)
-        .maybeSingle();
-
-      if (habitErr && (habitErr.code === 'PGRST204' || habitErr.code === '42703' || String(habitErr.message || '').includes('archived_at'))) {
-        const fallback = await supabase
+      const habitSelectVariants = [
+        'tracking_type, target_quantity, unit, status, archived_at, target_frequency, days_of_week, day_of_month, schedule_history, created_at',
+        'tracking_type, target_quantity, unit, status, archived_at, target_frequency, days_of_week, created_at',
+        'tracking_type, target_quantity, unit, status, target_frequency, days_of_week, created_at',
+      ];
+      let habit = null;
+      let habitErr = null;
+      for (const cols of habitSelectVariants) {
+        const resLookup = await supabase
           .from('habits')
-          .select('tracking_type, target_quantity, unit, status')
+          .select(cols)
           .eq('id', habit_id)
           .eq('user_id', user_id)
           .maybeSingle();
-        habit = fallback.data;
-        habitErr = fallback.error;
+        habit = resLookup.data;
+        habitErr = resLookup.error;
+        if (!habitErr || !isMissingHabitColumnError(habitErr, ['archived_at', 'day_of_month', 'schedule_history'])) {
+          break;
+        }
       }
 
       if (habitErr || !habit) return res.status(404).json({ error: 'Habit not found or access denied' });
@@ -95,6 +100,21 @@ export default async function handler(req, res) {
       }
       if (habit.status === 'paused') {
         return res.status(400).json({ error: 'Habit is paused. Resume it before logging completions.' });
+      }
+
+      const rawSetVal = action === 'set' && amount !== undefined ? amount : req.body.quantity_completed;
+      const isRemovalOrUndo = (
+        action === 'reset' ||
+        status === false ||
+        (habit.tracking_type === 'quantity' && rawSetVal !== undefined && Number(rawSetVal) === 0 && !action) ||
+        (habit.tracking_type === 'quantity' && action === 'set' && Number(rawSetVal) === 0)
+      );
+
+      if (!isRemovalOrUndo && !matchesHabitScheduleOnDate(habit, completion_date)) {
+        const freqName = String(habit.target_frequency || 'habit').toLowerCase();
+        return res.status(400).json({
+          error: `This ${freqName} habit is not scheduled on ${completion_date} (${formatHabitScheduleLabel(habit, completion_date)}).`,
+        });
       }
 
       const { data: existing } = await supabase

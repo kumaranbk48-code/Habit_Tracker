@@ -355,10 +355,11 @@ export default async function handler(req, res) {
         supabase.from('learning_tasks').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }),
         supabase.from('learning_resources').select('*').eq('journey_id', journeyId).eq('user_id', userId),
         supabase.from('learning_notes').select('*').eq('journey_id', journeyId).eq('user_id', userId),
-        supabase.from('journey_habit_connections').select('*, habits(id, habit_name, tracking_type, target_quantity, unit, color)').eq('journey_id', journeyId).eq('user_id', userId)
+        supabase.from('journey_habit_connections').select('*, habits(id, habit_name, tracking_type, target_quantity, unit, color, status, archived_at, target_frequency, days_of_week, day_of_month, schedule_history)').eq('journey_id', journeyId).eq('user_id', userId)
           .then(res => {
             if (res.error) {
-              return supabase.from('journey_habit_connections').select('*').eq('journey_id', journeyId).eq('user_id', userId);
+              return supabase.from('journey_habit_connections').select('*, habits(id, habit_name, tracking_type, target_quantity, unit, color, status, archived_at, target_frequency, days_of_week)').eq('journey_id', journeyId).eq('user_id', userId)
+                .then(fb => (fb.error ? supabase.from('journey_habit_connections').select('*').eq('journey_id', journeyId).eq('user_id', userId) : fb));
             }
             return res;
           })

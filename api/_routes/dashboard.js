@@ -13,9 +13,11 @@ import {
   getHabitCreatedDateStr,
   getHabitArchivedDateStr,
   isHabitWithinDateBounds,
+  matchesHabitScheduleOnDate,
   computeDayHabitStats,
   computeWeeklyCompletionSummary,
 } from '../../src/lib/habitEligibility.js';
+import { fetchUserHabitsWithScheduleFallback } from './habit-query.js';
 import { computeOverallGoalProgress } from '../../src/lib/completionProgress.js';
 
 export { invalidateDashboardCache };
@@ -32,6 +34,8 @@ export function buildHabitWindows(habits = [], timeZone = 'UTC') {
       status: h.status || 'active',
       target_frequency: h.target_frequency || 'Daily',
       days_of_week: h.days_of_week || null,
+      day_of_month: h.day_of_month ?? null,
+      schedule_history: h.schedule_history ?? null,
       createdDate: getHabitCreatedDateStr(h, { timeZone }) || '0000-01-01',
       archivedDate: getHabitArchivedDateStr(h, { timeZone }),
     }));
@@ -111,18 +115,9 @@ export default async function handler(req, res) {
     }
 
     const fetchHabits = async () => {
-      let { data: habitsData, error: habitsError } = await fetchAllSupabaseRows(() =>
-        supabase.from('habits').select('id, status, created_at, archived_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
-      );
-      if (habitsError && (habitsError.code === 'PGRST204' || habitsError.code === '42703' || String(habitsError.message || '').includes('archived_at'))) {
-        const fallback = await fetchAllSupabaseRows(() =>
-          supabase.from('habits').select('id, status, created_at, target_frequency, days_of_week').eq('user_id', user_id).order('id', { ascending: true })
-        );
-        habitsData = fallback.data;
-        habitsError = fallback.error;
-      }
-      if (habitsError) throw habitsError;
-      return habitsData || [];
+      const { data, error } = await fetchUserHabitsWithScheduleFallback(supabase, user_id);
+      if (error) throw error;
+      return data || [];
     };
 
     // Fetch minimal projections for habits, tracking, goals, and milestones in parallel (single roundtrip)
@@ -157,6 +152,7 @@ export default async function handler(req, res) {
         const date = row?.completion_date;
         if (!habit || !date) continue;
         if (!isHabitWithinDateBounds(habit, date, { timeZone })) continue;
+        if (!matchesHabitScheduleOnDate(habit, date)) continue;
         totalAllTimeCompletions += 1;
         dateSet.add(date);
         let list = rowsByDate.get(date);

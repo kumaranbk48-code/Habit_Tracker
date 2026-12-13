@@ -3,6 +3,8 @@
 // Badges are checked here and saved to Supabase via /api/achievements.
 // No external API keys needed.
 
+import { filterValidHabitTrackingRows, resolveHabitScheduleForDate } from '../lib/habitEligibility.js';
+
 // ── XP / Level config ────────────────────────────────────────────────────────
 export const LEVELS = [
   { level: 1,  xpRequired: 0,     title: 'Beginner',   color: '#7c8894' },
@@ -305,17 +307,32 @@ function getMonthKey(dateStr) {
   return dateStr.slice(0, 7); // "YYYY-MM"
 }
 
-export function calculateCategoryStreaks(habitsList = [], allTracking = []) {
-  // Same fallback rule as the Habits page grouping: anything not explicitly
-  // Weekly/Monthly counts as Daily, so no habit is silently excluded.
-  const dailyIds   = new Set(habitsList.filter(h => h.target_frequency !== 'Weekly' && h.target_frequency !== 'Monthly').map(h => h.id));
-  const weeklyIds  = new Set(habitsList.filter(h => h.target_frequency === 'Weekly').map(h => h.id));
-  const monthlyIds = new Set(habitsList.filter(h => h.target_frequency === 'Monthly').map(h => h.id));
+export function calculateCategoryStreaks(habitsList = [], allTracking = [], options = {}) {
+  const validRows = filterValidHabitTrackingRows(habitsList, allTracking, options);
+  const habitById = new Map();
+  for (const h of habitsList || []) {
+    if (h && h.id !== undefined && h.id !== null) {
+      habitById.set(h.id, h);
+    }
+  }
 
-  const completedRows = allTracking.filter(t => t.status === true);
-  const dailyDates    = new Set(completedRows.filter(t => dailyIds.has(t.habit_id)).map(t => t.completion_date));
-  const weeklyWeeks   = new Set(completedRows.filter(t => weeklyIds.has(t.habit_id)).map(t => getWeekKey(t.completion_date)));
-  const monthlyMonths = new Set(completedRows.filter(t => monthlyIds.has(t.habit_id)).map(t => getMonthKey(t.completion_date)));
+  const dailyDates = new Set();
+  const weeklyWeeks = new Set();
+  const monthlyMonths = new Set();
+
+  for (const row of validRows) {
+    const habit = habitById.get(row.habit_id);
+    if (!habit) continue;
+    const effective = resolveHabitScheduleForDate(habit, row.completion_date);
+    const freq = effective.target_frequency || 'Daily';
+    if (freq === 'Weekly') {
+      weeklyWeeks.add(getWeekKey(row.completion_date));
+    } else if (freq === 'Monthly') {
+      monthlyMonths.add(getMonthKey(row.completion_date));
+    } else {
+      dailyDates.add(row.completion_date);
+    }
+  }
 
   let dailyStreak = 0;
   for (let i = 0; i < 365; i++) {

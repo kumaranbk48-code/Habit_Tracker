@@ -23,6 +23,7 @@ import { updateCachedLearningTopicDone, updateCachedTaskToggled } from '../lib/g
 import { cancelRemindersForEntity } from '../lib/cancelEntityReminders';
 import { addLearningNote, editLearningNote, deleteLearningNote } from '../lib/learningNotesActions';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../lib/habitEligibility';
 
 export default function LearningJourneyDetail() {
   const { id } = useParams();
@@ -699,8 +700,13 @@ export default function LearningJourneyDetail() {
 
     if (!habit || !habit.id) return;
 
-    // Check if habit is already completed today
+    // Never prompt to check in paused, archived, or off-schedule habits
     const todayDate = formatLocalYMD();
+    if (habit.archived_at || habit.status === 'paused' || !matchesHabitScheduleOnDate(habit, todayDate)) {
+      return;
+    }
+
+    // Check if habit is already completed today
     try {
       const tRes = await fetch(`/api/tracking?date=${todayDate}&habit_id=${habit.id}`, {
         headers: { Authorization: `Bearer ${session.access_token}` }
@@ -724,6 +730,15 @@ export default function LearningJourneyDetail() {
     const habit = confirmModalData.habit;
     const topic = confirmModalData.topic;
     const todayDate = formatLocalYMD();
+    if (habit.archived_at || habit.status === 'paused' || !matchesHabitScheduleOnDate(habit, todayDate)) {
+      setConfirmLoading(false);
+      setConfirmModalData(null);
+      setToast({
+        message: `Cannot log "${habit.habit_name}" — ${habit.status === 'paused' ? 'habit is paused' : `not due today (${formatHabitScheduleLabel(habit, todayDate)})`}.`,
+        type: 'info',
+      });
+      return;
+    }
     const isQuantity = habit.tracking_type === 'quantity';
     const targetQty = Number(habit.target_quantity) || 1;
 

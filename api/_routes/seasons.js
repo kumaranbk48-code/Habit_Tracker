@@ -4,7 +4,7 @@ import { applyCors } from './cors.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState, isHabitWithinDateBounds } from '../../src/lib/habitEligibility.js';
+import { countHabitEligibleDaysInRange, calculateCappedPercent, computeSeasonDayState, isHabitWithinDateBounds, matchesHabitScheduleOnDate, filterValidHabitTrackingRows } from '../../src/lib/habitEligibility.js';
 
 function parseUTCDate(ymd) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -188,7 +188,8 @@ export default async function handler(req, res) {
           } catch {}
         }
 
-        const completedDates = new Set(trackingLogs.map(t => t.completion_date));
+        const validSeasonTracking = filterValidHabitTrackingRows(seasonHabits, trackingLogs, { timeZone });
+        const completedDates = new Set(validSeasonTracking.map(t => t.completion_date));
         const daysCompleted = completedDates.size;
 
         let bestStreak = 0;
@@ -206,8 +207,8 @@ export default async function handler(req, res) {
         }
 
         const habitStats = seasonHabits.map(h => {
-          const habitLogs = trackingLogs.filter(
-            (t) => t.habit_id === h.id && isHabitWithinDateBounds(h, t.completion_date, { timeZone })
+          const habitLogs = validSeasonTracking.filter(
+            (t) => t.habit_id === h.id && isHabitWithinDateBounds(h, t.completion_date, { timeZone }) && matchesHabitScheduleOnDate(h, t.completion_date)
           );
           const completions = habitLogs.length;
           const expectedDays = hasStarted

@@ -9,6 +9,7 @@ import {
   countHabitEligibleDaysInRange,
   getHabitCreatedDateStr,
   isHabitWithinDateBounds,
+  matchesHabitScheduleOnDate,
 } from '../../src/lib/habitEligibility.js';
 
 export function computeEffectiveReportWindow({ type, fromDate, toDate, today }) {
@@ -132,6 +133,7 @@ export default async function handler(req, res) {
       const entry = habitStats[t.habit_id];
       if (!entry) continue;
       if (!isHabitWithinDateBounds(entry._habit, t.completion_date, { timeZone })) continue;
+      if (!matchesHabitScheduleOnDate(entry._habit, t.completion_date)) continue;
       entry.count++;
     }
 

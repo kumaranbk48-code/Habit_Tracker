@@ -131,6 +131,246 @@ export function isHabitPaused(habit) {
 
 const SCHEDULE_WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const SCHEDULE_WEEKDAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+export const SCHEDULE_WEEKDAY_OPTIONS = [
+  { value: 'Mon', label: 'Monday' },
+  { value: 'Tue', label: 'Tuesday' },
+  { value: 'Wed', label: 'Wednesday' },
+  { value: 'Thu', label: 'Thursday' },
+  { value: 'Fri', label: 'Friday' },
+  { value: 'Sat', label: 'Saturday' },
+  { value: 'Sun', label: 'Sunday' },
+];
+
+export function normalizeHabitWeekday(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  if (/^[0-6]$/.test(trimmed)) {
+    return SCHEDULE_WEEKDAY_SHORT[Number(trimmed)] || null;
+  }
+  const lower = trimmed.toLowerCase();
+  const shortIdx = SCHEDULE_WEEKDAY_SHORT.findIndex((d) => d.toLowerCase() === lower);
+  if (shortIdx >= 0) return SCHEDULE_WEEKDAY_SHORT[shortIdx];
+  const fullIdx = SCHEDULE_WEEKDAY_FULL.findIndex((d) => d.toLowerCase() === lower);
+  if (fullIdx >= 0) return SCHEDULE_WEEKDAY_SHORT[fullIdx];
+  return null;
+}
+
+export function normalizeHabitDayOfMonth(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'boolean') return null;
+  if (typeof raw === 'string' && !/^\d{1,2}$/.test(raw.trim())) return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > 31) return null;
+  return num;
+}
+
+export function formatOrdinalDay(dayNum) {
+  const n = Number(dayNum);
+  if (!Number.isInteger(n) || n < 1 || n > 31) return '';
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
+}
+
+export function resolveHabitScheduleForDate(habit, dateStr = null) {
+  if (!habit) {
+    return { target_frequency: 'Daily', days_of_week: null, day_of_month: null };
+  }
+
+  const baseFreq = habit.target_frequency || 'Daily';
+  const baseDays = Array.isArray(habit.days_of_week) && habit.days_of_week.length > 0
+    ? habit.days_of_week
+    : (habit.scheduled_weekday ?? habit.weekday ?? habit.day_of_week ?? null);
+  const normalizedBaseDays = Array.isArray(baseDays)
+    ? baseDays
+    : (normalizeHabitWeekday(baseDays) ? [normalizeHabitWeekday(baseDays)] : null);
+  const baseDom = normalizeHabitDayOfMonth(habit.day_of_month ?? habit.target_day ?? habit.monthly_day);
+
+  const rawHistory = Array.isArray(habit.schedule_history) ? habit.schedule_history : null;
+  if (rawHistory && rawHistory.length > 0 && dateStr) {
+    const validEntries = rawHistory
+      .filter((entry) => entry && typeof entry.effective_from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.effective_from))
+      .slice()
+      .sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+
+    if (validEntries.length > 0) {
+      let chosen = validEntries[0];
+      for (const entry of validEntries) {
+        if (entry.effective_from <= dateStr) {
+          chosen = entry;
+        } else {
+          break;
+        }
+      }
+      const chosenDays = Array.isArray(chosen.days_of_week) && chosen.days_of_week.length > 0
+        ? chosen.days_of_week
+        : (normalizeHabitWeekday(chosen.scheduled_weekday) ? [normalizeHabitWeekday(chosen.scheduled_weekday)] : null);
+      return {
+        target_frequency: chosen.target_frequency || baseFreq,
+        days_of_week: chosenDays,
+        day_of_month: normalizeHabitDayOfMonth(chosen.day_of_month),
+      };
+    }
+  }
+
+  return {
+    target_frequency: baseFreq,
+    days_of_week: normalizedBaseDays,
+    day_of_month: baseDom,
+  };
+}
+
+export function getEffectiveWeeklyDay(habit, dateStr = null) {
+  const effective = resolveHabitScheduleForDate(habit, dateStr);
+  if (Array.isArray(effective.days_of_week) && effective.days_of_week.length > 0) {
+    const firstValid = effective.days_of_week.map(normalizeHabitWeekday).find(Boolean);
+    if (firstValid) return { day: firstValid, isLegacyDefault: false };
+  }
+  return { day: 'Mon', isLegacyDefault: true };
+}
+
+export function getEffectiveMonthlyDay(habit, dateStr = null) {
+  const effective = resolveHabitScheduleForDate(habit, dateStr);
+  if (effective.day_of_month !== null && effective.day_of_month !== undefined) {
+    return { day: effective.day_of_month, isLegacyDefault: false };
+  }
+  return { day: 1, isLegacyDefault: true };
+}
+
+export function formatHabitScheduleLabel(habit, dateStr = null) {
+  if (!habit) return '';
+  const effective = resolveHabitScheduleForDate(habit, dateStr);
+  const freq = effective.target_frequency || 'Daily';
+  if (freq === 'Daily') return 'Daily';
+  if (freq === 'Weekly') {
+    const { day, isLegacyDefault } = getEffectiveWeeklyDay(habit, dateStr);
+    return isLegacyDefault ? `Every ${day} (default)` : `Every ${day}`;
+  }
+  if (freq === 'Monthly') {
+    const { day, isLegacyDefault } = getEffectiveMonthlyDay(habit, dateStr);
+    const ord = formatOrdinalDay(day);
+    return isLegacyDefault ? `Monthly · ${ord} (default)` : `Monthly · ${ord}`;
+  }
+  return freq;
+}
+
+export function validateHabitScheduleInput(input = {}, options = {}) {
+  const { requireExplicit = true } = options || {};
+  const freq = input?.target_frequency || 'Daily';
+
+  if (freq === 'Daily') {
+    return {
+      valid: true,
+      target_frequency: 'Daily',
+      days_of_week: null,
+      day_of_month: null,
+    };
+  }
+
+  if (freq === 'Weekly') {
+    const rawList = Array.isArray(input.days_of_week)
+      ? input.days_of_week
+      : (input.scheduled_weekday !== undefined && input.scheduled_weekday !== null && input.scheduled_weekday !== ''
+        ? [input.scheduled_weekday]
+        : (input.days_of_week ? [input.days_of_week] : []));
+    const normalizedDays = [];
+    for (const item of rawList) {
+      const norm = normalizeHabitWeekday(item);
+      if (!norm) {
+        return { valid: false, error: 'Please choose a valid weekday (Mon-Sun) for a Weekly habit.' };
+      }
+      if (!normalizedDays.includes(norm)) normalizedDays.push(norm);
+    }
+    if (normalizedDays.length === 0) {
+      if (requireExplicit) {
+        return { valid: false, error: 'Please choose a scheduled weekday for a Weekly habit.' };
+      }
+      return { valid: true, target_frequency: 'Weekly', days_of_week: null, day_of_month: null };
+    }
+    return {
+      valid: true,
+      target_frequency: 'Weekly',
+      days_of_week: [normalizedDays[0]],
+      day_of_month: null,
+    };
+  }
+
+  if (freq === 'Monthly') {
+    const rawDom = input.day_of_month ?? input.target_day ?? input.monthly_day;
+    if (rawDom === undefined || rawDom === null || rawDom === '') {
+      if (requireExplicit) {
+        return { valid: false, error: 'Please select a day of the month (1-31) for a Monthly habit.' };
+      }
+      return { valid: true, target_frequency: 'Monthly', days_of_week: null, day_of_month: null };
+    }
+    const dom = normalizeHabitDayOfMonth(rawDom);
+    if (dom === null) {
+      return { valid: false, error: 'Monthly schedule day must be a whole number from 1 to 31.' };
+    }
+    return {
+      valid: true,
+      target_frequency: 'Monthly',
+      days_of_week: null,
+      day_of_month: dom,
+    };
+  }
+
+  return { valid: false, error: 'target_frequency must be Daily, Weekly, or Monthly.' };
+}
+
+export function buildUpdatedScheduleHistory(existingHabit, nextSchedule, createdDateYMD, changeDateYMD) {
+  const existingHistory = Array.isArray(existingHabit?.schedule_history)
+    ? existingHabit.schedule_history.filter((e) => e && typeof e.effective_from === 'string')
+    : [];
+
+  const prevEffective = resolveHabitScheduleForDate(existingHabit, changeDateYMD);
+  const normalizeEntry = (s) => {
+    const freq = s.target_frequency || 'Daily';
+    if (freq === 'Daily') return { target_frequency: 'Daily', days_of_week: null, day_of_month: null };
+    if (freq === 'Weekly') {
+      const days = Array.isArray(s.days_of_week) && s.days_of_week.length > 0
+        ? [normalizeHabitWeekday(s.days_of_week[0])].filter(Boolean)
+        : null;
+      return { target_frequency: 'Weekly', days_of_week: days?.length ? days : null, day_of_month: null };
+    }
+    return {
+      target_frequency: 'Monthly',
+      days_of_week: null,
+      day_of_month: normalizeHabitDayOfMonth(s.day_of_month),
+    };
+  };
+
+  const prevNorm = normalizeEntry(prevEffective);
+  const nextNorm = normalizeEntry(nextSchedule);
+  const prevKey = JSON.stringify(prevNorm);
+  const nextKey = JSON.stringify(nextNorm);
+
+  if (prevKey === nextKey) {
+    return existingHistory;
+  }
+
+  const nextHistory = existingHistory.map((e) => ({ ...e }));
+  if (nextHistory.length === 0) {
+    nextHistory.push({
+      effective_from: createdDateYMD || changeDateYMD,
+      ...prevNorm,
+    });
+  }
+
+  const filtered = nextHistory.filter((e) => e.effective_from !== changeDateYMD);
+  filtered.push({
+    effective_from: changeDateYMD,
+    ...nextNorm,
+  });
+  filtered.sort((a, b) => a.effective_from.localeCompare(b.effective_from));
+  return filtered;
+}
 
 export function matchesHabitScheduleOnDate(habit, dateStr) {
   if (!habit || !dateStr) return false;
@@ -142,8 +382,12 @@ export function matchesHabitScheduleOnDate(habit, dateStr) {
   const dayNameShort = SCHEDULE_WEEKDAY_SHORT[dayIndex].toLowerCase();
   const dayNameFull = SCHEDULE_WEEKDAY_FULL[dayIndex].toLowerCase();
 
-  if (Array.isArray(habit.days_of_week) && habit.days_of_week.length > 0) {
-    const customDays = habit.days_of_week.map((day) => String(day).trim().toLowerCase());
+  const effective = resolveHabitScheduleForDate(habit, dateStr);
+  const freq = effective.target_frequency || 'Daily';
+
+  // Daily habits only honor custom days_of_week if target_frequency itself was omitted
+  if (!habit.target_frequency && Array.isArray(effective.days_of_week) && effective.days_of_week.length > 0) {
+    const customDays = effective.days_of_week.map((day) => String(day).trim().toLowerCase());
     return (
       customDays.includes(dayNameShort) ||
       customDays.includes(dayNameFull) ||
@@ -151,10 +395,17 @@ export function matchesHabitScheduleOnDate(habit, dateStr) {
     );
   }
 
-  const freq = habit.target_frequency || 'Daily';
   if (freq === 'Daily') return true;
 
   if (freq === 'Weekly') {
+    if (Array.isArray(effective.days_of_week) && effective.days_of_week.length > 0) {
+      const customDays = effective.days_of_week.map((day) => String(day).trim().toLowerCase());
+      return (
+        customDays.includes(dayNameShort) ||
+        customDays.includes(dayNameFull) ||
+        customDays.includes(String(dayIndex))
+      );
+    }
     const rawWeekday = habit.scheduled_weekday ?? habit.weekday ?? habit.day_of_week;
     if (rawWeekday !== undefined && rawWeekday !== null && rawWeekday !== '') {
       const normalized = String(rawWeekday).trim().toLowerCase();
@@ -169,20 +420,37 @@ export function matchesHabitScheduleOnDate(habit, dateStr) {
   }
 
   if (freq === 'Monthly') {
-    const rawMonthDay = habit.day_of_month ?? habit.target_day ?? habit.monthly_day;
-    if (rawMonthDay !== undefined && rawMonthDay !== null && rawMonthDay !== '') {
-      const targetDay = Number(rawMonthDay);
-      if (Number.isFinite(targetDay) && targetDay >= 1 && targetDay <= 31) {
-        const lastDayOfMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-        const effectiveTarget = Math.min(targetDay, lastDayOfMonth);
-        return dayOfMonth === effectiveTarget;
-      }
+    const targetDay = effective.day_of_month;
+    if (targetDay !== undefined && targetDay !== null && Number.isInteger(targetDay) && targetDay >= 1 && targetDay <= 31) {
+      const lastDayOfMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const effectiveTarget = Math.min(targetDay, lastDayOfMonth);
+      return dayOfMonth === effectiveTarget;
     }
     // Default monthly schedule to the 1st of the month
     return dayOfMonth === 1;
   }
 
   return true;
+}
+
+export function filterValidHabitTrackingRows(habits = [], trackingLogs = [], options = {}) {
+  const { trueOnly = true } = options || {};
+  const habitById = new Map();
+  for (const h of habits || []) {
+    if (h && h.id !== undefined && h.id !== null) {
+      habitById.set(h.id, h);
+    }
+  }
+  return (trackingLogs || []).filter((row) => {
+    if (!row || row.habit_id === undefined || row.habit_id === null) return false;
+    if (trueOnly && row.status !== true) return false;
+    const dateStr = row.completion_date;
+    if (!dateStr) return false;
+    const habit = habitById.get(row.habit_id);
+    if (!habit) return false;
+    if (!isHabitWithinDateBounds(habit, dateStr, options)) return false;
+    return matchesHabitScheduleOnDate(habit, dateStr);
+  });
 }
 
 export function isHabitScheduledOnDate(habit, dateStr, options = {}) {

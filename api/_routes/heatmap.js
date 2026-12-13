@@ -3,7 +3,8 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
-import { computeDayHabitStats } from '../../src/lib/habitEligibility.js';
+import { fetchUserHabitsWithScheduleFallback } from './habit-query.js';
+import { computeDayHabitStats, filterValidHabitTrackingRows } from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -19,16 +20,7 @@ export default async function handler(req, res) {
     const today = getDateInTimeZone(new Date(), timeZone);
     const fromDate = getDateDaysAgoInTimeZone(365, timeZone);
 
-    let { data: habits, error: hErr } = await fetchAllSupabaseRows(() =>
-      supabase.from('habits').select('id, status, created_at, archived_at, target_frequency, days_of_week').eq('user_id', user.id).order('id', { ascending: true })
-    );
-    if (hErr && (hErr.code === 'PGRST204' || hErr.code === '42703' || String(hErr.message || '').includes('archived_at'))) {
-      const fallback = await fetchAllSupabaseRows(() =>
-        supabase.from('habits').select('id, status, created_at, target_frequency, days_of_week').eq('user_id', user.id).order('id', { ascending: true })
-      );
-      habits = fallback.data;
-      hErr = fallback.error;
-    }
+    const { data: habits, error: hErr } = await fetchUserHabitsWithScheduleFallback(supabase, user.id);
 
     if (hErr) {
       console.error('[/api/heatmap] habits error:', hErr);
@@ -66,9 +58,10 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Failed to retrieve heatmap tracking' });
     }
 
-    // Aggregate completions per date using per-day eligible habit count (excluding paused habits)
+    // Aggregate completions per date using per-day eligible habit count & scheduled completion rows
+    const validTracking = filterValidHabitTrackingRows(allHabits, tracking || [], { timeZone });
     const rowsByDate = new Map();
-    for (const row of tracking || []) {
+    for (const row of validTracking) {
       const date = row.completion_date;
       if (!date) continue;
       let list = rowsByDate.get(date);

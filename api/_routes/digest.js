@@ -8,6 +8,8 @@ import { applyCors } from './cors.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import { computePerfectDayCount } from './dashboard.js';
+import { fetchUserHabitsWithScheduleFallback } from './habit-query.js';
+import { filterValidHabitTrackingRows } from '../../src/lib/habitEligibility.js';
 import {
   calculateXP,
   getLevelInfo,
@@ -178,13 +180,7 @@ export default async function handler(req, res) {
 
         // Fetch habits + goals across all pages
         const [habitsRes, goalsRes] = await Promise.all([
-          fetchAllSupabaseRows(() =>
-            supabase
-              .from('habits')
-              .select('id, status, created_at, archived_at, target_frequency, days_of_week')
-              .eq('user_id', userId)
-              .order('id', { ascending: true })
-          ),
+          fetchUserHabitsWithScheduleFallback(supabase, userId),
           fetchAllSupabaseRows(() =>
             supabase.from('goals').select('status').eq('user_id', userId).order('id', { ascending: true })
           ),
@@ -209,7 +205,11 @@ export default async function handler(req, res) {
               .order('id', { ascending: true })
           );
           if (trackRes.error) throw trackRes.error;
-          allTracking = (trackRes.data || []).map((row) => ({ ...row, status: true }));
+          allTracking = filterValidHabitTrackingRows(
+            allHabits,
+            (trackRes.data || []).map((row) => ({ ...row, status: true })),
+            { timeZone }
+          );
         }
 
         // Exclude paused & deleted/archived habits from active habits total

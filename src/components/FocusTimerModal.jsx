@@ -3,6 +3,8 @@ import Modal from './Modal';
 import CustomSelect from './CustomSelect';
 import { Play, Pause, RotateCcw, CheckCircle, Clock, Volume2, Sparkles, Undo2 } from 'lucide-react';
 import { useConfetti } from '../hooks/useConfetti';
+import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../lib/habitEligibility';
 
 export default function FocusTimerModal({
   open,
@@ -55,6 +57,19 @@ export default function FocusTimerModal({
   const handleTimerFinished = (manual = false) => {
     const habit = habits.find(h => h.id === selectedHabitId);
     if (!habit) return;
+    const todayDate = formatLocalYMD();
+    const isDueToday = habit.status !== 'paused' && !habit.archived_at && matchesHabitScheduleOnDate(habit, todayDate);
+
+    if (!isDueToday) {
+      fireSmall();
+      setAutoCompleteBanner({
+        habitId: habit.id,
+        habitName: habit.habit_name,
+        scheduleLabel: formatHabitScheduleLabel(habit, todayDate),
+        type: 'off_schedule',
+      });
+      return;
+    }
 
     // Check if habit is already completed today in tracking
     const isAlreadyDone = Array.isArray(tracking) && tracking.some(t => t.habit_id === habit.id && t.status === true);
@@ -129,6 +144,13 @@ export default function FocusTimerModal({
     : Math.min(100, (elapsedSeconds / totalSeconds) * 100);
 
   const activeHabit = habits.find(h => h.id === selectedHabitId);
+  const todayDateStr = formatLocalYMD();
+  const isActiveHabitDueToday = Boolean(
+    activeHabit &&
+    activeHabit.status !== 'paused' &&
+    !activeHabit.archived_at &&
+    matchesHabitScheduleOnDate(activeHabit, todayDateStr)
+  );
 
   return (
     <Modal open={open} onClose={onClose} title="Focus Session & Habit Timer">
@@ -149,6 +171,11 @@ export default function FocusTimerModal({
               </option>
             ))}
           </CustomSelect>
+          {activeHabit && !isActiveHabitDueToday && (
+            <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-300">
+              Not due today ({formatHabitScheduleLabel(activeHabit, todayDateStr)}). Focus session runs without logging completion.
+            </p>
+          )}
         </div>
 
         {/* Mode Toggle & Preset Presets */}
@@ -252,6 +279,11 @@ export default function FocusTimerModal({
                   </button>
                 )}
               </div>
+            ) : autoCompleteBanner.type === 'off_schedule' ? (
+              <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#1a2129] border border-slate-200 dark:border-[#2a343d] flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 font-semibold shadow-sm">
+                <Sparkles size={16} className="text-amber-500" />
+                <span>Timer complete! &ldquo;{autoCompleteBanner.habitName}&rdquo; is not due today ({autoCompleteBanner.scheduleLabel}).</span>
+              </div>
             ) : (
               <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#1a2129] border border-slate-200 dark:border-[#2a343d] flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 font-semibold shadow-sm">
                 <Sparkles size={16} className="text-amber-500" />
@@ -285,8 +317,13 @@ export default function FocusTimerModal({
 
           <button
             onClick={() => handleTimerFinished(true)}
-            title="Complete Habit Now"
-            className="p-3 text-[#2f6b5c] dark:text-[#7fd1b9] bg-[#e3f3ee] dark:bg-[#1c3a32] hover:bg-[#d5eee5] dark:hover:bg-[#244b41] rounded-xl transition-colors cursor-pointer"
+            disabled={!isActiveHabitDueToday}
+            title={
+              isActiveHabitDueToday
+                ? 'Complete Habit Now'
+                : `Not due today (${activeHabit ? formatHabitScheduleLabel(activeHabit, todayDateStr) : ''})`
+            }
+            className="p-3 text-[#2f6b5c] dark:text-[#7fd1b9] bg-[#e3f3ee] dark:bg-[#1c3a32] hover:bg-[#d5eee5] dark:hover:bg-[#244b41] rounded-xl transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <CheckCircle size={20} />
           </button>

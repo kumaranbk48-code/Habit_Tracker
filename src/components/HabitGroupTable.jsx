@@ -1,5 +1,10 @@
 import { Pencil, Trash2, Check, Calendar } from 'lucide-react';
 import QuantityTracker from './QuantityTracker';
+import {
+  formatLocalDateYMD,
+  formatHabitScheduleLabel,
+  matchesHabitScheduleOnDate,
+} from '../lib/habitEligibility';
 
 const CATEGORY_STYLES = {
   Health: 'bg-[#e3f3ee] text-[#2f6b5c] dark:bg-[#1c3a32] dark:text-[#7fd1b9] border-[#e3f3ee] dark:border-[#1c3a32]',
@@ -11,10 +16,13 @@ const CATEGORY_STYLES = {
 };
 
 export default function HabitGroupTable({
-  title, icon: Icon, habits, poppingHabit,
+  title, icon: Icon, habits, poppingHabit, today = null,
   isCompleted, getQuantity, onToggle, onLogQuantity, onEdit, onDelete,
 }) {
-  const activeHabits = habits.filter((h) => h.status !== 'paused' && !h.archived_at);
+  const effectiveToday = today || formatLocalDateYMD();
+  const activeHabits = habits.filter(
+    (h) => h.status !== 'paused' && !h.archived_at && matchesHabitScheduleOnDate(h, effectiveToday)
+  );
   const completedCount = activeHabits.filter((h) => isCompleted(h.id)).length;
 
   return (
@@ -73,6 +81,11 @@ export default function HabitGroupTable({
                           }}
                         />
                         <span>{habit.habit_name}</span>
+                        {habit.target_frequency && habit.target_frequency !== 'Daily' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20">
+                            {formatHabitScheduleLabel(habit, effectiveToday)}
+                          </span>
+                        )}
                         {habit.time_of_day && habit.time_of_day !== 'anytime' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-bold bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400">
                             {habit.time_of_day}
@@ -92,6 +105,42 @@ export default function HabitGroupTable({
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
                           ⏸ Paused
                         </span>
+                      ) : !matchesHabitScheduleOnDate(habit, effectiveToday) ? (
+                        habit.tracking_type === 'quantity' ? (
+                          getQuantity(habit.id) > 0 ? (
+                            <QuantityTracker
+                              current={getQuantity(habit.id)}
+                              target={habit.target_quantity}
+                              unit={habit.unit}
+                              disableAdd={true}
+                              onAdd={(amt) => onLogQuantity(habit.id, amt)}
+                              onReset={() => onLogQuantity(habit.id, null, true)}
+                            />
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                              title={`Not scheduled today (${formatHabitScheduleLabel(habit, effectiveToday)})`}
+                            >
+                              Not due today
+                            </span>
+                          )
+                        ) : done ? (
+                          <button
+                            onClick={() => onToggle(habit.id)}
+                            className="flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl text-sm font-semibold bg-[#3d7a75] text-white shadow-sm transition-all duration-200 active:scale-95"
+                            title="Undo existing check-in"
+                          >
+                            <Check size={16} className="text-white" />
+                            Done ✓
+                          </button>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                            title={`Not scheduled today (${formatHabitScheduleLabel(habit, effectiveToday)})`}
+                          >
+                            Not due today
+                          </span>
+                        )
                       ) : habit.tracking_type === 'quantity' ? (
                         <QuantityTracker
                           current={getQuantity(habit.id)}

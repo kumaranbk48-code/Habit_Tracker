@@ -43,6 +43,8 @@ import {
   computeSeasonEndDate,
   computeWeeklyCompletionSummary,
   formatWeeklyDeltaLabel,
+  matchesHabitScheduleOnDate,
+  formatHabitScheduleLabel,
 } from '../lib/habitEligibility';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
@@ -280,12 +282,30 @@ export default function Dashboard() {
 
     const isDone = todayCompletedIds.has(habit.id);
     const newStatus = !isDone;
+    if (newStatus && !matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
 
     // Snapshot previous state for rollback
     const prevTracking = [...allTracking];
     const prevStats = stats ? { ...stats } : null;
 
     // Optimistic local state update (0ms latency)
+    if (habit?.status === 'paused' || habit?.archived_at) {
+      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
+      return;
+    }
+    if (!matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
     const existing = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today);
     let nextTracking;
     if (existing) {
@@ -434,6 +454,17 @@ export default function Dashboard() {
       return;
     }
 
+    if (habit?.status === 'paused' || habit?.archived_at) {
+      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
+      return;
+    }
+    if (!matchesHabitScheduleOnDate(habit, today)) {
+      setToast({
+        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
+        type: 'error',
+      });
+      return;
+    }
     const existing = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today);
     if (existing?.status === true) {
       setToast({

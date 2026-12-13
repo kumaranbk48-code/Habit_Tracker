@@ -45,8 +45,8 @@ test('F11: calculateCategoryStreaks yields real weekly/monthly streaks & badges 
   const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
   const habits = [
-    { id: 'w1', target_frequency: 'Weekly', status: 'active' },
-    { id: 'm1', target_frequency: 'Monthly', status: 'active' },
+    { id: 'w1', target_frequency: 'Weekly', days_of_week: ['Sun'], status: 'active' },
+    { id: 'm1', target_frequency: 'Monthly', day_of_month: 5, status: 'active' },
   ];
   const tracking = [
     { habit_id: 'w1', status: true, completion_date: fmt(thisSun) },

@@ -2,7 +2,15 @@ import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
+import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
+import { isMissingHabitColumnError } from './habit-query.js';
 import { validateHabitName, validateQuantityAmount } from '../../src/lib/inputLimits.js';
+import {
+  validateHabitScheduleInput,
+  buildUpdatedScheduleHistory,
+  getHabitCreatedDateStr,
+  toHabitDateYMD,
+} from '../../src/lib/habitEligibility.js';
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -72,7 +80,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const { habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration } = req.body ?? {};
+      const { habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, days_of_week, scheduled_weekday, day_of_month } = req.body ?? {};
 
       const nameCheck = validateHabitName(habit_name);
       if (!nameCheck.valid) {
@@ -80,6 +88,14 @@ export default async function handler(req, res) {
       }
       if (timer_duration !== undefined && timer_duration !== null && timer_duration !== '' && (Number(timer_duration) < 0 || !Number.isFinite(Number(timer_duration)))) {
         return res.status(400).json({ error: 'timer_duration must be positive' });
+      }
+
+      const scheduleCheck = validateHabitScheduleInput(
+        { target_frequency, days_of_week, scheduled_weekday, day_of_month },
+        { requireExplicit: true }
+      );
+      if (!scheduleCheck.valid) {
+        return res.status(400).json({ error: scheduleCheck.error });
       }
 
       const type = tracking_type === 'quantity' ? 'quantity' : 'boolean';
@@ -99,11 +115,23 @@ export default async function handler(req, res) {
         }
       }
 
+      const timeZone = getUserTimeZone(req, user);
+      const createdAt = req.body?.created_at || new Date().toISOString();
+      const createdDate = toHabitDateYMD(createdAt, timeZone) || getDateInTimeZone(new Date(), timeZone);
+
       const insertObj = {
         user_id,
         habit_name: habit_name.trim(),
         category: category || 'Health',
-        target_frequency: target_frequency || 'Daily',
+        target_frequency: scheduleCheck.target_frequency,
+        days_of_week: scheduleCheck.days_of_week,
+        day_of_month: scheduleCheck.day_of_month,
+        schedule_history: [{
+          effective_from: createdDate,
+          target_frequency: scheduleCheck.target_frequency,
+          days_of_week: scheduleCheck.days_of_week,
+          day_of_month: scheduleCheck.day_of_month,
+        }],
         tracking_type: type,
         target_quantity: tq,
         unit: unitClean,
@@ -116,13 +144,37 @@ export default async function handler(req, res) {
       if (timer_duration !== undefined) insertObj.timer_duration = timer_duration ? Number(timer_duration) : null;
       if (req.body?.status !== undefined) insertObj.status = req.body.status;
       if (req.body?.season_id !== undefined) insertObj.season_id = req.body.season_id;
-      insertObj.created_at = req.body?.created_at || new Date().toISOString();
+      insertObj.created_at = createdAt;
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('habits')
         .insert(insertObj)
         .select()
         .single();
+
+      if (error && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month'])) {
+        if (scheduleCheck.target_frequency === 'Monthly' && isMissingHabitColumnError(error, ['day_of_month'])) {
+          return res.status(503).json({
+            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
+          });
+        }
+        const fallbackInsert = { ...insertObj };
+        if (isMissingHabitColumnError(error, ['schedule_history'])) delete fallbackInsert.schedule_history;
+        if (isMissingHabitColumnError(error, ['day_of_month'])) delete fallbackInsert.day_of_month;
+        // Try dropping both optional columns if PostgREST reports either first
+        if (error) {
+          delete fallbackInsert.schedule_history;
+          if (scheduleCheck.target_frequency !== 'Monthly') delete fallbackInsert.day_of_month;
+        }
+        const retry = await supabase.from('habits').insert(fallbackInsert).select().single();
+        if (retry.error && scheduleCheck.target_frequency === 'Monthly' && isMissingHabitColumnError(retry.error, ['day_of_month'])) {
+          return res.status(503).json({
+            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
+          });
+        }
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         console.error('[/api/habits] POST error:', error);
@@ -135,7 +187,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'PUT') {
-      const { id, habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, status, season_id } = req.body ?? {};
+      const { id, habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, status, season_id, days_of_week, scheduled_weekday, day_of_month } = req.body ?? {};
       if (!id) return res.status(400).json({ error: 'id is required for update' });
 
       const { data: existingHabit, error: existingErr } = await supabase
@@ -164,6 +216,32 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'target_quantity cannot be negative' });
       }
 
+      const scheduleTouched = (
+        target_frequency !== undefined ||
+        days_of_week !== undefined ||
+        scheduled_weekday !== undefined ||
+        day_of_month !== undefined
+      );
+      const effectiveFreq = target_frequency !== undefined ? target_frequency : (existingHabit.target_frequency || 'Daily');
+      const frequencyChanged = target_frequency !== undefined && target_frequency !== existingHabit.target_frequency;
+      const scheduleCheck = scheduleTouched
+        ? validateHabitScheduleInput(
+            {
+              target_frequency: effectiveFreq,
+              days_of_week: days_of_week !== undefined ? days_of_week : existingHabit.days_of_week,
+              scheduled_weekday: scheduled_weekday !== undefined ? scheduled_weekday : existingHabit.scheduled_weekday,
+              day_of_month: day_of_month !== undefined ? day_of_month : existingHabit.day_of_month,
+            },
+            {
+              requireExplicit: frequencyChanged || days_of_week !== undefined || scheduled_weekday !== undefined || day_of_month !== undefined,
+            }
+          )
+        : null;
+
+      if (scheduleCheck && !scheduleCheck.valid) {
+        return res.status(400).json({ error: scheduleCheck.error });
+      }
+
       const type = tracking_type === 'quantity' ? 'quantity' : 'boolean';
       let tq = null, unitClean = null;
       if (tracking_type !== undefined) {
@@ -189,10 +267,22 @@ export default async function handler(req, res) {
         }
       }
 
+      const timeZone = getUserTimeZone(req, user);
+      const today = getDateInTimeZone(new Date(), timeZone);
+      const createdDate = getHabitCreatedDateStr(existingHabit, { timeZone }) || today;
+      const nextHistory = scheduleCheck
+        ? buildUpdatedScheduleHistory(existingHabit, scheduleCheck, createdDate, today)
+        : null;
+
       const updateObj = {
         ...(habit_name !== undefined && { habit_name: habit_name.trim() }),
         ...(category !== undefined && { category }),
-        ...(target_frequency !== undefined && { target_frequency }),
+        ...(scheduleCheck && {
+          target_frequency: scheduleCheck.target_frequency,
+          days_of_week: scheduleCheck.days_of_week,
+          day_of_month: scheduleCheck.day_of_month,
+        }),
+        ...(nextHistory && nextHistory.length > 0 && { schedule_history: nextHistory }),
         ...(tracking_type !== undefined && { tracking_type: type, target_quantity: tq, unit: unitClean }),
         ...(time_of_day !== undefined && { time_of_day }),
         ...(color !== undefined && { color: isOldBlue(color) ? '#3d7a75' : color }),
@@ -203,13 +293,40 @@ export default async function handler(req, res) {
         ...(season_id !== undefined && { season_id }),
       };
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('habits')
         .update(updateObj)
         .eq('id', id)
         .eq('user_id', user_id)
         .select()
         .single();
+
+      if (error && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month'])) {
+        if (scheduleCheck?.target_frequency === 'Monthly' && isMissingHabitColumnError(error, ['day_of_month'])) {
+          return res.status(503).json({
+            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
+          });
+        }
+        const fallbackUpdate = { ...updateObj };
+        delete fallbackUpdate.schedule_history;
+        if (scheduleCheck?.target_frequency !== 'Monthly') {
+          delete fallbackUpdate.day_of_month;
+        }
+        const retry = await supabase
+          .from('habits')
+          .update(fallbackUpdate)
+          .eq('id', id)
+          .eq('user_id', user_id)
+          .select()
+          .single();
+        if (retry.error && scheduleCheck?.target_frequency === 'Monthly' && isMissingHabitColumnError(retry.error, ['day_of_month'])) {
+          return res.status(503).json({
+            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
+          });
+        }
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         console.error('[/api/habits] PUT error:', error);
