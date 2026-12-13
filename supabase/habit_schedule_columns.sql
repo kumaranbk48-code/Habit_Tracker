@@ -25,3 +25,28 @@ END $$;
 
 ALTER TABLE public.habits
   ADD COLUMN IF NOT EXISTS schedule_history JSONB NULL DEFAULT '[]'::jsonb;
+
+DO $$
+DECLARE
+  default_expr TEXT;
+BEGIN
+  SELECT pg_get_expr(d.adbin, d.adrelid)
+  INTO default_expr
+  FROM pg_attribute a
+  JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  WHERE a.attrelid = 'public.habits'::regclass
+    AND a.attname = 'days_of_week'
+    AND NOT a.attisdropped;
+
+  -- Drop the legacy all-seven weekday default if still present; do not bulk-rewrite existing rows.
+  IF default_expr IS NOT NULL
+     AND default_expr LIKE '%Mon%'
+     AND default_expr LIKE '%Tue%'
+     AND default_expr LIKE '%Wed%'
+     AND default_expr LIKE '%Thu%'
+     AND default_expr LIKE '%Fri%'
+     AND default_expr LIKE '%Sat%'
+     AND default_expr LIKE '%Sun%' THEN
+    ALTER TABLE public.habits ALTER COLUMN days_of_week DROP DEFAULT;
+  END IF;
+END $$;

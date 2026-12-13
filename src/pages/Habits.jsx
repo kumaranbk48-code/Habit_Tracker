@@ -37,15 +37,21 @@ import {
   createTimerCompletionSnapshot,
   buildTimerUndoRequest,
   isTimerUndoStale,
+  patchSingleTrackingRow,
+  rollbackSingleTrackingRow,
 } from '../lib/timerUndo';
 import {
   SCHEDULE_WEEKDAY_OPTIONS,
+  addCalendarDaysYMD,
   matchesHabitScheduleOnDate,
-  validateHabitScheduleInput,
-  getEffectiveWeeklyDay,
-  getEffectiveMonthlyDay,
+  getPendingScheduleChange,
+  resolveHabitScheduleForDate,
   formatHabitScheduleLabel,
 } from '../lib/habitEligibility';
+import {
+  buildHabitEditFormState,
+  buildHabitSubmitPayloads,
+} from '../lib/habitScheduleForm';
 import {
   MAX_HABIT_NAME_LENGTH,
   getMaxQuantityForUnit,
@@ -73,6 +79,10 @@ export default function Habits() {
   const [habits, setHabits] = useState([]);
   const [archivedHabits, setArchivedHabits] = useState([]);
   const [tracking, setTracking] = useState([]);
+  const trackingRef = useRef([]);
+  useEffect(() => {
+    trackingRef.current = tracking;
+  }, [tracking]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -118,6 +128,13 @@ export default function Habits() {
     time_of_day: 'anytime',
     color: '#3d7a75',
     timer_duration: '',
+  });
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [editScheduleMeta, setEditScheduleMeta] = useState({
+    pendingSchedule: null,
+    isLegacyUnsetWeekly: false,
+    isLegacyUnsetMonthly: false,
+    legacyDaysPreview: null,
   });
 
   const today = (() => {
@@ -348,6 +365,13 @@ export default function Habits() {
 
   const openAdd = () => {
     setEditing(null);
+    setScheduleDirty(true);
+    setEditScheduleMeta({
+      pendingSchedule: null,
+      isLegacyUnsetWeekly: false,
+      isLegacyUnsetMonthly: false,
+      legacyDaysPreview: null,
+    });
     setForm({
       habit_name: '',
       category: 'Health',
@@ -365,23 +389,16 @@ export default function Habits() {
   };
 
   const openEdit = (habit) => {
-    const isOldBlue = (c) => !c || ['#3b82f6', '#2563eb', '#1d4ed8', '#60a5fa', '#93c5fd', '#1e40af', '#1e3a8a', '#0075ff', '#38bdf8', '#0284c7'].includes(String(c).toLowerCase().trim());
-    const weeklyInfo = habit.target_frequency === 'Weekly' ? getEffectiveWeeklyDay(habit, today) : null;
-    const monthlyInfo = habit.target_frequency === 'Monthly' ? getEffectiveMonthlyDay(habit, today) : null;
+    const state = buildHabitEditFormState(habit, today);
     setEditing(habit);
-    setForm({
-      habit_name: habit.habit_name,
-      category: habit.category,
-      target_frequency: habit.target_frequency,
-      scheduled_weekday: weeklyInfo ? weeklyInfo.day : '',
-      day_of_month: monthlyInfo ? String(monthlyInfo.day) : '',
-      tracking_type: habit.tracking_type || 'boolean',
-      target_quantity: habit.target_quantity ?? '',
-      unit: habit.unit || '',
-      time_of_day: habit.time_of_day || 'anytime',
-      color: (!habit.color || isOldBlue(habit.color)) ? '#3d7a75' : habit.color,
-      timer_duration: habit.timer_duration ?? '',
+    setScheduleDirty(false);
+    setEditScheduleMeta({
+      pendingSchedule: state.pendingSchedule,
+      isLegacyUnsetWeekly: state.isLegacyUnsetWeekly,
+      isLegacyUnsetMonthly: state.isLegacyUnsetMonthly,
+      legacyDaysPreview: state.legacyDaysPreview,
     });
+    setForm(state.form);
     setModalOpen(true);
   };
 
@@ -392,16 +409,6 @@ export default function Habits() {
     const nameCheck = validateHabitName(form.habit_name);
     if (!nameCheck.valid) {
       setToast({ message: `Habit name must be 1–${MAX_HABIT_NAME_LENGTH} characters.`, type: 'error' });
-      return;
-    }
-
-    const scheduleCheck = validateHabitScheduleInput({
-      target_frequency: form.target_frequency,
-      scheduled_weekday: form.scheduled_weekday,
-      day_of_month: form.day_of_month,
-    }, { requireExplicit: true });
-    if (!scheduleCheck.valid) {
-      setToast({ message: scheduleCheck.error, type: 'error' });
       return;
     }
 
@@ -421,33 +428,29 @@ export default function Habits() {
       }
     }
 
+    const plan = buildHabitSubmitPayloads({
+      form,
+      editingHabit: editing,
+      scheduleDirty,
+      todayYMD: today,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    if (!plan.valid) {
+      setToast({ message: plan.error, type: 'error' });
+      return;
+    }
+
     setFormLoading(true);
     const originalHabit = editing ? habits.find((h) => h.id === editing.id) : null;
     let tempHabitId = null;
-
-    const schedulePayload = {
-      target_frequency: scheduleCheck.target_frequency,
-      days_of_week: scheduleCheck.days_of_week,
-      day_of_month: scheduleCheck.day_of_month,
-    };
-    const apiPayload = {
-      habit_name: form.habit_name.trim(),
-      category: form.category,
-      ...schedulePayload,
-      tracking_type: form.tracking_type,
-      target_quantity: form.tracking_type === 'quantity' ? Number(form.target_quantity) : null,
-      unit: form.tracking_type === 'quantity' ? form.unit.trim() : '',
-      time_of_day: form.time_of_day,
-      color: form.color,
-      timer_duration: form.timer_duration || null,
-    };
+    const { apiPayload, optimisticPatch } = plan;
 
     // Apply optimistic create/edit immediately so the list reflects changes without delay
     if (editing) {
-      setHabits((prev) => prev.map((h) => (h.id === editing.id ? { ...h, ...apiPayload } : h)));
+      setHabits((prev) => prev.map((h) => (h.id === editing.id ? { ...h, ...optimisticPatch } : h)));
     } else {
       const draftHabit = {
-        ...apiPayload,
+        ...optimisticPatch,
         status: 'active',
         created_at: new Date().toISOString(),
       };
@@ -858,7 +861,8 @@ export default function Habits() {
       return { ok: false, error: msg };
     }
 
-    const existing = tracking.find((t) => t.habit_id === habit.id);
+    const currentTracking = trackingRef.current || [];
+    const existing = currentTracking.find((t) => t.habit_id === habit.id);
     if (existing?.status === true) {
       setToast({
         message: `"${habit.habit_name}" was already marked complete today!`,
@@ -873,23 +877,15 @@ export default function Habits() {
     const oldQty = existing?.quantity_completed || 0;
     const newQty = isQuantity ? oldQty + targetQty : 1;
 
-    // Optimistic update
+    // Optimistic single-row update
     let optimisticList = [];
     setTracking((prev) => {
-      const idx = prev.findIndex((t) => t.habit_id === habit.id);
-      const updated = {
+      optimisticList = patchSingleTrackingRow(prev, habit.id, today, {
         habit_id: habit.id,
         completion_date: today,
         status: true,
         quantity_completed: newQty,
-      };
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = { ...copy[idx], ...updated };
-        optimisticList = copy;
-        return copy;
-      }
-      optimisticList = [...prev, updated];
+      });
       return optimisticList;
     });
 
@@ -917,10 +913,7 @@ export default function Habits() {
           ? saved
           : { habit_id: habit.id, completion_date: today, status: true, quantity_completed: newQty };
         setTracking((prev) => {
-          const has = prev.some((t) => t.habit_id === habit.id);
-          const nextList = has
-            ? prev.map((t) => (t.habit_id === habit.id ? { ...t, ...appliedRecord } : t))
-            : [...prev, appliedRecord];
+          const nextList = patchSingleTrackingRow(prev, habit.id, today, appliedRecord);
           if (user?.id) saveCachedData(user.id, 'tracking', nextList, today);
           return nextList;
         });
@@ -941,11 +934,7 @@ export default function Habits() {
         });
         return { ok: true, snapshot, saved: appliedRecord };
       } else {
-        if (previousState) {
-          setTracking((prev) => prev.map((t) => (t.habit_id === habit.id ? previousState : t)));
-        } else {
-          setTracking((prev) => prev.filter((t) => t.habit_id !== habit.id));
-        }
+        setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState));
         const errJson = await res.json().catch(() => ({}));
         const errMsg = errJson.error || 'Failed to auto-complete habit from timer.';
         setToast({ message: errMsg, type: 'error' });
@@ -953,11 +942,7 @@ export default function Habits() {
       }
     } catch {
       if (!isNative) {
-        if (previousState) {
-          setTracking((prev) => prev.map((t) => (t.habit_id === habit.id ? previousState : t)));
-        } else {
-          setTracking((prev) => prev.filter((t) => t.habit_id !== habit.id));
-        }
+        setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState));
         const offlineMsg = 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.';
         setToast({ message: offlineMsg, type: 'error' });
         return { ok: false, error: offlineMsg };
@@ -981,20 +966,19 @@ export default function Habits() {
 
       if (queuedId) {
         fireSmall();
-        const snapshot = createTimerCompletionSnapshot(
-          habit,
-          previousState,
-          { habit_id: habit.id, completion_date: today, status: true, quantity_completed: newQty },
-          today
-        );
+        const snapshot = {
+          ...createTimerCompletionSnapshot(habit, previousState, {
+            habit_id: habit.id,
+            completion_date: today,
+            status: true,
+            quantity_completed: newQty,
+          }, today),
+          offline: true,
+        };
         setToast({ message: 'Saved offline. Progress will sync when reconnected.', type: 'info' });
         return { ok: true, offline: true, snapshot };
       } else {
-        if (previousState) {
-          setTracking((prev) => prev.map((t) => (t.habit_id === habit.id ? previousState : t)));
-        } else {
-          setTracking((prev) => prev.filter((t) => t.habit_id !== habit.id));
-        }
+        setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, today, previousState));
         const errMsg = 'Could not save offline changes.';
         setToast({ message: errMsg, type: 'error' });
         return { ok: false, error: errMsg };
@@ -1003,7 +987,13 @@ export default function Habits() {
   };
 
   const handleUndoHabit = async (habit, snapshotOrPrev = null) => {
-    const currentRecord = tracking.find((t) => t.habit_id === habit.id) || null;
+    const currentList = trackingRef.current || [];
+    const currentRecord = currentList.find((t) => t.habit_id === habit.id) || null;
+    if (!snapshotOrPrev?.offline && (!snapshotOrPrev?.trackingId || snapshotOrPrev?.rowVersion === undefined || snapshotOrPrev?.rowVersion === null)) {
+      const missingVerMsg = 'Cannot undo timer completion safely without row version metadata. Please refresh or apply the row_version migration.';
+      setToast({ message: missingVerMsg, type: 'error' });
+      return { ok: false, error: missingVerMsg };
+    }
     if (isTimerUndoStale(habit, currentRecord, snapshotOrPrev)) {
       const staleMsg = 'Check-in was modified after timer completed; leaving newer edit untouched.';
       setToast({ message: staleMsg, type: 'info' });
@@ -1011,17 +1001,17 @@ export default function Habits() {
     }
 
     const undoBody = buildTimerUndoRequest(habit, snapshotOrPrev, today);
+    const targetDate = undoBody.completion_date || today;
     const restoreStatus = Boolean(undoBody.status);
     const restoreQty = habit.tracking_type === 'quantity' ? (Number(undoBody.quantity_completed) || 0) : 0;
-    const preUndoTracking = [...tracking];
+    const preUndoRow = currentRecord ? { ...currentRecord } : null;
 
-    // Optimistic revert
+    // Optimistic single-row revert (never replaces unrelated habits' edits)
     setTracking((prev) =>
-      prev.map((t) =>
-        t.habit_id === habit.id
-          ? { ...t, status: restoreStatus, quantity_completed: restoreQty }
-          : t
-      )
+      patchSingleTrackingRow(prev, habit.id, targetDate, {
+        status: restoreStatus,
+        quantity_completed: restoreQty,
+      })
     );
 
     try {
@@ -1035,8 +1025,21 @@ export default function Habits() {
       });
 
       if (!res.ok) {
-        setTracking(preUndoTracking);
         const errJson = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          const serverRow = errJson.currentRecord || null;
+          setTracking((prev) => {
+            const nextList = serverRow
+              ? patchSingleTrackingRow(prev, habit.id, targetDate, serverRow)
+              : rollbackSingleTrackingRow(prev, habit.id, targetDate, null);
+            if (user?.id) saveCachedData(user.id, 'tracking', nextList, today);
+            return nextList;
+          });
+          const conflictMsg = errJson.error || 'This check-in was updated elsewhere; showing saved value.';
+          setToast({ message: conflictMsg, type: 'info' });
+          return { ok: false, conflict: true, currentRecord: serverRow, error: conflictMsg };
+        }
+        setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow));
         const errMsg = errJson.error || 'Could not undo timer completion.';
         setToast({ message: errMsg, type: 'error' });
         return { ok: false, error: errMsg };
@@ -1044,27 +1047,23 @@ export default function Habits() {
 
       const saved = await res.json().catch(() => null);
       setTracking((prev) => {
-        const nextList = prev.map((t) =>
-          t.habit_id === habit.id
-            ? {
-                ...t,
-                ...(saved && saved.habit_id ? saved : { status: restoreStatus, quantity_completed: restoreQty }),
-              }
-            : t
-        );
+        const patch = (saved && saved.habit_id)
+          ? saved
+          : { status: restoreStatus, quantity_completed: restoreQty };
+        const nextList = patchSingleTrackingRow(prev, habit.id, targetDate, patch);
         if (user?.id) saveCachedData(user.id, 'tracking', nextList, today);
         return nextList;
       });
       window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'habits' } }));
       if (!restoreStatus) {
         window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
-          detail: { targetType: 'habit', entityId: habit.id, date: undoBody.completion_date || today },
+          detail: { targetType: 'habit', entityId: habit.id, date: targetDate },
         }));
       }
       setToast({ message: `Reverted "${habit.habit_name}".`, type: 'info' });
       return { ok: true, saved };
     } catch (err) {
-      setTracking(preUndoTracking);
+      setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow));
       console.warn('[Habits] Undo error:', err);
       setToast({ message: 'Failed to undo timer completion. Restored current state.', type: 'error' });
       return { ok: false, error: err?.message || 'Network error' };
@@ -1098,9 +1097,18 @@ export default function Habits() {
     return (h.time_of_day || 'anytime') === activeRoutine.toLowerCase();
   });
 
-  const dailyHabits = filteredHabits.filter((h) => h.target_frequency !== 'Weekly' && h.target_frequency !== 'Monthly');
-  const weeklyHabits = filteredHabits.filter((h) => h.target_frequency === 'Weekly');
-  const monthlyHabits = filteredHabits.filter((h) => h.target_frequency === 'Monthly');
+  const dailyHabits = filteredHabits.filter((h) => {
+    const eff = resolveHabitScheduleForDate(h, today);
+    return !eff.unset_frequency_with_days && eff.target_frequency !== 'Weekly' && eff.target_frequency !== 'Monthly';
+  });
+  const weeklyHabits = filteredHabits.filter((h) => {
+    const eff = resolveHabitScheduleForDate(h, today);
+    return eff.unset_frequency_with_days || eff.target_frequency === 'Weekly';
+  });
+  const monthlyHabits = filteredHabits.filter((h) => {
+    const eff = resolveHabitScheduleForDate(h, today);
+    return !eff.unset_frequency_with_days && eff.target_frequency === 'Monthly';
+  });
 
   return (
     <div className="space-y-6 page-enter pb-10">
@@ -1426,6 +1434,17 @@ export default function Habits() {
                             <Flame size={13} className="text-amber-400" />
                             {formatHabitScheduleLabel(habit, today)}
                           </span>
+                          {(() => {
+                            const pendingChange = getPendingScheduleChange(habit, today);
+                            return pendingChange ? (
+                              <span
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                                title={`Scheduled change starts ${pendingChange.effective_from}`}
+                              >
+                                Starts {pendingChange.effective_from}: {pendingChange.label}
+                              </span>
+                            ) : null;
+                          })()}
                           {habit.timer_duration && (
                             <span className="flex items-center gap-1 text-teal-400">
                               <Clock size={13} />
@@ -1649,6 +1668,7 @@ export default function Habits() {
                 value={form.target_frequency}
                 onChange={(e) => {
                   const nextFreq = e.target.value;
+                  setScheduleDirty(true);
                   setForm((prev) => ({
                     ...prev,
                     target_frequency: nextFreq,
@@ -1685,19 +1705,31 @@ export default function Habits() {
               <CustomSelect
                 id="habit-weekday-select"
                 name="scheduled_weekday"
-                required
+                required={!editing || scheduleDirty}
                 value={form.scheduled_weekday}
-                onChange={(e) => setForm({ ...form, scheduled_weekday: e.target.value })}
+                onChange={(e) => {
+                  setScheduleDirty(true);
+                  setForm({ ...form, scheduled_weekday: e.target.value });
+                }}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
               >
-                <option value="">Choose weekday...</option>
+                <option value="">
+                  {editing && !scheduleDirty && editScheduleMeta.legacyDaysPreview
+                    ? `Keep legacy (${editScheduleMeta.legacyDaysPreview.join(', ')})`
+                    : 'Choose weekday...'}
+                </option>
                 {SCHEDULE_WEEKDAY_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </CustomSelect>
-              {editing?.target_frequency === 'Weekly' && !(Array.isArray(editing.days_of_week) && editing.days_of_week.length > 0) && (
+              {editing && !scheduleDirty && editScheduleMeta.isLegacyUnsetWeekly && (
                 <p className="mt-1 text-[11px] text-amber-400">
-                  Legacy unset schedule defaults to Monday. Saving updates the explicit weekday from today forward.
+                  Effective legacy default: Monday. Metadata edits leave your saved schedule intact.
+                </p>
+              )}
+              {editing && !scheduleDirty && editScheduleMeta.legacyDaysPreview && (
+                <p className="mt-1 text-[11px] text-amber-400">
+                  Legacy schedule ({editScheduleMeta.legacyDaysPreview.join(', ')}) stays intact unless you pick a new weekday.
                 </p>
               )}
             </div>
@@ -1711,9 +1743,12 @@ export default function Habits() {
               <CustomSelect
                 id="habit-monthday-select"
                 name="day_of_month"
-                required
+                required={!editing || scheduleDirty}
                 value={form.day_of_month}
-                onChange={(e) => setForm({ ...form, day_of_month: e.target.value })}
+                onChange={(e) => {
+                  setScheduleDirty(true);
+                  setForm({ ...form, day_of_month: e.target.value });
+                }}
                 className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-xs dark:bg-slate-800 dark:text-slate-100"
               >
                 <option value="">Choose day (1–31)...</option>
@@ -1724,12 +1759,20 @@ export default function Habits() {
               <p className="mt-1 text-[11px] text-slate-400">
                 Shorter months use the last day of the month (e.g. 31st falls on Feb 28 or Feb 29).
               </p>
-              {editing?.target_frequency === 'Monthly' && (editing.day_of_month === null || editing.day_of_month === undefined) && (
+              {editing && !scheduleDirty && editScheduleMeta.isLegacyUnsetMonthly && (
                 <p className="mt-0.5 text-[11px] text-amber-400">
-                  Legacy unset schedule defaults to the 1st of the month.
+                  Effective legacy default: Day 1. Metadata edits leave your saved schedule intact.
                 </p>
               )}
             </div>
+          )}
+
+          {editing && (scheduleDirty || editScheduleMeta.pendingSchedule) && (
+            <p className="text-[11px] text-teal-400 bg-teal-500/10 border border-teal-500/20 rounded-xl px-3 py-2">
+              {scheduleDirty
+                ? `Schedule changes start tomorrow (${addCalendarDaysYMD(today, 1)}); today keeps your current schedule.`
+                : `Scheduled change starts ${editScheduleMeta.pendingSchedule.effective_from}: ${editScheduleMeta.pendingSchedule.label}.`}
+            </p>
           )}
 
           {/* Color Palette Selector */}

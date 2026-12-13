@@ -3,7 +3,9 @@ import QuantityTracker from './QuantityTracker';
 import {
   formatLocalDateYMD,
   formatHabitScheduleLabel,
+  getPendingScheduleChange,
   matchesHabitScheduleOnDate,
+  resolveHabitScheduleForDate,
 } from '../lib/habitEligibility';
 
 const CATEGORY_STYLES = {
@@ -81,11 +83,28 @@ export default function HabitGroupTable({
                           }}
                         />
                         <span>{habit.habit_name}</span>
-                        {habit.target_frequency && habit.target_frequency !== 'Daily' && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20">
-                            {formatHabitScheduleLabel(habit, effectiveToday)}
-                          </span>
-                        )}
+                        {(() => {
+                          const effectiveSched = resolveHabitScheduleForDate(habit, effectiveToday);
+                          const pendingChange = getPendingScheduleChange(habit, effectiveToday);
+                          const showSchedBadge = (effectiveSched.target_frequency && effectiveSched.target_frequency !== 'Daily') || effectiveSched.unset_frequency_with_days;
+                          return (
+                            <>
+                              {showSchedBadge && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20">
+                                  {formatHabitScheduleLabel(habit, effectiveToday)}
+                                </span>
+                              )}
+                              {pendingChange && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                                  title={`New schedule starts ${pendingChange.effective_from}`}
+                                >
+                                  Starts {pendingChange.effective_from}: {pendingChange.label}
+                                </span>
+                              )}
+                            </>
+                          );
+                        })()}
                         {habit.time_of_day && habit.time_of_day !== 'anytime' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-bold bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400">
                             {habit.time_of_day}

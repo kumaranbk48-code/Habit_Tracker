@@ -3,9 +3,10 @@ import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
-import { isMissingHabitColumnError } from './habit-query.js';
+import { getMissingHabitColumnNames, isMissingHabitColumnError } from './habit-query.js';
 import { validateHabitName, validateQuantityAmount } from '../../src/lib/inputLimits.js';
 import {
+  addCalendarDaysYMD,
   validateHabitScheduleInput,
   buildUpdatedScheduleHistory,
   getHabitCreatedDateStr,
@@ -47,7 +48,7 @@ export default async function handler(req, res) {
 
       let { data, error, count } = await query;
 
-      if (!includeArchived && error && (error.code === 'PGRST204' || error.code === '42703' || String(error.message || '').includes('archived_at'))) {
+      if (!includeArchived && error && isMissingHabitColumnError(error, ['archived_at'])) {
         const fallback = await supabase
           .from('habits')
           .select('*', { count: 'exact' })
@@ -80,7 +81,8 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'POST') {
-      const { habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, days_of_week, scheduled_weekday, day_of_month } = req.body ?? {};
+      const body = req.body ?? {};
+      const { habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, days_of_week, scheduled_weekday, weekday, day_of_week, day_of_month, target_day, monthly_day } = body;
 
       const nameCheck = validateHabitName(habit_name);
       if (!nameCheck.valid) {
@@ -90,9 +92,18 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'timer_duration must be positive' });
       }
 
+      const hasOwn = (k) => Object.prototype.hasOwnProperty.call(body, k);
+      const hasExplicitWeeklyField = hasOwn('days_of_week') || hasOwn('scheduled_weekday') || hasOwn('weekday') || hasOwn('day_of_week');
+      const hasExplicitMonthlyField = hasOwn('day_of_month') || hasOwn('target_day') || hasOwn('monthly_day');
+      const requireExplicit = (
+        (target_frequency === 'Weekly' && hasExplicitWeeklyField) ||
+        (target_frequency === 'Monthly' && hasExplicitMonthlyField) ||
+        (target_frequency !== 'Weekly' && target_frequency !== 'Monthly')
+      );
+
       const scheduleCheck = validateHabitScheduleInput(
-        { target_frequency, days_of_week, scheduled_weekday, day_of_month },
-        { requireExplicit: true }
+        { target_frequency, days_of_week, scheduled_weekday, weekday, day_of_week, day_of_month, target_day, monthly_day },
+        { requireExplicit }
       );
       if (!scheduleCheck.valid) {
         return res.status(400).json({ error: scheduleCheck.error });
@@ -124,8 +135,8 @@ export default async function handler(req, res) {
         habit_name: habit_name.trim(),
         category: category || 'Health',
         target_frequency: scheduleCheck.target_frequency,
-        days_of_week: scheduleCheck.days_of_week,
-        day_of_month: scheduleCheck.day_of_month,
+        ...(scheduleCheck.days_of_week !== null && { days_of_week: scheduleCheck.days_of_week }),
+        ...(scheduleCheck.day_of_month !== null && { day_of_month: scheduleCheck.day_of_month }),
         schedule_history: [{
           effective_from: createdDate,
           target_frequency: scheduleCheck.target_frequency,
@@ -152,28 +163,26 @@ export default async function handler(req, res) {
         .select()
         .single();
 
-      if (error && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month'])) {
-        if (scheduleCheck.target_frequency === 'Monthly' && isMissingHabitColumnError(error, ['day_of_month'])) {
-          return res.status(503).json({
-            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
-          });
+      // Daily habits have no custom Weekly/Monthly schedule data; tolerate pre-migration optional columns only for Daily.
+      if (error && scheduleCheck.target_frequency === 'Daily') {
+        let retryPayload = { ...insertObj };
+        for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+          const missingOptional = getMissingHabitColumnNames(error, ['schedule_history', 'day_of_month', 'days_of_week']);
+          if (missingOptional.length === 0) break;
+          for (const col of missingOptional) {
+            delete retryPayload[col];
+          }
+          const retry = await supabase.from('habits').insert(retryPayload).select().single();
+          data = retry.data;
+          error = retry.error;
         }
-        const fallbackInsert = { ...insertObj };
-        if (isMissingHabitColumnError(error, ['schedule_history'])) delete fallbackInsert.schedule_history;
-        if (isMissingHabitColumnError(error, ['day_of_month'])) delete fallbackInsert.day_of_month;
-        // Try dropping both optional columns if PostgREST reports either first
-        if (error) {
-          delete fallbackInsert.schedule_history;
-          if (scheduleCheck.target_frequency !== 'Monthly') delete fallbackInsert.day_of_month;
-        }
-        const retry = await supabase.from('habits').insert(fallbackInsert).select().single();
-        if (retry.error && scheduleCheck.target_frequency === 'Monthly' && isMissingHabitColumnError(retry.error, ['day_of_month'])) {
-          return res.status(503).json({
-            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
-          });
-        }
-        data = retry.data;
-        error = retry.error;
+      }
+
+      if (error && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month', 'days_of_week', 'target_frequency'])) {
+        const missingCols = getMissingHabitColumnNames(error, ['schedule_history', 'day_of_month', 'days_of_week', 'target_frequency']);
+        return res.status(503).json({
+          error: `Habit schedule column (${missingCols.join(', ')}) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.`,
+        });
       }
 
       if (error) {
@@ -182,12 +191,13 @@ export default async function handler(req, res) {
       }
 
       invalidateDashboardCache(user_id);
-      const sanitizedResult = data ? { ...data, color: isOldBlue(data.color) ? '#3d7a75' : data.color } : data;
+      const sanitizedResult = data ? { days_of_week: null, day_of_month: null, ...data, color: isOldBlue(data.color) ? '#3d7a75' : data.color } : data;
       return res.status(201).json(sanitizedResult);
     }
 
     if (req.method === 'PUT') {
-      const { id, habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, status, season_id, days_of_week, scheduled_weekday, day_of_month } = req.body ?? {};
+      const body = req.body ?? {};
+      const { id, habit_name, category, target_frequency, tracking_type, target_quantity, unit, time_of_day, color, icon, is_archived, timer_duration, status, season_id, days_of_week, scheduled_weekday, weekday, day_of_week, day_of_month, target_day, monthly_day } = body;
       if (!id) return res.status(400).json({ error: 'id is required for update' });
 
       const { data: existingHabit, error: existingErr } = await supabase
@@ -216,24 +226,31 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'target_quantity cannot be negative' });
       }
 
-      const scheduleTouched = (
-        target_frequency !== undefined ||
-        days_of_week !== undefined ||
-        scheduled_weekday !== undefined ||
-        day_of_month !== undefined
-      );
-      const effectiveFreq = target_frequency !== undefined ? target_frequency : (existingHabit.target_frequency || 'Daily');
-      const frequencyChanged = target_frequency !== undefined && target_frequency !== existingHabit.target_frequency;
-      const scheduleCheck = scheduleTouched
+      const hasOwn = (k) => Object.prototype.hasOwnProperty.call(body, k);
+      const freqKeyPresent = hasOwn('target_frequency') && target_frequency !== undefined;
+      const hasAnyWeeklyDayKey = hasOwn('days_of_week') || hasOwn('scheduled_weekday') || hasOwn('weekday') || hasOwn('day_of_week');
+      const hasAnyMonthlyDayKey = hasOwn('day_of_month') || hasOwn('target_day') || hasOwn('monthly_day');
+      const hasAnyDayKey = hasAnyWeeklyDayKey || hasAnyMonthlyDayKey;
+
+      const frequencyChanged = freqKeyPresent && target_frequency !== existingHabit.target_frequency;
+      // Unchanged frequency with omitted day keys leaves the saved schedule intact (no legacy default overwrite).
+      const shouldValidateSchedule = hasAnyDayKey || frequencyChanged;
+      const effectiveFreq = freqKeyPresent ? target_frequency : (existingHabit.target_frequency || 'Daily');
+
+      const scheduleCheck = shouldValidateSchedule
         ? validateHabitScheduleInput(
             {
               target_frequency: effectiveFreq,
-              days_of_week: days_of_week !== undefined ? days_of_week : existingHabit.days_of_week,
-              scheduled_weekday: scheduled_weekday !== undefined ? scheduled_weekday : existingHabit.scheduled_weekday,
-              day_of_month: day_of_month !== undefined ? day_of_month : existingHabit.day_of_month,
+              ...(hasOwn('days_of_week') && { days_of_week }),
+              ...(hasOwn('scheduled_weekday') && { scheduled_weekday }),
+              ...(hasOwn('weekday') && { weekday }),
+              ...(hasOwn('day_of_week') && { day_of_week }),
+              ...(hasOwn('day_of_month') && { day_of_month }),
+              ...(hasOwn('target_day') && { target_day }),
+              ...(hasOwn('monthly_day') && { monthly_day }),
             },
             {
-              requireExplicit: frequencyChanged || days_of_week !== undefined || scheduled_weekday !== undefined || day_of_month !== undefined,
+              requireExplicit: hasAnyDayKey,
             }
           )
         : null;
@@ -269,20 +286,27 @@ export default async function handler(req, res) {
 
       const timeZone = getUserTimeZone(req, user);
       const today = getDateInTimeZone(new Date(), timeZone);
+      const effectiveFrom = addCalendarDaysYMD(today, 1) || today;
       const createdDate = getHabitCreatedDateStr(existingHabit, { timeZone }) || today;
       const nextHistory = scheduleCheck
-        ? buildUpdatedScheduleHistory(existingHabit, scheduleCheck, createdDate, today)
+        ? buildUpdatedScheduleHistory(existingHabit, scheduleCheck, createdDate, today, { effectiveFrom })
         : null;
+      const includeDayOfMonthCol = Boolean(
+        scheduleCheck && (scheduleCheck.day_of_month !== null || (existingHabit.day_of_month !== undefined && existingHabit.day_of_month !== null))
+      );
+      const includeDaysOfWeekCol = Boolean(
+        scheduleCheck && (scheduleCheck.days_of_week !== null || (existingHabit.days_of_week !== undefined && existingHabit.days_of_week !== null))
+      );
 
       const updateObj = {
         ...(habit_name !== undefined && { habit_name: habit_name.trim() }),
         ...(category !== undefined && { category }),
         ...(scheduleCheck && {
           target_frequency: scheduleCheck.target_frequency,
-          days_of_week: scheduleCheck.days_of_week,
-          day_of_month: scheduleCheck.day_of_month,
+          ...(includeDaysOfWeekCol && { days_of_week: scheduleCheck.days_of_week }),
+          ...(includeDayOfMonthCol && { day_of_month: scheduleCheck.day_of_month }),
+          ...(nextHistory && nextHistory.length > 0 && { schedule_history: nextHistory }),
         }),
-        ...(nextHistory && nextHistory.length > 0 && { schedule_history: nextHistory }),
         ...(tracking_type !== undefined && { tracking_type: type, target_quantity: tq, unit: unitClean }),
         ...(time_of_day !== undefined && { time_of_day }),
         ...(color !== undefined && { color: isOldBlue(color) ? '#3d7a75' : color }),
@@ -293,7 +317,7 @@ export default async function handler(req, res) {
         ...(season_id !== undefined && { season_id }),
       };
 
-      let { data, error } = await supabase
+      const { data, error } = await supabase
         .from('habits')
         .update(updateObj)
         .eq('id', id)
@@ -301,31 +325,11 @@ export default async function handler(req, res) {
         .select()
         .single();
 
-      if (error && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month'])) {
-        if (scheduleCheck?.target_frequency === 'Monthly' && isMissingHabitColumnError(error, ['day_of_month'])) {
-          return res.status(503).json({
-            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
-          });
-        }
-        const fallbackUpdate = { ...updateObj };
-        delete fallbackUpdate.schedule_history;
-        if (scheduleCheck?.target_frequency !== 'Monthly') {
-          delete fallbackUpdate.day_of_month;
-        }
-        const retry = await supabase
-          .from('habits')
-          .update(fallbackUpdate)
-          .eq('id', id)
-          .eq('user_id', user_id)
-          .select()
-          .single();
-        if (retry.error && scheduleCheck?.target_frequency === 'Monthly' && isMissingHabitColumnError(retry.error, ['day_of_month'])) {
-          return res.status(503).json({
-            error: 'Monthly schedule column (day_of_month) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.',
-          });
-        }
-        data = retry.data;
-        error = retry.error;
+      if (error && scheduleCheck && isMissingHabitColumnError(error, ['schedule_history', 'day_of_month', 'days_of_week', 'target_frequency'])) {
+        const missingCols = getMissingHabitColumnNames(error, ['schedule_history', 'day_of_month', 'days_of_week', 'target_frequency']);
+        return res.status(503).json({
+          error: `Habit schedule column (${missingCols.join(', ')}) is not deployed yet. Please run supabase/habit_schedule_columns.sql in Supabase.`,
+        });
       }
 
       if (error) {

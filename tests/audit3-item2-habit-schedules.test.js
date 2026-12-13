@@ -313,7 +313,10 @@ test('Audit Item 2: POST/PUT /api/habits validates Weekly & Monthly schedules, p
       headers: { authorization: 'Bearer tok', 'x-timezone': 'UTC' },
       body: { habit_name: 'Sync', target_frequency: 'Weekly', days_of_week: ['Sun'] },
     }, weeklyRes);
-    assert.equal(weeklyRes.statusCode, 201, 'Weekly habit creation works before new columns are migrated');
+    assert.equal(weeklyRes.statusCode, 503, 'Weekly creation requires schedule_history and refuses partial write with 503');
+    assert.match(weeklyRes.body.error, /schedule_history/);
+    assert.doesNotMatch(weeklyRes.body.error, /day_of_month/, 'Weekly error must not misreport schedule_history as day_of_month');
+    assert.match(weeklyRes.body.error, /habit_schedule_columns\.sql/);
 
     const monthlyBeforeSql = createMockRes();
     await habitsHandler({
