@@ -37,6 +37,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import { formatTodayCounts } from '../lib/habitProgress';
 import {
+  createTimerCompletionSnapshot,
+  buildTimerUndoRequest,
+  isTimerUndoStale,
+} from '../lib/timerUndo';
+import {
   computeDayHabitStats,
   calculateCappedPercent,
   computeSeasonDayState,
@@ -447,23 +452,20 @@ export default function Dashboard() {
   const handleCompleteFromTimer = async (habit, options = {}) => {
     const isNative = Capacitor.isNativePlatform();
     if (!isNative && !getOnlineStatus()) {
-      setToast({
-        message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
-        type: 'error',
-      });
-      return;
+      const offlineMsg = 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.';
+      setToast({ message: offlineMsg, type: 'error' });
+      return { ok: false, error: offlineMsg };
     }
 
     if (habit?.status === 'paused' || habit?.archived_at) {
-      setToast({ message: 'This habit is paused. Resume it before logging completions.', type: 'error' });
-      return;
+      const msg = 'This habit is paused. Resume it before logging completions.';
+      setToast({ message: msg, type: 'error' });
+      return { ok: false, error: msg };
     }
     if (!matchesHabitScheduleOnDate(habit, today)) {
-      setToast({
-        message: `Not due today (${formatHabitScheduleLabel(habit, today)}).`,
-        type: 'error',
-      });
-      return;
+      const msg = `Not due today (${formatHabitScheduleLabel(habit, today)}).`;
+      setToast({ message: msg, type: 'error' });
+      return { ok: false, error: msg };
     }
     const existing = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today);
     if (existing?.status === true) {
@@ -471,10 +473,11 @@ export default function Dashboard() {
         message: `"${habit.habit_name}" was already marked complete today!`,
         type: 'success',
       });
-      return;
+      return { ok: false, alreadyDone: true };
     }
 
     const previousState = existing ? { ...existing } : null;
+    const prevStatsSnapshot = stats ? { ...stats } : null;
     const isQuantity = habit.tracking_type === 'quantity';
     const targetQty = Number(habit.target_quantity) || 1;
     const oldQty = existing?.quantity_completed || 0;
@@ -505,8 +508,6 @@ export default function Dashboard() {
       });
     }
 
-    fireSmall();
-
     try {
       const res = await fetch('/api/tracking', {
         method: 'POST',
@@ -518,7 +519,7 @@ export default function Dashboard() {
           habit_id: habit.id,
           completion_date: today,
           status: true,
-          completion_source: 'timer',
+          completion_source: options?.source || 'timer',
           action: isQuantity ? 'set' : undefined,
           amount: isQuantity ? newQty : undefined,
           quantity_completed: isQuantity ? newQty : undefined,
@@ -527,41 +528,57 @@ export default function Dashboard() {
 
       if (res.ok) {
         const saved = await res.json().catch(() => null);
+        const appliedRecord = (saved && saved.habit_id)
+          ? saved
+          : updatedRecord;
+
+        setAllTracking((prev) => {
+          const has = prev.some((t) => t.habit_id === habit.id && t.completion_date === today);
+          const updated = has
+            ? prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? { ...t, ...appliedRecord } : t))
+            : [...prev, appliedRecord];
+          if (user?.id) saveCachedData(user.id, 'tracking', updated);
+          return updated;
+        });
+
+        fireSmall();
+        const snapshot = createTimerCompletionSnapshot(habit, previousState, appliedRecord, today);
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
-        const effectiveStatus = saved?.status ?? true;
-        const targetHabitId = saved?.habit_id || habit.id;
-        const targetDate = saved?.completion_date || today;
-        if (effectiveStatus === true) {
+        if (appliedRecord.status === true) {
           window.dispatchEvent(new CustomEvent('habittracker-entity-completed', {
-            detail: { targetType: 'habit', entityId: targetHabitId, date: targetDate }
-          }));
-        } else if (effectiveStatus === false) {
-          window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
-            detail: { targetType: 'habit', entityId: targetHabitId, date: targetDate }
+            detail: { targetType: 'habit', entityId: appliedRecord.habit_id || habit.id, date: appliedRecord.completion_date || today }
           }));
         }
         setToast({
           message: `Auto-marked "${habit.habit_name}" as done!`,
           type: 'success',
           actionLabel: 'Undo',
-          onAction: () => handleUndoHabit(habit, previousState),
+          onAction: () => handleUndoHabit(habit, snapshot),
         });
+        return { ok: true, snapshot, saved: appliedRecord };
       } else {
+        if (previousState) {
+          setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
+        } else {
+          setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
+        }
+        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
         const errJson = await res.json().catch(() => ({}));
-        setToast({ message: errJson.error || 'Failed to auto-complete habit from timer.', type: 'error' });
+        const errMsg = errJson.error || 'Failed to auto-complete habit from timer.';
+        setToast({ message: errMsg, type: 'error' });
+        return { ok: false, error: errMsg };
       }
-    } catch (err) {
+    } catch {
       if (!isNative) {
         if (previousState) {
           setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
         } else {
           setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
         }
-        setToast({
-          message: 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.',
-          type: 'error',
-        });
-        return;
+        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
+        const offlineMsg = 'You are offline. Connect to the internet to use HabiZ in the browser. Install the Android app to use it offline.';
+        setToast({ message: offlineMsg, type: 'error' });
+        return { ok: false, error: offlineMsg };
       }
 
       let queuedId = null;
@@ -581,21 +598,37 @@ export default function Dashboard() {
       }
 
       if (queuedId) {
+        fireSmall();
+        const snapshot = createTimerCompletionSnapshot(habit, previousState, updatedRecord, today);
         setToast({ message: 'Saved offline. Progress will sync when reconnected.', type: 'info' });
+        return { ok: true, offline: true, snapshot };
       } else {
         if (previousState) {
           setAllTracking((prev) => prev.map((t) => (t.habit_id === habit.id && t.completion_date === today ? previousState : t)));
         } else {
           setAllTracking((prev) => prev.filter((t) => !(t.habit_id === habit.id && t.completion_date === today)));
         }
-        setToast({ message: 'Could not save offline changes.', type: 'error' });
+        if (prevStatsSnapshot) setStats(prevStatsSnapshot);
+        const errMsg = 'Could not save offline changes.';
+        setToast({ message: errMsg, type: 'error' });
+        return { ok: false, error: errMsg };
       }
     }
   };
 
-  const handleUndoHabit = async (habit, previousState = null) => {
-    const restoreStatus = previousState ? previousState.status : false;
-    const restoreQty = previousState ? (previousState.quantity_completed || 0) : 0;
+  const handleUndoHabit = async (habit, snapshotOrPrev = null) => {
+    const currentRecord = allTracking.find(t => t.habit_id === habit.id && t.completion_date === today) || null;
+    if (isTimerUndoStale(habit, currentRecord, snapshotOrPrev)) {
+      const staleMsg = 'Check-in was modified after timer completed; leaving newer edit untouched.';
+      setToast({ message: staleMsg, type: 'info' });
+      return { ok: false, stale: true, error: staleMsg };
+    }
+
+    const undoBody = buildTimerUndoRequest(habit, snapshotOrPrev, today);
+    const restoreStatus = Boolean(undoBody.status);
+    const restoreQty = habit.tracking_type === 'quantity' ? (Number(undoBody.quantity_completed) || 0) : 0;
+    const preUndoTracking = [...allTracking];
+    const preUndoStats = stats ? { ...stats } : null;
 
     const nextTracking = allTracking.map(t =>
       t.habit_id === habit.id && t.completion_date === today
@@ -616,24 +649,51 @@ export default function Dashboard() {
     }
 
     try {
-      await fetch('/api/tracking', {
+      const res = await fetch('/api/tracking', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({
-          habit_id: habit.id,
-          completion_date: today,
-          status: restoreStatus,
-          action: habit.tracking_type === 'quantity' ? 'reset' : undefined,
-          amount: 0,
-        }),
+        body: JSON.stringify(undoBody),
+      });
+
+      if (!res.ok) {
+        setAllTracking(preUndoTracking);
+        if (preUndoStats) setStats(preUndoStats);
+        const errJson = await res.json().catch(() => ({}));
+        const errMsg = errJson.error || 'Could not undo timer completion.';
+        setToast({ message: errMsg, type: 'error' });
+        return { ok: false, error: errMsg };
+      }
+
+      const saved = await res.json().catch(() => null);
+      setAllTracking((prev) => {
+        const nextList = prev.map((t) =>
+          t.habit_id === habit.id && t.completion_date === today
+            ? {
+                ...t,
+                ...(saved && saved.habit_id ? saved : { status: restoreStatus, quantity_completed: restoreQty }),
+              }
+            : t
+        );
+        if (user?.id) saveCachedData(user.id, 'tracking', nextList);
+        return nextList;
       });
       window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
+      if (!restoreStatus) {
+        window.dispatchEvent(new CustomEvent('habittracker-entity-uncompleted', {
+          detail: { targetType: 'habit', entityId: habit.id, date: undoBody.completion_date || today },
+        }));
+      }
       setToast({ message: `Reverted "${habit.habit_name}".`, type: 'info' });
+      return { ok: true, saved };
     } catch (err) {
+      setAllTracking(preUndoTracking);
+      if (preUndoStats) setStats(preUndoStats);
       console.warn('[Dashboard] Undo error:', err);
+      setToast({ message: 'Failed to undo timer completion. Restored current state.', type: 'error' });
+      return { ok: false, error: err?.message || 'Network error' };
     }
   };
 
@@ -1679,7 +1739,7 @@ export default function Dashboard() {
             habits={activeHabitsList}
             tracking={allTracking.filter(t => t.completion_date === today)}
             onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
-            onUndoHabit={(habit) => handleUndoHabit(habit)}
+            onUndoHabit={(habit, snapshot) => handleUndoHabit(habit, snapshot)}
           />
         </Suspense>
       )}

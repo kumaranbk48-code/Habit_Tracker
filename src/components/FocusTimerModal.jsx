@@ -21,6 +21,7 @@ export default function FocusTimerModal({
   const [mode, setMode] = useState('timer'); // 'timer' | 'stopwatch'
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [autoCompleteBanner, setAutoCompleteBanner] = useState(null);
+  const [completingHabit, setCompletingHabit] = useState(false);
   
   const timerRef = useRef(null);
   const { firePerfectDay, fireSmall } = useConfetti();
@@ -54,7 +55,8 @@ export default function FocusTimerModal({
     setAutoCompleteBanner(null);
   };
 
-  const handleTimerFinished = (manual = false) => {
+  const handleTimerFinished = async (manual = false) => {
+    if (completingHabit) return;
     const habit = habits.find(h => h.id === selectedHabitId);
     if (!habit) return;
     const todayDate = formatLocalYMD();
@@ -84,15 +86,31 @@ export default function FocusTimerModal({
       return;
     }
 
-    firePerfectDay();
-    setAutoCompleteBanner({
-      habitId: habit.id,
-      habitName: habit.habit_name,
-      type: 'auto'
-    });
+    setCompletingHabit(true);
+    try {
+      const result = onCompleteHabit
+        ? await onCompleteHabit(habit, { source: 'timer', auto: !manual })
+        : { ok: true, snapshot: null };
 
-    if (onCompleteHabit) {
-      onCompleteHabit(habit, { source: 'timer', auto: !manual });
+      if (result && result.ok === false) {
+        setAutoCompleteBanner({
+          habitId: habit.id,
+          habitName: habit.habit_name,
+          message: result.error || `Could not complete "${habit.habit_name}".`,
+          type: 'error',
+        });
+        return;
+      }
+
+      firePerfectDay();
+      setAutoCompleteBanner({
+        habitId: habit.id,
+        habitName: habit.habit_name,
+        snapshot: result?.snapshot || null,
+        type: 'auto'
+      });
+    } finally {
+      setCompletingHabit(false);
     }
   };
 
@@ -267,10 +285,12 @@ export default function FocusTimerModal({
                 {onUndoHabit && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       const h = habits.find(item => item.id === autoCompleteBanner.habitId);
-                      if (h) onUndoHabit(h);
-                      setAutoCompleteBanner(null);
+                      const undoRes = h ? await onUndoHabit(h, autoCompleteBanner.snapshot) : { ok: true };
+                      if (!undoRes || undoRes.ok !== false) {
+                        setAutoCompleteBanner(null);
+                      }
                     }}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#14181c] text-[#2f6b5c] dark:text-[#7fd1b9] font-extrabold hover:underline shadow-sm cursor-pointer transition-all active:scale-95 flex items-center gap-1"
                   >
@@ -278,6 +298,11 @@ export default function FocusTimerModal({
                     <span>Undo</span>
                   </button>
                 )}
+              </div>
+            ) : autoCompleteBanner.type === 'error' ? (
+              <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-xs text-rose-500 dark:text-rose-300 font-semibold shadow-sm">
+                <Sparkles size={16} />
+                <span>{autoCompleteBanner.message}</span>
               </div>
             ) : autoCompleteBanner.type === 'off_schedule' ? (
               <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-[#1a2129] border border-slate-200 dark:border-[#2a343d] flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 font-semibold shadow-sm">
@@ -317,7 +342,7 @@ export default function FocusTimerModal({
 
           <button
             onClick={() => handleTimerFinished(true)}
-            disabled={!isActiveHabitDueToday}
+            disabled={!isActiveHabitDueToday || completingHabit}
             title={
               isActiveHabitDueToday
                 ? 'Complete Habit Now'

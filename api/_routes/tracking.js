@@ -102,12 +102,26 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Habit is paused. Resume it before logging completions.' });
       }
 
+      const { data: existing } = await supabase
+        .from('habit_tracking')
+        .select('id, quantity_completed, status, note, mood')
+        .eq('habit_id', habit_id)
+        .eq('completion_date', completion_date)
+        .eq('user_id', user_id)
+        .maybeSingle();
+
       const rawSetVal = action === 'set' && amount !== undefined ? amount : req.body.quantity_completed;
+      const setNumericVal = rawSetVal !== undefined && rawSetVal !== null && rawSetVal !== '' ? Number(rawSetVal) : null;
+      const isLoweringOrResettingQuantity = (
+        habit.tracking_type === 'quantity' &&
+        setNumericVal !== null &&
+        Number.isFinite(setNumericVal) &&
+        (setNumericVal === 0 || (existing && setNumericVal <= (Number(existing.quantity_completed) || 0) && status === false))
+      );
       const isRemovalOrUndo = (
         action === 'reset' ||
         status === false ||
-        (habit.tracking_type === 'quantity' && rawSetVal !== undefined && Number(rawSetVal) === 0 && !action) ||
-        (habit.tracking_type === 'quantity' && action === 'set' && Number(rawSetVal) === 0)
+        isLoweringOrResettingQuantity
       );
 
       if (!isRemovalOrUndo && !matchesHabitScheduleOnDate(habit, completion_date)) {
@@ -117,30 +131,17 @@ export default async function handler(req, res) {
         });
       }
 
-      const { data: existing } = await supabase
-        .from('habit_tracking')
-        .select('id, quantity_completed, note, mood')
-        .eq('habit_id', habit_id)
-        .eq('completion_date', completion_date)
-        .eq('user_id', user_id)
-        .maybeSingle();
-
       let newStatus = status !== undefined ? Boolean(status) : true;
       let newQuantity = existing?.quantity_completed || 0;
 
       if (habit.tracking_type === 'quantity') {
         const target = Number(habit.target_quantity) || 1;
         const maxQty = getMaxQuantityForUnit(habit.unit || '');
-        if (action === 'reset' || status === false) {
+        if (action === 'reset') {
           newQuantity = 0;
           newStatus = false;
-        } else if (action === 'complete' || (status === true && (amount === undefined || amount === null) && !action && req.body.quantity_completed === undefined)) {
-          // Explicit "mark complete" action (from Alarm Takeover Modal, Calendar, etc.)
-          newQuantity = target;
-          newStatus = true;
         } else if (action === 'set' || req.body.quantity_completed !== undefined) {
-          const rawVal = action === 'set' && amount !== undefined ? amount : req.body.quantity_completed;
-          const val = Number(rawVal);
+          const val = Number(rawSetVal);
           if (!Number.isFinite(val)) {
             newQuantity = target;
           } else {
@@ -149,7 +150,14 @@ export default async function handler(req, res) {
             }
             newQuantity = Math.max(0, val);
           }
-          newStatus = newQuantity >= target;
+          newStatus = status !== undefined ? Boolean(status) : (newQuantity >= target);
+        } else if (status === false) {
+          newQuantity = 0;
+          newStatus = false;
+        } else if (action === 'complete' || (status === true && (amount === undefined || amount === null) && !action && req.body.quantity_completed === undefined)) {
+          // Explicit "mark complete" action (from Alarm Takeover Modal, Calendar, etc.)
+          newQuantity = target;
+          newStatus = true;
         } else {
           // Increment or add
           const inc = Number(amount);
