@@ -8,6 +8,7 @@ import {
 import { motion } from 'framer-motion';
 import { calculateMonthlyAnalytics, getHabitStartDateStr } from '../lib/calendarLogic';
 import { isHabitEligibleOnDate, computeDayHabitStats } from '../lib/habitEligibility';
+import { formatTodayCounts } from '../lib/habitProgress';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { fetchSharedJson } from '../lib/sharedDataStore';
 import { useAppStats } from '../contexts/AppStatsContext';
@@ -159,6 +160,7 @@ export default function CalendarPage() {
   }, [habits, selectedDayStr, todayStr, selectedDayStats]);
 
   const completedOnSelectedDayCount = selectedDayStats.completed;
+  const selectedDayCounts = formatTodayCounts(completedOnSelectedDayCount, habitsOnSelectedDay.length);
 
   const isSelectedFuture = selectedDayStr > todayStr;
   const isSelectedToday = selectedDayStr === todayStr;
@@ -299,7 +301,7 @@ export default function CalendarPage() {
               </div>
 
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/[0.04] border border-white/10 text-slate-300">
-                <span className="text-teal-400 font-bold">{completedOnSelectedDayCount}</span> / {habitsOnSelectedDay.length} Completed
+                <span className="text-teal-400 font-bold">{selectedDayCounts.completed}</span> / {selectedDayCounts.possible} Completed
               </span>
             </div>
 

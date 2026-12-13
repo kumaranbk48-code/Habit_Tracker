@@ -71,3 +71,11 @@ export function computeHabitProgressSummary(habits = [], tracking = [], optionsO
     hasZeroActive,
   };
 }
+
+export function formatTodayCounts(completed, possible) {
+  const c = Math.max(0, Number(completed) || 0);
+  const p = Math.max(0, Number(possible) || 0);
+  if (p <= 0) return { completed: 0, possible: 0, percent: 0 };
+  const done = Math.min(c, p);
+  return { completed: done, possible: p, percent: Math.round((done / p) * 100) };
+}

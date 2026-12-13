@@ -35,6 +35,7 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
+import { formatTodayCounts } from '../lib/habitProgress';
 import {
   computeDayHabitStats,
   calculateCappedPercent,
@@ -838,6 +839,7 @@ export default function Dashboard() {
   );
   const doneTodayCount       = todayStatsSummary.completed;
   const possibleTodayCount   = todayStatsSummary.possible;
+  const todayCounter         = formatTodayCounts(doneTodayCount, possibleTodayCount);
 
   // Phase 4: group milestones by goal so each row in the goal list can show
   // its own roadmap progress (e.g. "2/4 milestones").
@@ -963,12 +965,12 @@ export default function Dashboard() {
                   stroke="#1bb59c"
                   strokeWidth="4"
                   fill="none"
-                  strokeDasharray={`${Math.round(((doneTodayCount / (possibleTodayCount || 1))) * 113) || 0} 113`}
+                  strokeDasharray={`${Math.round((todayCounter.percent / 100) * 113) || 0} 113`}
                   strokeLinecap="round"
                 />
               </svg>
               <span className="absolute text-[10px] sm:text-[11px] font-bold text-white">
-                {doneTodayCount}/{possibleTodayCount || 0}
+                {todayCounter.completed}/{todayCounter.possible}
               </span>
             </div>
             <div className="min-w-0 flex-1">
@@ -1213,7 +1215,7 @@ export default function Dashboard() {
               >
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Today's Habits</div>
                 <div className="text-xl font-extrabold text-white mt-1">
-                  {doneTodayCount}/{possibleTodayCount || 0}
+                  {todayCounter.completed}/{todayCounter.possible}
                 </div>
                 <div className="text-[10px] text-teal-400 font-semibold mt-0.5 flex items-center gap-1">
                   <span>Completed</span>

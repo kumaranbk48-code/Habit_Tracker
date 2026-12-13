@@ -47,6 +47,7 @@ function computePerfectDayCountFromIndex(validHabits, rowsByDate, timeZone = 'UT
     const dayStats = computeDayHabitStats(validHabits, rows, date, {
       timeZone,
       includePaused,
+      includePausedOnPastDays: false,
       todayYMD,
     });
     if (dayStats.isPerfectDay) {

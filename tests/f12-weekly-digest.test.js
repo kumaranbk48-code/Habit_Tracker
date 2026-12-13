@@ -82,15 +82,17 @@ test('F12: weekly digest uses shared XP/level/streak logic, all-time data, user 
   // Total completions = 20 + 3 = 23 -> base = 230
   // Current streak = 3 -> streakBonus = 6
   // Completed goals = 1 -> goalBonus = 100
-  // FIX 4: h-paused existed since 2026-11-01, so past days without h-paused (Nov 16..25 & Dec 7..9) are NOT perfect days (0)
-  // Total XP = 230 + 6 + 100 + 0 = 336 -> Level 2 (Consistent=250)
+  // Perfect days = 10 (Nov 16..25 when paused excluded) + 3 (Dec 7,8,9 when paused excluded & deleted already past archived_at!) = 13 -> perfectBonus = 650
+  // Total XP = 230 + 6 + 100 + 650 = 986 -> Level 4 (Consistent=250, Dedicated=500, Motivated=1000)
   const expectedXp = calculateXP({
     totalAllTimeCompletions: 23,
     currentStreak: 3,
     completedGoals: 1,
-    perfectDayCount: 0,
+    perfectDayCount: 13,
   });
   const expectedLevel = getLevelInfo(expectedXp).current.level;
+  assert.equal(expectedXp, 986);
+  assert.equal(expectedLevel, 4);
 
   const state = {
     habits,
@@ -173,6 +175,7 @@ test('F12: weekly digest uses shared XP/level/streak logic, all-time data, user 
       assert.ok(mail.subject.includes('3-day streak'), `Expected 3-day streak in subject, got: ${mail.subject}`);
       assert.ok(mail.html.includes('Personal best: 10 days'), 'HTML must show all-time longestStreak 10');
       assert.ok(mail.html.includes(`>${expectedXp.toLocaleString()}<`), `HTML must include exact XP ${expectedXp}`);
+      assert.ok(mail.html.includes('>986<'), 'Digest email body xp must equal 986');
       assert.ok(mail.html.includes(`Level ${expectedLevel}`), `HTML must include Level ${expectedLevel}`);
       assert.ok(mail.html.includes('>1<') && mail.html.includes('ACTIVE HABITS'), 'ACTIVE HABITS must exclude paused & deleted (count = 1)');
     });

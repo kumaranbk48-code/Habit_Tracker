@@ -32,7 +32,7 @@ import {
   rollbackOptimisticTempItem,
   rollbackOptimisticEdit,
 } from '../lib/optimisticCrud';
-import { computeHabitProgressSummary } from '../lib/habitProgress';
+import { computeHabitProgressSummary, formatTodayCounts } from '../lib/habitProgress';
 import {
   MAX_HABIT_NAME_LENGTH,
   getMaxQuantityForUnit,
@@ -952,6 +952,7 @@ export default function Habits() {
     isPerfectDay: perfectDay,
     hasZeroActive,
   } = computeHabitProgressSummary(habits, tracking, { today, todayYMD: today, archivedHabits });
+  const todayBannerCounts = formatTodayCounts(completedCount, possibleCount);
   const categories = ['Health', 'Fitness', 'Learning', 'Productivity', 'Mindfulness', 'Other'];
   const frequencies = ['Daily', 'Weekly', 'Monthly'];
 
@@ -1181,7 +1182,7 @@ export default function Habits() {
               ) : hasZeroActive ? (
                 "Today's Routine Progress — No active habits"
               ) : (
-                `Today's Routine Progress — ${completedCount} of ${possibleCount} completed`
+                `Today's Routine Progress — ${todayBannerCounts.completed} of ${todayBannerCounts.possible} completed`
               )}
             </span>
             <span className={`text-xs sm:text-sm font-bold ${perfectDay ? 'text-white' : 'text-teal-400'}`}>
