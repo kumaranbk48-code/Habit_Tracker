@@ -41,6 +41,7 @@ import {
   computeSeasonDayState,
   computeSeasonEndDate,
   computeWeeklyCompletionSummary,
+  formatWeeklyDeltaLabel,
 } from '../lib/habitEligibility';
 
 const StatCard = ({ label, value, icon: Icon, colorClass, bgClass, children, onClick }) => (
@@ -1232,7 +1233,7 @@ export default function Dashboard() {
                   )}
                   {weeklySummary.delta !== null && weeklySummary.delta !== 0 && (
                     <span className={`text-xs font-normal ${weeklySummary.delta > 0 ? 'text-teal-400' : 'text-rose-400'}`}>
-                      {weeklySummary.delta > 0 ? `↑ ${weeklySummary.delta}%` : `↓ ${Math.abs(weeklySummary.delta)}%`}
+                      {formatWeeklyDeltaLabel(weeklySummary.delta)}
                     </span>
                   )}
                   {weeklySummary.possible > 0 && (

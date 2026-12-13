@@ -491,7 +491,8 @@ export function computeWeeklyCompletionSummary(
 
   let prevDone = 0;
   let prevPossible = 0;
-  for (let i = 0; i < 7; i++) {
+  // Compare equal elapsed days (dayOfWeek + 1) against the previous week instead of a full 7-day window
+  for (let i = 0; i <= dayOfWeek; i++) {
     const dateStr = addDaysYMD(prevWeekStart, i);
     const dayStats = computeDayHabitStats(habits, rowsByDate.get(dateStr) || [], dateStr, {
       timeZone,
@@ -517,4 +518,12 @@ export function computeWeeklyCompletionSummary(
     weekStart,
     endDate: todayYMD,
   };
+}
+
+export function formatWeeklyDeltaLabel(delta) {
+  if (delta === null || delta === undefined || delta === 0 || !Number.isFinite(Number(delta))) {
+    return '';
+  }
+  const num = Number(delta);
+  return num > 0 ? `↑ ${num} pts` : `↓ ${Math.abs(num)} pts`;
 }
