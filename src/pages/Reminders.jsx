@@ -154,6 +154,7 @@ export default function Reminders() {
 
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
+  const [partialError, setPartialError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [toast, setToast] = useState(null);
@@ -246,6 +247,7 @@ export default function Reminders() {
       return;
     }
     setFetchError('');
+    setPartialError('');
     try {
       const accessToken = currentSession.access_token;
       const userId = currentSession.user?.id || user?.id || null;
@@ -269,11 +271,24 @@ export default function Reminders() {
       }
 
       const data = res.data;
-      const habitsData = habitsRes.ok ? habitsRes.data : [];
-      const goalsData = goalsRes.ok ? goalsRes.data : [];
-      const learningData = learningRes.ok ? learningRes.data : {};
+      const missingSecondary = [];
+      const habitsOk = Boolean(habitsRes?.ok);
+      const goalsOk = Boolean(goalsRes?.ok);
+      const learningOk = Boolean(learningRes?.ok);
+      const milestonesOk = Boolean(milestonesRes?.ok);
+      if (!habitsOk) missingSecondary.push('habits');
+      if (!goalsOk) missingSecondary.push('goals');
+      if (!learningOk) missingSecondary.push('learning');
+      if (!milestonesOk) missingSecondary.push('milestones');
+      if (missingSecondary.length > 0) {
+        setPartialError(`Some reminder targets could not refresh (${missingSecondary.join(', ')}).`);
+      }
+
+      const habitsData = habitsOk ? habitsRes.data : [];
+      const goalsData = goalsOk ? goalsRes.data : [];
+      const learningData = learningOk ? learningRes.data : {};
       const trackingData = trackingRes && trackingRes.ok ? trackingRes.data : [];
-      const milestonesData = milestonesRes && milestonesRes.ok ? milestonesRes.data : [];
+      const milestonesData = milestonesOk ? milestonesRes.data : [];
 
       if (seq !== fetchSeqRef.current) return;
 
@@ -289,15 +304,15 @@ export default function Reminders() {
       );
 
       setReminders(r);
-      setHabits(h);
-      setGoals(g);
-      setMilestones(mList);
-      setJourneys(j);
-      setCompletedHabitIds(completedSet);
+      if (habitsOk) setHabits(h);
+      if (goalsOk) setGoals(g);
+      if (milestonesOk) setMilestones(mList);
+      if (learningOk) setJourneys(j);
+      if (trackingRes && trackingRes.ok) setCompletedHabitIds(completedSet);
 
       if (user?.id) {
-        saveCachedData(user.id, 'reminders', r);
-        saveCachedData(user.id, 'milestones', mList);
+        saveCachedData(user.id, 'reminders', r, '', { verified: true });
+        if (milestonesOk) saveCachedData(user.id, 'milestones', mList, '', { verified: true });
       }
 
       const completedGoalIds = new Set(g.filter((item) => item.status === 'Completed').map((item) => item.id));
@@ -354,6 +369,7 @@ export default function Reminders() {
           if (cached && Array.isArray(cached)) {
             setReminders(cached.filter((rem) => !isReminderHabitArchived(rem)));
             setFetchError('');
+            setPartialError('');
             return;
           }
         } catch (cacheErr) {
@@ -1235,6 +1251,16 @@ export default function Reminders() {
           <AlertCircle size={18} className="text-red-500 flex-shrink-0" />
           <p className="text-sm text-red-600">{fetchError}</p>
           <button onClick={fetchData} className="ml-auto text-xs font-medium text-red-600 underline">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {partialError && !fetchError && (
+        <div className="flex items-center gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200">
+          <AlertCircle size={16} className="text-amber-400 flex-shrink-0" />
+          <span className="flex-1">{partialError}</span>
+          <button onClick={() => fetchData({ force: true })} className="font-bold text-amber-300 underline cursor-pointer">
             Retry
           </button>
         </div>

@@ -579,7 +579,7 @@ export default function Reports() {
 
       {loading || (!data && !fetchError) ? (
         <HabizLoader size="lg" text="Loading reports & analytics..." />
-      ) : (
+      ) : !data ? null : (
         <div className="space-y-6">
           {data?.isFutureRange && (
             <div className="flex items-center gap-3 p-4 bg-amber-500/10 border border-amber-500/25 rounded-2xl text-xs text-amber-200">

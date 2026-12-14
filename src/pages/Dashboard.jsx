@@ -81,6 +81,9 @@ export default function Dashboard() {
   const [heatmap,    setHeatmap]    = useState({ data: {}, totalHabits: 0 });
   const [loading,    setLoading]    = useState(true);
   const [fetchError, setFetchError] = useState('');
+  const [degradedSections, setDegradedSections] = useState([]);
+  const [heatmapUnavailable, setHeatmapUnavailable] = useState(false);
+  const [usingCachedOfflineData, setUsingCachedOfflineData] = useState(false);
   const [milestone,  setMilestone]  = useState(null);
   const [unlockedIds,   setUnlockedIds]   = useState([]);
   const [newlyUnlocked, setNewlyUnlocked] = useState([]);
@@ -171,43 +174,103 @@ export default function Dashboard() {
         return;
       }
 
-      const statsData    = statsRes.data;
-      const heatmapData  = heatmapRes.ok  ? await heatmapRes.json()  : { data: {}, totalHabits: 0 };
-      // Fix: these four are supplementary (power the calendar, the clickable
-      // stat cards, and the goals list) — if any fails, default to an empty
-      // array rather than blocking the whole dashboard from loading.
-      const habitsData     = habitsRes.ok     ? habitsRes.data           : [];
-      const trackingData   = trackingRes.ok   ? trackingRes.data         : [];
-      const goalsData      = goalsRes.ok      ? goalsRes.data            : [];
-      const milestonesData = milestonesRes.ok ? milestonesRes.data       : [];
-      const seasonsData    = (seasonsRes && seasonsRes.ok) ? await seasonsRes.json() : null;
+      const statsData = statsRes.data;
+      const nextDegraded = [];
 
-      const allHabitsArr = Array.isArray(habitsData) ? habitsData : [];
-      const liveHabitsArr = allHabitsArr.filter(h => !h.archived_at);
-      const archivedHabitsArr = allHabitsArr.filter(h => Boolean(h.archived_at));
+      let resolvedHeatmap = null;
+      let nextHeatmapUnavailable = false;
+      if (heatmapRes.ok) {
+        resolvedHeatmap = await heatmapRes.json();
+        setHeatmap(resolvedHeatmap);
+        setHeatmapUnavailable(false);
+        if (user?.id) saveCachedData(user.id, 'heatmap', resolvedHeatmap, '', { verified: true });
+      } else {
+        nextDegraded.push('heatmap');
+        const cachedHm = user?.id ? await getCachedData(user.id, 'heatmap').catch(() => null) : null;
+        if (cachedHm && cachedHm.data) {
+          setHeatmap(cachedHm);
+        } else {
+          nextHeatmapUnavailable = true;
+        }
+        setHeatmapUnavailable(nextHeatmapUnavailable);
+      }
+
+      let allHabitsArr = [];
+      let liveHabitsArr = [];
+      let archivedHabitsArr = [];
+      if (habitsRes.ok) {
+        allHabitsArr = Array.isArray(habitsRes.data) ? habitsRes.data : [];
+        liveHabitsArr = allHabitsArr.filter(h => !h.archived_at);
+        archivedHabitsArr = allHabitsArr.filter(h => Boolean(h.archived_at));
+        setAllHabitsList(allHabitsArr);
+        setHabitsList(liveHabitsArr);
+        if (user?.id) {
+          saveCachedData(user.id, 'habits', liveHabitsArr, '', { verified: true });
+          saveCachedData(user.id, 'archived_habits', archivedHabitsArr, '', { verified: true });
+        }
+      } else {
+        nextDegraded.push('habits');
+        const [cachedLive, cachedArch] = user?.id
+          ? await Promise.all([
+              getCachedData(user.id, 'habits').catch(() => null),
+              getCachedData(user.id, 'archived_habits').catch(() => null),
+            ])
+          : [null, null];
+        if (Array.isArray(cachedLive)) {
+          liveHabitsArr = cachedLive.filter(h => !h.archived_at);
+          archivedHabitsArr = Array.isArray(cachedArch) ? cachedArch : [];
+          allHabitsArr = [...liveHabitsArr, ...archivedHabitsArr];
+          setAllHabitsList(allHabitsArr);
+          setHabitsList(liveHabitsArr);
+        }
+      }
+
+      let trackingData = [];
+      if (trackingRes.ok) {
+        trackingData = Array.isArray(trackingRes.data) ? trackingRes.data : [];
+        setAllTracking(trackingData);
+        if (user?.id) saveCachedData(user.id, 'tracking', trackingData, '', { verified: true });
+      } else {
+        nextDegraded.push('check-in history');
+        const cachedTrk = user?.id ? await getCachedData(user.id, 'tracking').catch(() => null) : null;
+        if (Array.isArray(cachedTrk)) {
+          trackingData = cachedTrk;
+          setAllTracking(cachedTrk);
+        }
+      }
+
+      if (goalsRes.ok) {
+        const goalsData = Array.isArray(goalsRes.data) ? goalsRes.data : [];
+        setGoalsList(goalsData);
+        if (user?.id) saveCachedData(user.id, 'goals', goalsData, '', { verified: true });
+      } else {
+        nextDegraded.push('goals');
+      }
+
+      if (milestonesRes.ok) {
+        const milestonesData = Array.isArray(milestonesRes.data) ? milestonesRes.data : [];
+        setMilestonesList(milestonesData);
+        if (user?.id) saveCachedData(user.id, 'milestones', milestonesData, '', { verified: true });
+      } else {
+        nextDegraded.push('milestones');
+      }
+
+      if (seasonsRes && seasonsRes.ok) {
+        const seasonsData = await seasonsRes.json();
+        setActiveSeason(seasonsData?.activeSeason || null);
+        setSeasonsList(seasonsData?.seasons || []);
+        if (user?.id && seasonsData) saveCachedData(user.id, 'seasons', seasonsData, '', { verified: true });
+      } else if (seasonsRes !== null) {
+        nextDegraded.push('seasons');
+      }
 
       setStats(statsData);
       if (statsData) setStatsData(statsData);
-      setHeatmap(heatmapData);
-      setAllHabitsList(allHabitsArr);
-      setHabitsList(liveHabitsArr);
-      setAllTracking(Array.isArray(trackingData) ? trackingData : []);
-      setGoalsList(Array.isArray(goalsData) ? goalsData : []);
-      setMilestonesList(Array.isArray(milestonesData) ? milestonesData : []);
-      setActiveSeason(seasonsData?.activeSeason || null);
-      setSeasonsList(seasonsData?.seasons || []);
-
-      // Persist to offline IndexedDB for seamless offline opening
-      if (user?.id) {
-        saveCachedData(user.id, 'dashboard', statsData);
-        saveCachedData(user.id, 'heatmap', heatmapData);
-        saveCachedData(user.id, 'habits', liveHabitsArr);
-        saveCachedData(user.id, 'archived_habits', archivedHabitsArr);
-        saveCachedData(user.id, 'tracking', trackingData);
-        saveCachedData(user.id, 'goals', goalsData);
-        saveCachedData(user.id, 'milestones', milestonesData);
-        if (seasonsData) saveCachedData(user.id, 'seasons', seasonsData);
+      if (user?.id && statsData) {
+        saveCachedData(user.id, 'dashboard', statsData, '', { verified: true });
       }
+      setDegradedSections(nextDegraded);
+      setUsingCachedOfflineData(false);
 
       // Phase 5: Daily/Weekly/Monthly mastery streaks, computed from the same
       // data already fetched above — no extra network calls needed.
@@ -247,7 +310,13 @@ export default function Dashboard() {
             const liveCached = Array.isArray(cachedHabits) ? cachedHabits.filter(h => !h.archived_at) : [];
             const archCached = Array.isArray(cachedArchivedHabits) ? cachedArchivedHabits : [];
             setStats(cachedStats || null);
-            setHeatmap(cachedHeatmap || { data: {}, totalHabits: 0 });
+            if (cachedHeatmap?.data) {
+              setHeatmap(cachedHeatmap);
+              setHeatmapUnavailable(false);
+            } else {
+              setHeatmap({ data: {}, totalHabits: 0 });
+              setHeatmapUnavailable(true);
+            }
             setAllHabitsList([...liveCached, ...archCached]);
             setHabitsList(liveCached);
             setAllTracking(Array.isArray(cachedTracking) ? cachedTracking : []);
@@ -255,6 +324,8 @@ export default function Dashboard() {
             setMilestonesList(Array.isArray(cachedMilestones) ? cachedMilestones : []);
             setActiveSeason(cachedSeasons?.activeSeason || null);
             setSeasonsList(cachedSeasons?.seasons || []);
+            setUsingCachedOfflineData(true);
+            setDegradedSections([]);
             setFetchError('');
             return;
           }
@@ -1148,6 +1219,23 @@ export default function Dashboard() {
     <div className="space-y-6 page-enter">
       {milestone && <MilestoneToast streak={milestone} onClose={() => setMilestone(null)} />}
 
+      {(usingCachedOfflineData || degradedSections.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+          <span>
+            {usingCachedOfflineData
+              ? 'Offline mode — showing saved device snapshot.'
+              : `Some dashboard sections could not refresh (${degradedSections.join(', ')}).`}
+          </span>
+          <button
+            type="button"
+            onClick={() => fetchAll({ force: true })}
+            className="inline-flex items-center gap-1.5 font-bold text-amber-300 underline cursor-pointer"
+          >
+            <RefreshCw size={12} /> Retry
+          </button>
+        </div>
+      )}
+
       {/* ── 1. Editorial Atmospheric Hero Banner matching reference image ── */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#0b131a] via-[#0e1924] to-[#12222d] border border-white/[0.06] p-4 sm:p-8 shadow-2xl">
         {/* Scenic mountain twilight landscape illustration on right */}
@@ -1801,7 +1889,23 @@ export default function Dashboard() {
 
 
       {/* Heatmap */}
-      <HabitHeatmap data={heatmap.data} totalHabits={heatmap.totalHabits ?? (possibleTodayCount || habitsList.length || 0)} />
+      {heatmapUnavailable ? (
+        <div className="habiz-panel p-5 sm:p-7 rounded-3xl border border-amber-500/25 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-white">Yearly Activity Heatmap Unavailable</h2>
+            <p className="text-xs text-slate-400">Could not load consistency history right now. Existing records are untouched.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchAll({ force: true })}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-bold cursor-pointer"
+          >
+            <RefreshCw size={13} /> Retry Heatmap
+          </button>
+        </div>
+      ) : (
+        <HabitHeatmap data={heatmap.data} totalHabits={heatmap.totalHabits ?? (possibleTodayCount || habitsList.length || 0)} />
+      )}
 
       {/* Completed / Pending list modal (from clicking a stat card) */}
       <Modal

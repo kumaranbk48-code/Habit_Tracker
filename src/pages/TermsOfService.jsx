@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ArrowLeft, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
+import PublicOfflineBanner from '../components/PublicOfflineBanner';
 
 export default function TermsOfService() {
   return (
@@ -21,6 +22,8 @@ export default function TermsOfService() {
           </Link>
           <span className="text-xs text-slate-500">Effective Date: November 2026</span>
         </div>
+
+        <PublicOfflineBanner />
 
         {/* Hero Section */}
         <div className="space-y-3">

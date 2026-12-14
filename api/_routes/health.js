@@ -3,7 +3,7 @@ import { applyCors } from './cors.js';
 import { getOrCreateRequestId } from './gateway-utils.js';
 
 export const REQUIRED_SCHEMA_VERSION = '20261214_01_security_and_reliability_hardening';
-const READINESS_TIMEOUT_MS = 1500;
+const READINESS_TIMEOUT_MS = 3500;
 
 async function runWithAbortTimeout(fn, timeoutMs = READINESS_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -36,8 +36,14 @@ export default async function handler(req, res) {
     process.env.npm_package_version ||
     '1.0.0';
 
-  // Explicit uncached liveness probe: always fast, never blocks on DB or schema migrations
-  const isLite = req?.query?.lite === '1' || req?.query?.lite === 'true' || req?.method === 'HEAD';
+  // Explicit uncached liveness probe: always fast, never blocks on DB or schema migrations.
+  // Deep connectivity + required-column/migration checks run under ?ready=1.
+  const strictReadiness = req?.query?.ready === '1' || req?.query?.ready === 'true';
+  const isLite =
+    !strictReadiness ||
+    req?.query?.lite === '1' ||
+    req?.query?.lite === 'true' ||
+    req?.method === 'HEAD';
   if (isLite) {
     return res.status(200).json({
       status: 'ok',
@@ -48,8 +54,6 @@ export default async function handler(req, res) {
       requestId,
     });
   }
-
-  const strictReadiness = req?.query?.ready === '1' || req?.query?.ready === 'true';
   const supaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
   const hasServiceKey = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
   const isProd = process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production';

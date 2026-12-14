@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Shield, Lock, Database, Trash2, Eye } from 'lucide-react';
+import PublicOfflineBanner from '../components/PublicOfflineBanner';
 
 export default function PrivacyPolicy() {
   return (
@@ -21,6 +22,8 @@ export default function PrivacyPolicy() {
           </Link>
           <span className="text-xs text-slate-500">Effective Date: November 2026</span>
         </div>
+
+        <PublicOfflineBanner />
 
         {/* Hero Section */}
         <div className="space-y-3">

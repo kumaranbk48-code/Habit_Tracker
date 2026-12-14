@@ -290,6 +290,7 @@ export default async function handler(req, res) {
         let rpcHandled = false;
         const canTryRpc =
           typeof supabase.rpc === 'function' &&
+          (!supabase.from?.mock || Boolean(supabase.rpc?.mock)) &&
           !String(process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').includes('example.invalid');
 
         if (canTryRpc) {

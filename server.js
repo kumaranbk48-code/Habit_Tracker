@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -97,9 +98,25 @@ app.all('/api/*', (req, res) => {
 
 app.use(express.static(path.join(__dirname, 'dist')));
 
+const SPA_ROUTE_RE = /^\/(?:login|habits|goals|calendar|reports|learning(?:\/journey\/[^/]+)?|reminders|profile|privacy|terms)?\/?$/;
+
 app.all('*', (req, res) => {
   if (req.method === 'GET' || req.method === 'HEAD') {
-    res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+    if (SPA_ROUTE_RE.test(req.path)) {
+      const distIndex = path.join(__dirname, 'dist', 'index.html');
+      if (fs.existsSync(distIndex)) {
+        res.sendFile(distIndex);
+        return;
+      }
+    }
+    const dist404 = path.join(__dirname, 'dist', '404.html');
+    const public404 = path.join(__dirname, 'public', '404.html');
+    const target404 = fs.existsSync(dist404) ? dist404 : public404;
+    if (fs.existsSync(target404)) {
+      res.status(404).sendFile(target404);
+      return;
+    }
+    res.status(404).type('html').send('<!doctype html><html><body><h1>404 Page Not Found</h1></body></html>');
   } else {
     res.status(404).json({ error: 'Endpoint not found' });
   }

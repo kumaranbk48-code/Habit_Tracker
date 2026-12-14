@@ -6,6 +6,7 @@ import { signInWithGoogle, formatGoogleAuthError } from '../lib/googleAuth';
 import { useAuth } from '../contexts/AuthContext';
 import { Mail, Lock, UserPlus, LogIn, Eye, EyeOff, Sparkles, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import PublicOfflineBanner from '../components/PublicOfflineBanner';
 
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -376,6 +377,8 @@ export default function Login() {
               </div>
               <span className="font-extrabold text-white text-lg sm:text-xl tracking-tight">HabiZ</span>
             </div>
+
+            <PublicOfflineBanner className="mb-4" />
 
             {/* Framer Motion Segmented Auth Switcher Tabs */}
             {!isForgotPassword && !isRecovery && (

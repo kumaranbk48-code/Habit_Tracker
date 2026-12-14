@@ -4,6 +4,16 @@ import './index.css';
 import App from './App.tsx';
 import { handleGoogleRedirect } from './lib/googleAuth';
 
+// Enforce signature dark atmosphere without relying on inline HTML script tags
+if (typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem('ht-theme');
+    document.documentElement.classList.add('dark');
+  } catch {
+    // ignore storage access errors
+  }
+}
+
 // ── Global API URL Adapter (Transparently maps /api to VITE_API_URL or VITE_API_BASE_URL when set) ──
 const API_BASE_URL = (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 if (API_BASE_URL && typeof window !== 'undefined') {

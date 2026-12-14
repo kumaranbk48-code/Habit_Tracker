@@ -22,6 +22,7 @@ export default function CalendarPage() {
   const [dashStats, setDashStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
+  const [secondaryWarning, setSecondaryWarning] = useState('');
   const [toast, setToast] = useState(null);
 
   // Month navigation state
@@ -58,8 +59,13 @@ export default function CalendarPage() {
 
       setHabits(Array.isArray(h) ? h : []);
       setTrackingLogs(Array.isArray(t) ? t : []);
-      setDashStats(d);
-      if (d) setStatsData(d);
+      if (d) {
+        setDashStats(d);
+        setStatsData(d);
+        setSecondaryWarning('');
+      } else {
+        setSecondaryWarning('Summary stats could not be refreshed — showing calendar completions.');
+      }
     } catch (err) {
       console.error(err);
       setFetchError('Network error — check your connection.');
@@ -214,6 +220,16 @@ export default function CalendarPage() {
           <AlertCircle size={18} className="text-red-400 flex-shrink-0" />
           <p className="text-xs text-red-300">{fetchError}</p>
           <button onClick={fetchData} className="ml-auto text-xs font-semibold text-red-300 underline">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {secondaryWarning && !fetchError && (
+        <div className="flex items-center gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200">
+          <AlertCircle size={16} className="text-amber-400 flex-shrink-0" />
+          <span className="flex-1">{secondaryWarning}</span>
+          <button type="button" onClick={fetchData} className="font-bold text-amber-300 underline cursor-pointer">
             Retry
           </button>
         </div>

@@ -52,6 +52,7 @@ export default function Goals() {
   const [milestones, setMilestones] = useState([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState('');
+  const [partialError, setPartialError] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [toast, setToast] = useState(null);
@@ -125,6 +126,7 @@ export default function Goals() {
     const startMilestonesSeq = milestonesMutationSeqRef.current;
 
     setFetchError('');
+    setPartialError('');
     try {
       const accessToken = session.access_token;
       const userId = user?.id || null;
@@ -140,7 +142,11 @@ export default function Goals() {
         return;
       }
       const data = goalsRes.data;
-      const milestonesData = milestonesRes.ok ? milestonesRes.data : [];
+      const milestonesOk = Boolean(milestonesRes?.ok);
+      if (!milestonesOk) {
+        setPartialError('Milestones could not be refreshed — showing last saved data.');
+      }
+      const milestonesData = milestonesOk ? milestonesRes.data : null;
 
       const localMeta = getLocalGoalsMeta(user?.id);
       const rawGoals = Array.isArray(data) ? data : [];
@@ -166,15 +172,15 @@ export default function Goals() {
         goalsRef.current = enrichedGoals;
         setGoals(enrichedGoals);
         if (user?.id) {
-          saveCachedData(user.id, 'goals', enrichedGoals);
+          saveCachedData(user.id, 'goals', enrichedGoals, '', { verified: true });
         }
       }
-      if (canApplyMilestones) {
-        const nextMs = Array.isArray(milestonesData) ? milestonesData : [];
+      if (canApplyMilestones && Array.isArray(milestonesData)) {
+        const nextMs = milestonesData;
         milestonesRef.current = nextMs;
         setMilestones(nextMs);
         if (user?.id) {
-          saveCachedData(user.id, 'milestones', nextMs);
+          saveCachedData(user.id, 'milestones', nextMs, '', { verified: true });
         }
       }
     } catch (err) {
@@ -1309,6 +1315,16 @@ export default function Goals() {
           <AlertCircle size={18} className="text-red-400 flex-shrink-0" />
           <p className="text-xs text-red-300">{fetchError}</p>
           <button onClick={fetchGoals} className="ml-auto text-xs font-semibold text-red-300 underline">
+            Retry
+          </button>
+        </div>
+      )}
+
+      {partialError && !fetchError && (
+        <div className="flex items-center gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-xs text-amber-200">
+          <AlertCircle size={16} className="text-amber-400 flex-shrink-0" />
+          <span className="flex-1">{partialError}</span>
+          <button onClick={() => fetchGoals({ force: true })} className="font-bold text-amber-300 underline cursor-pointer">
             Retry
           </button>
         </div>

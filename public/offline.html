@@ -100,39 +100,17 @@
       <div class="badge">Offline Mode</div>
       <h1>Connection Lost</h1>
       <p>
-        HabiZ works offline. You can return to your cached dashboard or habits, and any changes will automatically synchronize when your internet connection is restored.
+        You appear to be offline. Cached HabiZ views stay readable while disconnected, and online changes on the website require an active connection. Full offline queueing and background sync are available in the HabiZ Android app.
       </p>
-      <button class="btn" onclick="retryConnection()">
+      <button id="retry-connection-btn" type="button" class="btn">
         Back to Dashboard
       </button>
-      <div class="hint">
-        Once reconnected, your streaks and progress will automatically update.
+      <div id="offline-status" class="hint" aria-live="polite">
+        Reconnect to save updates and refresh your streaks.
       </div>
     </div>
 
-    <script>
-      function retryConnection() {
-        if (navigator.onLine) {
-          window.location.href = '/';
-        } else {
-          fetch('/api/health', { method: 'GET', cache: 'no-store' })
-            .then(function(res) {
-              if (res.ok) {
-                window.location.href = '/';
-              } else {
-                alert('Still offline. Please check your network connection.');
-              }
-            })
-            .catch(function() {
-              window.location.href = '/';
-            });
-        }
-      }
-
-      window.addEventListener('online', function() {
-        window.location.href = '/';
-      });
-    </script>
+    <script src="/offline.js"></script>
   </body>
 </html>
 

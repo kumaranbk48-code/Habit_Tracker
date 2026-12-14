@@ -86,21 +86,30 @@ function makeCacheKey(userId, dataType, extraKey = '') {
   return cleanExtra ? `${cleanUser}:${cleanType}:${cleanExtra}` : `${cleanUser}:${cleanType}`;
 }
 
-/**
- * Saves fresh server data into IndexedDB for offline viewing.
- */
-export async function saveCachedData(userId, dataType, data, extraKey = '') {
-  if (!userId || !data) return;
-  const db = await openOfflineDb();
-  if (!db) return;
+const OFFLINE_CACHE_SCHEMA_VERSION = 1;
+const MAX_CACHE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const MAX_CACHED_ENTRIES_PER_USER = 80;
 
-  const cacheKey = makeCacheKey(userId, dataType, extraKey);
+/**
+ * Saves fresh, verified server data into IndexedDB for offline viewing.
+ * Never touches sync_queue or overwrites known-good cache with unverified failure fallbacks.
+ */
+export async function saveCachedData(userId, dataType, data, extraKey = '', meta = {}) {
+  if (!userId || data === null || data === undefined || meta?.verified === false) return false;
+  const db = await openOfflineDb();
+  if (!db) return false;
+
+  const cleanUser = String(userId).trim();
+  const cacheKey = makeCacheKey(cleanUser, dataType, extraKey);
+  const nowMs = Date.now();
   const record = {
     cacheKey,
-    userId: String(userId),
+    userId: cleanUser,
     dataType: String(dataType),
     data,
-    cachedAt: new Date().toISOString(),
+    cachedAt: new Date(nowMs).toISOString(),
+    schemaVersion: OFFLINE_CACHE_SCHEMA_VERSION,
+    verified: true,
   };
 
   return new Promise((resolve) => {
@@ -108,6 +117,39 @@ export async function saveCachedData(userId, dataType, data, extraKey = '') {
       const tx = db.transaction(STORES.CACHED_DATA, 'readwrite');
       const store = tx.objectStore(STORES.CACHED_DATA);
       store.put(record);
+
+      if (typeof store.index === 'function') {
+        try {
+          const userIdx = store.index('userId');
+          const listReq = userIdx.getAll(cleanUser);
+          listReq.onsuccess = () => {
+            const entries = Array.isArray(listReq.result) ? listReq.result : [];
+            const validEntries = [];
+            for (const entry of entries) {
+              const ts = Date.parse(entry?.cachedAt || '');
+              const expired = !Number.isFinite(ts) || (nowMs - ts) > MAX_CACHE_AGE_MS;
+              const wrongSchema = entry?.schemaVersion !== undefined && entry.schemaVersion !== OFFLINE_CACHE_SCHEMA_VERSION;
+              if (expired || wrongSchema) {
+                store.delete(entry.cacheKey);
+              } else {
+                validEntries.push({ cacheKey: entry.cacheKey, ts });
+              }
+            }
+            if (validEntries.length > MAX_CACHED_ENTRIES_PER_USER) {
+              validEntries.sort((a, b) => a.ts - b.ts);
+              const excessCount = validEntries.length - MAX_CACHED_ENTRIES_PER_USER;
+              for (let i = 0; i < excessCount; i += 1) {
+                if (validEntries[i].cacheKey !== cacheKey) {
+                  store.delete(validEntries[i].cacheKey);
+                }
+              }
+            }
+          };
+        } catch {
+          // Graceful fallback if test IndexedDB mock omits userId index
+        }
+      }
+
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => resolve(false);
     } catch {
@@ -117,21 +159,50 @@ export async function saveCachedData(userId, dataType, data, extraKey = '') {
 }
 
 /**
- * Retrieves cached data for a user if offline.
+ * Retrieves non-expired cached data for a verified owner.
  */
-export async function getCachedData(userId, dataType, extraKey = '') {
+export async function getCachedData(userId, dataType, extraKey = '', options = {}) {
   if (!userId) return null;
   const db = await openOfflineDb();
   if (!db) return null;
 
-  const cacheKey = makeCacheKey(userId, dataType, extraKey);
+  const cleanUser = String(userId).trim();
+  const cacheKey = makeCacheKey(cleanUser, dataType, extraKey);
 
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORES.CACHED_DATA, 'readonly');
       const store = tx.objectStore(STORES.CACHED_DATA);
       const req = store.get(cacheKey);
-      req.onsuccess = () => resolve(req.result ? req.result.data : null);
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (!rec || (rec.userId && rec.userId !== cleanUser)) {
+          resolve(null);
+          return;
+        }
+        if (rec.schemaVersion !== undefined && rec.schemaVersion !== OFFLINE_CACHE_SCHEMA_VERSION) {
+          resolve(null);
+          return;
+        }
+        const ts = Date.parse(rec.cachedAt || '');
+        if (Number.isFinite(ts) && (Date.now() - ts) > MAX_CACHE_AGE_MS) {
+          try {
+            const cleanupTx = db.transaction(STORES.CACHED_DATA, 'readwrite');
+            cleanupTx.objectStore(STORES.CACHED_DATA).delete(cacheKey);
+          } catch {}
+          resolve(null);
+          return;
+        }
+        if (options?.includeMeta) {
+          resolve({
+            data: rec.data,
+            cachedAt: rec.cachedAt || null,
+            isStale: Number.isFinite(ts) ? (Date.now() - ts) > 24 * 60 * 60 * 1000 : false,
+          });
+          return;
+        }
+        resolve(rec.data);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);

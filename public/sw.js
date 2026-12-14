@@ -1,7 +1,7 @@
 // ─── HabitTracker Service Worker ──────────────────────────────────────────────
 // Handles: offline application shell caching, push notifications, local timer reminders,
 // notification click routing, and background sync triggers.
-const SW_VERSION = 'habittracker-pwa-v2';
+const SW_VERSION = 'habittracker-pwa-v3';
 const STATIC_CACHE = `${SW_VERSION}-static`;
 
 /**
@@ -42,6 +42,7 @@ const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/offline.html',
+  '/offline.js',
   '/manifest.json',
   '/favicon.svg',
   '/habiz-logo.png',
@@ -112,10 +113,19 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
     event.respondWith(
       fetch(request)
-        .then((response) => {
+        .then(async (response) => {
           if (response && response.ok && isMatchingContentType(request, response)) {
             const clone = response.clone();
             caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+            return response;
+          }
+          if (response && response.status >= 500) {
+            const cached = await caches.match(request);
+            if (cached) return cached;
+            const indexHtml = await caches.match('/index.html');
+            if (indexHtml) return indexHtml;
+            const offlinePage = await caches.match('/offline.html');
+            if (offlinePage) return offlinePage;
           }
           return response;
         })

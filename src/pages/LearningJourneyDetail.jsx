@@ -57,6 +57,8 @@ export default function LearningJourneyDetail() {
   const [addTopicError, setAddTopicError] = useState('');
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
   const [fetchError, setFetchError] = useState('');
+  const [isNotFound, setIsNotFound] = useState(false);
+  const [usingStaleCache, setUsingStaleCache] = useState(false);
   const [confirmModalData, setConfirmModalData] = useState(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [toast, setToast] = useState(null);
@@ -99,22 +101,43 @@ export default function LearningJourneyDetail() {
         if (activeJourneyIdRef.current !== targetJourneyId || detailEpochRef.current !== startEpoch) {
           return;
         }
+        setIsNotFound(false);
+        setFetchError('');
+        setUsingStaleCache(false);
         setJourneyData((prev) => mergeDetailWithPendingTopics(json, prev));
         if (user?.id) {
-          saveCachedData(user.id, 'learning_journey', json, id);
+          saveCachedData(user.id, 'learning_journey', json, id, { verified: true });
         }
         // If topic modal is open, refresh selected topic reference seamlessly (including temp->server ID mapping)
         setSelectedTopic((prev) => reconcileSelectedTopicOnRefresh(prev, json.topics || [], tempIdMapRef.current));
+      } else if (res.status === 404) {
+        setIsNotFound(true);
+        setUsingStaleCache(false);
+        setFetchError('Learning journey not found.');
       } else {
-        setFetchError('Failed to load learning journey');
+        setIsNotFound(false);
+        let restoredFromCache = false;
+        if (user?.id) {
+          try {
+            const cachedDetail = await getCachedData(user.id, 'learning_journey', id);
+            if (cachedDetail?.journey) {
+              setJourneyData(cachedDetail);
+              setUsingStaleCache(true);
+              restoredFromCache = true;
+            }
+          } catch {}
+        }
+        setFetchError(restoredFromCache ? '' : 'Failed to load learning journey from server.');
       }
     } catch (err) {
       console.error(err);
+      setIsNotFound(false);
       if (user?.id) {
         try {
           const cachedDetail = await getCachedData(user.id, 'learning_journey', id);
           if (cachedDetail) {
             setJourneyData(cachedDetail);
+            setUsingStaleCache(true);
             setSelectedTopic(prev => {
               if (!prev) return null;
               const fresh = cachedDetail.topics?.find(t => t.id === prev.id);
@@ -125,7 +148,7 @@ export default function LearningJourneyDetail() {
           }
         } catch {}
       }
-      setFetchError('Network error');
+      setFetchError('Network error — unable to load learning journey.');
     } finally {
       initialLoadDone.current = true;
       setLoading(false);
@@ -1235,16 +1258,42 @@ export default function LearningJourneyDetail() {
     return <HabizLoader size="lg" text="Loading Workspace..." />;
   }
 
-  if (fetchError || !journeyData || !journeyData.journey) {
+  if (isNotFound) {
     return (
-      <div className="text-center py-16">
-        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-2">Journey Not Found</h3>
+      <div className="text-center py-16 space-y-3">
+        <h3 className="text-lg font-bold text-gray-900 dark:text-white">Journey Not Found</h3>
+        <p className="text-xs text-slate-400">This learning journey does not exist or may have been deleted.</p>
         <button
           onClick={() => navigate('/learning')}
-          className="text-xs font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline"
+          className="text-xs font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline cursor-pointer"
         >
           Return to Learning Hub
         </button>
+      </div>
+    );
+  }
+
+  if (fetchError || !journeyData || !journeyData.journey) {
+    return (
+      <div className="text-center py-16 space-y-3">
+        <h3 className="text-lg font-bold text-gray-900 dark:text-white">Unable to Load Learning Journey</h3>
+        <p className="text-xs text-rose-400">{fetchError || 'Please check your connection and try again.'}</p>
+        <div className="flex items-center justify-center gap-4 pt-1">
+          <button
+            type="button"
+            onClick={() => { setLoading(true); fetchJourneyDetail(); }}
+            className="px-3.5 py-1.5 rounded-xl bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold cursor-pointer"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/learning')}
+            className="text-xs font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline cursor-pointer"
+          >
+            Return to Learning Hub
+          </button>
+        </div>
       </div>
     );
   }
@@ -1254,6 +1303,18 @@ export default function LearningJourneyDetail() {
 
   return (
     <div className="space-y-6 page-enter pb-16">
+      {usingStaleCache && (
+        <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+          <span>Showing saved offline snapshot — live workspace could not refresh.</span>
+          <button
+            type="button"
+            onClick={() => fetchJourneyDetail()}
+            className="font-bold text-amber-300 underline cursor-pointer flex-shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {/* Back Button */}
       <button
         onClick={() => navigate('/learning')}

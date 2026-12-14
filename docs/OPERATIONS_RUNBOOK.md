@@ -2,8 +2,8 @@
 
 ## 1. Deployed Release & Readiness Gates
 - **Release SHA telemetry:** `/api/health` includes `version` (`VERCEL_GIT_COMMIT_SHA.slice(0, 7)`), `timestamp`, and `requestId`.
-- **Liveness probe (public, cheap, zero DB queries):** `GET /api/health?lite=1` returns `200 { status: "ok", mode: "liveness" }`.
-- **Readiness probe (connectivity + required columns + required schema version):** `GET /api/health?ready=1` validates required environment variables, pings Supabase within a 1.5s `AbortController` deadline, checks required hardening columns (`habits.archived_at`, `habits.schedule_history`, `habit_tracking.row_version`, `seasons.actual_end_date`), and verifies `schema_migrations` contains `20261214_01_security_and_reliability_hardening`. Returns `503` when degraded, misconfigured, or unmigrated, without leaking secrets.
+- **Liveness probe (public, cheap, zero DB queries):** `GET /api/health` and `GET /api/health?lite=1` return `200 { status: "ok", mode: "liveness" }`.
+- **Readiness probe (connectivity + required columns + required schema version):** `GET /api/health?ready=1` validates required environment variables, pings Supabase within a 3.5s `AbortController` deadline, checks required hardening columns (`habits.archived_at`, `habits.schedule_history`, `habit_tracking.row_version`, `seasons.actual_end_date`), and verifies `schema_migrations` contains `20261214_01_security_and_reliability_hardening`. Returns `503` when degraded, misconfigured, or unmigrated, without leaking secrets.
 - **Startup/release env check:** Run `validateReleaseEnv(process.env, { target: 'production' })` from `api/_routes/env-check.js` before promoting any preview or production release.
 
 ## 2. Database Migration Rollout Order
