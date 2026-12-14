@@ -86,8 +86,9 @@ export default async function handler(req, res) {
       }
 
       // Verify the goal belongs to this user before attaching a milestone
-      const { data: goal } = await supabase
+      const { data: goal, error: goalLookupErr } = await supabase
         .from('goals').select('id, status').eq('id', goal_id).eq('user_id', user_id).maybeSingle();
+      if (goalLookupErr) throw goalLookupErr;
       if (!goal) return res.status(404).json({ error: 'Goal not found or access denied' });
 
       const wasCompletedGoal = goal.status === 'Completed';
@@ -111,9 +112,17 @@ export default async function handler(req, res) {
         .single();
       if (error) throw error;
 
-      const goalSummary = await recomputeGoalStatus(goal_id, user_id, {
-        preserveInProgress: wasCompletedGoal,
-      });
+      let goalSummary;
+      try {
+        goalSummary = await recomputeGoalStatus(goal_id, user_id, {
+          preserveInProgress: wasCompletedGoal,
+        });
+      } catch (recomputeErr) {
+        try {
+          await supabase.from('goal_milestones').delete().eq('id', data.id).eq('user_id', user_id);
+        } catch {}
+        throw recomputeErr;
+      }
       let reopened_reminder_ids = [];
       if (goalSummary.goal_status !== 'Completed') {
         reopened_reminder_ids = await reopenDoneReminders({
@@ -143,6 +152,15 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Nothing to update — provide title and/or completed' });
       }
 
+      const priorQuery = supabase.from('goal_milestones').select('id, goal_id, title, completed');
+      const priorRes = (typeof priorQuery?.eq === 'function' && typeof priorQuery?.maybeSingle === 'function')
+        ? await priorQuery.eq('id', id).eq('user_id', user_id).maybeSingle()
+        : null;
+      if (priorRes?.error) throw priorRes.error;
+      if (priorRes && !priorRes.data) {
+        return res.status(404).json({ error: 'Milestone not found or access denied' });
+      }
+
       const { data, error } = await supabase
         .from('goal_milestones')
         .update(updateFields)
@@ -153,7 +171,21 @@ export default async function handler(req, res) {
       if (error) throw error;
       if (!data) return res.status(404).json({ error: 'Milestone not found or access denied' });
 
-      const goalSummary = await recomputeGoalStatus(data.goal_id, user_id);
+      let goalSummary;
+      try {
+        goalSummary = await recomputeGoalStatus(data.goal_id, user_id);
+      } catch (recomputeErr) {
+        if (priorRes?.data) {
+          try {
+            await supabase
+              .from('goal_milestones')
+              .update({ title: priorRes.data.title, completed: priorRes.data.completed })
+              .eq('id', id)
+              .eq('user_id', user_id);
+          } catch {}
+        }
+        throw recomputeErr;
+      }
 
       let reopened_reminder_ids = [];
       if (completed === false) {
@@ -181,8 +213,9 @@ export default async function handler(req, res) {
       const { id } = req.body ?? {};
       if (!id) return res.status(400).json({ error: 'id is required for delete' });
 
-      const { data: existing } = await supabase
+      const { data: existing, error: existingErr } = await supabase
         .from('goal_milestones').select('goal_id').eq('id', id).eq('user_id', user_id).maybeSingle();
+      if (existingErr) throw existingErr;
       if (!existing) return res.status(404).json({ error: 'Milestone not found or access denied' });
 
       const { error: remDelErr } = await supabase

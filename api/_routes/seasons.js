@@ -126,15 +126,17 @@ export default async function handler(req, res) {
       if (habitsErr) throw habitsErr;
 
       const unarchived = (allUserHabits || []).filter(h => !h.archived_at);
+      const snapshot = unarchived.map((h) => ({ id: h.id, status: h.status || 'active', season_id: h.season_id ?? null }));
       const unarchivedSet = new Set(unarchived.map(h => h.id));
       const eligibleActiveIds = activeIds.filter(id => unarchivedSet.has(id));
       const activeSet = new Set(eligibleActiveIds);
       if (eligibleActiveIds.length > 0) {
-        await supabase
+        const { error: activateErr } = await supabase
           .from('habits')
           .update({ status: 'active', season_id: seasonId })
           .eq('user_id', user_id)
           .in('id', eligibleActiveIds);
+        if (activateErr) throw activateErr;
       }
 
       // Only pause non-archived habits that were active or already owned by this season so
@@ -144,32 +146,59 @@ export default async function handler(req, res) {
         .map(h => h.id);
 
       if (toPauseIds.length > 0) {
-        await supabase
+        const { error: pauseErr } = await supabase
           .from('habits')
           .update({ status: 'paused', season_id: seasonId })
           .eq('user_id', user_id)
           .in('id', toPauseIds);
+        if (pauseErr) {
+          for (const prev of snapshot) {
+            if (eligibleActiveIds.includes(prev.id)) {
+              try {
+                await supabase
+                  .from('habits')
+                  .update({ status: prev.status, season_id: prev.season_id })
+                  .eq('user_id', user_id)
+                  .eq('id', prev.id);
+              } catch {}
+            }
+          }
+          throw pauseErr;
+        }
+      }
+
+      return snapshot;
+    }
+
+    async function restoreHabitStatuses(snapshot = []) {
+      for (const prev of snapshot || []) {
+        try {
+          await supabase
+            .from('habits')
+            .update({ status: prev.status, season_id: prev.season_id })
+            .eq('user_id', user_id)
+            .eq('id', prev.id);
+        } catch {}
       }
     }
 
     async function resumeSeasonHabits(seasonId) {
-      try {
-        const q = supabase
+      const q = supabase
+        .from('habits')
+        .update({ status: 'active', season_id: null })
+        .eq('user_id', user_id)
+        .eq('season_id', seasonId);
+      const res = typeof q.is === 'function' ? await q.is('archived_at', null) : await q;
+      if (res?.error && (res.error.code === 'PGRST204' || res.error.code === '42703' || String(res.error.message || '').includes('archived_at'))) {
+        const fb = await supabase
           .from('habits')
           .update({ status: 'active', season_id: null })
           .eq('user_id', user_id)
           .eq('season_id', seasonId);
-        const { error } = typeof q.is === 'function' ? await q.is('archived_at', null) : await q;
-        if (error && (error.code === 'PGRST204' || error.code === '42703' || String(error.message || '').includes('archived_at'))) {
-          await supabase
-            .from('habits')
-            .update({ status: 'active', season_id: null })
-            .eq('user_id', user_id)
-            .eq('season_id', seasonId);
-        }
-      } catch (err) {
-        console.error('[/api/seasons] Failed to resume season habits:', err?.message || err);
+        if (fb?.error) throw fb.error;
+        return;
       }
+      if (res?.error) throw res.error;
     }
 
     // ── GET: List seasons, get active season, or get season review ─────────────
@@ -520,23 +549,23 @@ export default async function handler(req, res) {
         return res.status(500).json({ error: 'Failed to create season' });
       }
 
-      // Best-effort insert into season_habits table if table exists
-      if (activeIds.length > 0) {
-        const seasonHabitsRows = activeIds.map(hId => ({
-          user_id,
-          season_id: createdSeason.id,
-          habit_id: hId,
-        }));
-        try {
-          await supabase.from('season_habits').insert(seasonHabitsRows);
-        } catch {}
-      }
-
-      // Best-effort update habits status & season_id
-      if (activeIds.length > 0) {
-        try {
-          await applySeasonHabitSelection(createdSeason.id, activeIds);
-        } catch {}
+      let habitSnapshot = [];
+      try {
+        if (activeIds.length > 0) {
+          const seasonHabitsRows = activeIds.map(hId => ({
+            user_id,
+            season_id: createdSeason.id,
+            habit_id: hId,
+          }));
+          const { error: shErr } = await supabase.from('season_habits').insert(seasonHabitsRows);
+          if (shErr) throw shErr;
+          habitSnapshot = await applySeasonHabitSelection(createdSeason.id, activeIds);
+        }
+      } catch (launchErr) {
+        await restoreHabitStatuses(habitSnapshot);
+        try { await supabase.from('seasons').delete().eq('id', createdSeason.id).eq('user_id', user_id); } catch {}
+        console.error('[/api/seasons] Season launch rollback after partial write failure:', launchErr?.message || launchErr);
+        return res.status(500).json({ error: 'Failed to launch season with selected habits' });
       }
 
       invalidateDashboardCache(user_id);
@@ -636,7 +665,24 @@ export default async function handler(req, res) {
         }
 
         // Resume habits tied to this season only after both actual-end columns persisted
-        await resumeSeasonHabits(id);
+        try {
+          await resumeSeasonHabits(id);
+        } catch (resumeErr) {
+          try {
+            await supabase
+              .from('seasons')
+              .update({
+                status: existingSeason.status || 'active',
+                ended_at: existingSeason.ended_at ?? null,
+                actual_end_date: existingSeason.actual_end_date ?? null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .eq('user_id', user_id);
+          } catch {}
+          console.error('[/api/seasons] End season habit resumption failed, rolled back season:', resumeErr?.message || resumeErr);
+          return res.status(500).json({ error: 'Failed to resume season habits when ending season' });
+        }
         invalidateDashboardCache(user_id);
 
         return res.status(200).json({ season: supabaseSeason });
@@ -685,18 +731,46 @@ export default async function handler(req, res) {
           activeIds = rawActiveIds.filter(hId => ownedSet.has(hId));
         }
 
+        const { data: prevLinks, error: prevLinksErr } = await supabase
+          .from('season_habits')
+          .select('habit_id')
+          .eq('season_id', id)
+          .eq('user_id', user_id);
+        if (prevLinksErr) {
+          console.error('[/api/seasons] Snapshot season habits error:', prevLinksErr.message);
+          return res.status(500).json({ error: 'Failed to load current season habits' });
+        }
+
+        let habitSnapshot = [];
         try {
-          await supabase.from('season_habits').delete().eq('season_id', id).eq('user_id', user_id);
+          const { error: delLinksErr } = await supabase
+            .from('season_habits')
+            .delete()
+            .eq('season_id', id)
+            .eq('user_id', user_id);
+          if (delLinksErr) throw delLinksErr;
           if (activeIds.length > 0) {
             const rows = activeIds.map(hId => ({
               user_id,
               season_id: id,
               habit_id: hId,
             }));
-            await supabase.from('season_habits').insert(rows);
-            await applySeasonHabitSelection(id, activeIds);
+            const { error: insLinksErr } = await supabase.from('season_habits').insert(rows);
+            if (insLinksErr) throw insLinksErr;
+            habitSnapshot = await applySeasonHabitSelection(id, activeIds);
+          } else {
+            await resumeSeasonHabits(id);
           }
         } catch (err) {
+          await restoreHabitStatuses(habitSnapshot);
+          try {
+            await supabase.from('season_habits').delete().eq('season_id', id).eq('user_id', user_id);
+            if (Array.isArray(prevLinks) && prevLinks.length > 0) {
+              await supabase
+                .from('season_habits')
+                .insert(prevLinks.map((r) => ({ user_id, season_id: id, habit_id: r.habit_id })));
+            }
+          } catch {}
           console.error('[/api/seasons] Error updating season habits:', err);
           return res.status(500).json({ error: 'Failed to update season habits' });
         }
@@ -808,17 +882,35 @@ export default async function handler(req, res) {
           return res.status(500).json({ error: 'Failed to reactivate season' });
         }
 
+        let habitSnapshot = [];
         try {
-          const { data: shRows } = await supabase
+          const { data: shRows, error: shLookupErr } = await supabase
             .from('season_habits')
             .select('habit_id')
             .eq('season_id', id)
             .eq('user_id', user_id);
+          if (shLookupErr) throw shLookupErr;
           const linkedIds = (shRows || []).map(r => r.habit_id).filter(Boolean);
           if (linkedIds.length > 0) {
-            await applySeasonHabitSelection(id, linkedIds);
+            habitSnapshot = await applySeasonHabitSelection(id, linkedIds);
           }
-        } catch {}
+        } catch (reactHabitErr) {
+          await restoreHabitStatuses(habitSnapshot);
+          try {
+            await supabase
+              .from('seasons')
+              .update({
+                status: existingSeason.status || 'ended',
+                ended_at: existingSeason.ended_at ?? null,
+                actual_end_date: existingSeason.actual_end_date ?? null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .eq('user_id', user_id);
+          } catch {}
+          console.error('[/api/seasons] Reactivate habits application failed:', reactHabitErr?.message || reactHabitErr);
+          return res.status(500).json({ error: 'Failed to reapply season habits on reactivation' });
+        }
 
         invalidateDashboardCache(user_id);
         return res.status(200).json({ season: supabaseReactivated });
@@ -833,11 +925,12 @@ export default async function handler(req, res) {
       if (!id) return res.status(400).json({ error: 'Season ID is required' });
 
       try {
-        await supabase
+        const { error: shDelErr } = await supabase
           .from('season_habits')
           .delete()
           .eq('season_id', id)
           .eq('user_id', user_id);
+        if (shDelErr) throw shDelErr;
 
         await resumeSeasonHabits(id);
 

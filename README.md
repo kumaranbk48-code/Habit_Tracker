@@ -168,9 +168,13 @@ npm run dev
 * **Row Level Security (RLS):** All data queries are protected at the database engine level via PostgreSQL RLS policies tied to `auth.uid()`.
 * **Token Verification:** Every API endpoint validates the user's JWT bearer token before executing database reads or writes.
 * **Data Isolation:** User habits, streaks, and milestone records can only be accessed or modified by their owner.
-* **Automated Cron Endpoints:** Scheduled jobs (`/api/digest` and `/api/push-send`) require the `x-cron-secret` HTTP request header matching `CRON_SECRET`. Query string secrets such as `?secret=` are not accepted.
+* **Automated Cron Endpoints (External Scheduler Contract):** Scheduled jobs are triggered externally (not via `vercel.json` crons) using HTTPS `POST` (or `GET` for probes) with header `x-cron-secret: $CRON_SECRET`. Query-string secrets such as `?secret=` are rejected (`401`). Add `?dryRun=1` or `x-dry-run: 1` for non-sending validation probes.
+  * `/api/push-send` (recommended cadence: every 5–15 minutes): processes active due reminders within a bounded catch-up window (`PUSH_CATCHUP_MINUTES`, default 15 min, max 60), deduplicates per reminder/date/minute/device via `push_dispatch_log`, cleans up HTTP `404`/`410` endpoints, and logs aggregate telemetry in `job_runs`.
+  * `/api/digest` (recommended cadence: weekly): sends emails strictly to users with `profiles.digest_enabled = true`, verifies Resend provider responses before counting sent, embeds signed one-click unsubscribe links (`?action=unsubscribe&token=...`), and logs aggregate telemetry in `job_runs`.
   ```bash
   curl -X POST https://your-production-app.vercel.app/api/push-send \
+    -H "x-cron-secret: $CRON_SECRET"
+  curl -X POST "https://your-production-app.vercel.app/api/digest?dryRun=1" \
     -H "x-cron-secret: $CRON_SECRET"
   ```
 

@@ -154,7 +154,20 @@ export default async function handler(req, res) {
       if (is_archived !== undefined) insertObj.is_archived = is_archived;
       if (timer_duration !== undefined) insertObj.timer_duration = timer_duration ? Number(timer_duration) : null;
       if (req.body?.status !== undefined) insertObj.status = req.body.status;
-      if (req.body?.season_id !== undefined) insertObj.season_id = req.body.season_id;
+      if (req.body?.season_id !== undefined && req.body.season_id !== null && req.body.season_id !== '') {
+        const seasonLookup = supabase.from('seasons').select('id');
+        if (typeof seasonLookup?.eq === 'function' && typeof seasonLookup?.maybeSingle === 'function') {
+          const { data: ownedSeason, error: seasonErr } = await seasonLookup
+            .eq('id', req.body.season_id)
+            .eq('user_id', user_id)
+            .maybeSingle();
+          if (seasonErr) return res.status(500).json({ error: 'Failed to verify season ownership' });
+          if (!ownedSeason) return res.status(404).json({ error: 'Season not found or access denied' });
+        }
+        insertObj.season_id = req.body.season_id;
+      } else if (req.body?.season_id !== undefined) {
+        insertObj.season_id = null;
+      }
       insertObj.created_at = createdAt;
 
       let { data, error } = await supabase
@@ -259,6 +272,17 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: scheduleCheck.error });
       }
 
+      if (season_id !== undefined && season_id !== null && season_id !== '') {
+        const seasonLookup = supabase.from('seasons').select('id');
+        if (typeof seasonLookup?.eq === 'function' && typeof seasonLookup?.maybeSingle === 'function') {
+          const { data: ownedSeason, error: seasonErr } = await seasonLookup
+            .eq('id', season_id)
+            .eq('user_id', user_id)
+            .maybeSingle();
+          if (seasonErr) return res.status(500).json({ error: 'Failed to verify season ownership' });
+          if (!ownedSeason) return res.status(404).json({ error: 'Season not found or access denied' });
+        }
+      }
       const type = tracking_type === 'quantity' ? 'quantity' : 'boolean';
       let tq = null, unitClean = null;
       if (tracking_type !== undefined) {

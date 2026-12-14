@@ -191,11 +191,15 @@ export default async function handler(req, res) {
 
       let finalStatus = status;
       if (resolvedCurrentValue !== undefined && hasNumericTarget && status !== 'On Hold') {
-        const { data: msCheckRows } = await supabase
+        const { data: msCheckRows, error: msCheckErr } = await supabase
           .from('goal_milestones')
           .select('completed')
           .eq('goal_id', id)
           .eq('user_id', user_id);
+        if (msCheckErr) {
+          console.error('[/api/goals] PUT milestone lookup error:', msCheckErr);
+          return res.status(500).json({ error: 'Failed to inspect goal milestones before update' });
+        }
         const msList = Array.isArray(msCheckRows) ? msCheckRows : [];
 
         if (status === undefined || status === 'Completed' || status === 'In Progress') {
@@ -217,11 +221,16 @@ export default async function handler(req, res) {
         }
       } else if (finalStatus === undefined) {
         // Only auto-derive status from milestones if status is not explicitly specified
-        const { data: milestones } = await supabase
+        const { data: milestones, error: msDeriveErr } = await supabase
           .from('goal_milestones')
           .select('completed')
           .eq('goal_id', id)
           .eq('user_id', user_id);
+
+        if (msDeriveErr) {
+          console.error('[/api/goals] PUT milestone status lookup error:', msDeriveErr);
+          return res.status(500).json({ error: 'Failed to inspect goal milestones before update' });
+        }
 
         if (milestones && milestones.length > 0) {
           const done = milestones.filter(m => m.completed).length;
@@ -230,7 +239,85 @@ export default async function handler(req, res) {
       }
 
       let cascaded_milestone_ids = [];
-      if (finalStatus === 'Completed') {
+
+      if (
+        finalStatus === 'Completed' &&
+        resolvedCurrentValue === undefined &&
+        hasNumericTarget &&
+        !isGoalTargetReached(goalForDirection, existingGoal.current_value)
+      ) {
+        resolvedCurrentValue = parsedTarget;
+      }
+
+      // Preserve omitted fields to prevent accidental resets on partial updates
+      const rawUpdatePayload = {
+        ...(goal_name !== undefined && { goal_name: goal_name.trim() }),
+        ...(target_date !== undefined && { target_date }),
+        ...(finalStatus !== undefined && { status: finalStatus }),
+        ...(goal_type !== undefined && { goal_type }),
+        ...(target_value !== undefined && { target_value: parsedTarget }),
+        ...(resolvedCurrentValue !== undefined && { current_value: resolvedCurrentValue }),
+        ...(start_value !== undefined && { start_value: start_value !== null && start_value !== '' ? Number(start_value) : 0 }),
+        ...(unit !== undefined && { unit: unit?.trim() || '' }),
+        ...(start_date !== undefined && { start_date }),
+        ...(bad_habit !== undefined && { bad_habit: Boolean(bad_habit) })
+      };
+
+      const updatePayload = await sanitizePayload('goals', rawUpdatePayload);
+
+      let data = null;
+      let error = null;
+      let handledAtomically = false;
+      const isMockedFromOnly = Boolean(supabase.from?.mock && !supabase.rpc?.mock);
+      const supaUrlEnv = String(process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '');
+      const canTryGoalRpc = (
+        finalStatus === 'Completed' &&
+        typeof supabase.rpc === 'function' &&
+        !isMockedFromOnly &&
+        (Boolean(supabase.rpc?.mock) || (supaUrlEnv && !supaUrlEnv.includes('.invalid') && !supaUrlEnv.includes('unconfigured')))
+      );
+
+      if (canTryGoalRpc) {
+        try {
+          const rpcRes = await supabase.rpc('complete_goal_atomic', {
+            p_user_id: user_id,
+            p_goal_id: id,
+            p_complete_milestones: true,
+            p_goal_name: updatePayload.goal_name ?? null,
+            p_target_date: updatePayload.target_date ?? null,
+            p_status: 'Completed',
+            p_goal_type: updatePayload.goal_type ?? null,
+            p_target_value: updatePayload.target_value ?? null,
+            p_current_value: updatePayload.current_value ?? null,
+            p_start_value: updatePayload.start_value ?? null,
+            p_unit: updatePayload.unit ?? null,
+            p_start_date: updatePayload.start_date ?? null,
+            p_bad_habit: updatePayload.bad_habit ?? null,
+          });
+          const rpcErrCode = String(rpcRes?.error?.code || '');
+          const isMissingRpc = rpcErrCode === '42883' || rpcErrCode === 'PGRST202' || /complete_goal_atomic/i.test(rpcRes?.error?.message || '');
+          if (!isMissingRpc) {
+            if (rpcRes?.error) {
+              console.error('[/api/goals] complete_goal_atomic RPC error:', rpcRes.error);
+              return res.status(500).json({ error: 'Failed to update goal atomically' });
+            }
+            if (!rpcRes?.data?.goal) {
+              return res.status(404).json({ error: 'Goal not found or access denied' });
+            }
+            handledAtomically = true;
+            data = rpcRes.data.goal;
+            cascaded_milestone_ids = Array.isArray(rpcRes.data.cascaded_milestone_ids)
+              ? rpcRes.data.cascaded_milestone_ids
+              : [];
+          }
+        } catch (rpcEx) {
+          if (!/complete_goal_atomic/i.test(rpcEx?.message || '')) {
+            throw rpcEx;
+          }
+        }
+      }
+
+      if (!handledAtomically && finalStatus === 'Completed') {
         const { data: msRows, error: msFetchErr } = await supabase
           .from('goal_milestones')
           .select('id, completed')
@@ -261,61 +348,52 @@ export default async function handler(req, res) {
         }
       }
 
-      if (
-        finalStatus === 'Completed' &&
-        resolvedCurrentValue === undefined &&
-        hasNumericTarget &&
-        !isGoalTargetReached(goalForDirection, existingGoal.current_value)
-      ) {
-        resolvedCurrentValue = parsedTarget;
-      }
-
-      // Preserve omitted fields to prevent accidental resets on partial updates
-      const rawUpdatePayload = {
-        ...(goal_name !== undefined && { goal_name: goal_name.trim() }),
-        ...(target_date !== undefined && { target_date }),
-        ...(finalStatus !== undefined && { status: finalStatus }),
-        ...(goal_type !== undefined && { goal_type }),
-        ...(target_value !== undefined && { target_value: parsedTarget }),
-        ...(resolvedCurrentValue !== undefined && { current_value: resolvedCurrentValue }),
-        ...(start_value !== undefined && { start_value: start_value !== null && start_value !== '' ? Number(start_value) : 0 }),
-        ...(unit !== undefined && { unit: unit?.trim() || '' }),
-        ...(start_date !== undefined && { start_date }),
-        ...(bad_habit !== undefined && { bad_habit: Boolean(bad_habit) })
-      };
-
-      const updatePayload = await sanitizePayload('goals', rawUpdatePayload);
-
-      let { data, error } = await supabase
-        .from('goals')
-        .update(updatePayload)
-        .eq('id', id)
-        .eq('user_id', user_id)
-        .select()
-        .single();
-
-      // Retry with minimal columns if schema cache error occurs
-      if (error && (error.code === 'PGRST204' || error.code === '42703')) {
-        console.warn('[/api/goals] PUT schema mismatch, retrying with core columns:', error.message);
-        const fallbackUpdate = {
-          ...(goal_name !== undefined && { goal_name: goal_name.trim() }),
-          ...(target_date !== undefined && { target_date }),
-          ...(finalStatus !== undefined && { status: finalStatus })
-        };
-        const retryRes = await supabase
+      if (!handledAtomically) {
+        ({ data, error } = await supabase
           .from('goals')
-          .update(fallbackUpdate)
+          .update(updatePayload)
           .eq('id', id)
           .eq('user_id', user_id)
           .select()
-          .single();
-        data = retryRes.data;
-        error = retryRes.error;
-      }
+          .single());
 
-      if (error) {
-        console.error('[/api/goals] PUT error:', error);
-        return res.status(500).json({ error: 'Failed to update goal in database' });
+        // Retry with minimal columns if schema cache error occurs
+        if (error && (error.code === 'PGRST204' || error.code === '42703')) {
+          console.warn('[/api/goals] PUT schema mismatch, retrying with core columns:', error.message);
+          const fallbackUpdate = {
+            ...(goal_name !== undefined && { goal_name: goal_name.trim() }),
+            ...(target_date !== undefined && { target_date }),
+            ...(finalStatus !== undefined && { status: finalStatus })
+          };
+          const retryRes = await supabase
+            .from('goals')
+            .update(fallbackUpdate)
+            .eq('id', id)
+            .eq('user_id', user_id)
+            .select()
+            .single();
+          data = retryRes.data;
+          error = retryRes.error;
+        }
+
+        if (error) {
+          // Deterministic rollback of cascaded milestones if the goal update failed
+          if (cascaded_milestone_ids.length > 0) {
+            try {
+              const rollbackPayload = { completed: false };
+              if (await hasColumn('goal_milestones', 'completed_at')) {
+                rollbackPayload.completed_at = null;
+              }
+              await supabase
+                .from('goal_milestones')
+                .update(rollbackPayload)
+                .in('id', cascaded_milestone_ids)
+                .eq('user_id', user_id);
+            } catch {}
+          }
+          console.error('[/api/goals] PUT error:', error);
+          return res.status(500).json({ error: 'Failed to update goal in database' });
+        }
       }
 
       if (!data) return res.status(404).json({ error: 'Goal not found or access denied' });

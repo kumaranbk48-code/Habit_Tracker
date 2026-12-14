@@ -4,6 +4,7 @@ import ConfirmDialog from '../ConfirmDialog';
 import CustomSelect from '../CustomSelect';
 import ContextualInfo from './ContextualInfo';
 import { isPendingLearningTopic, isPendingLearningTask } from '../../lib/learningPending';
+import { getSafeResourceHref, normalizeSafeHttpUrl } from '../../lib/safeUrl';
 import {
   CheckSquare, Square, Plus, Link, FileText, Sparkles, Sliders,
   Trash2, Pencil, ExternalLink, Globe, Video, BookOpen, Layers, CheckCircle
@@ -95,10 +96,15 @@ export default function TopicWorkspaceModal({
     const trimmedTitle = resourceTitle.trim();
     const trimmedUrl = resourceUrl.trim();
     if (!trimmedTitle || !trimmedUrl || savingAddResource || isTopicPending) return;
+    const safeUrlCheck = normalizeSafeHttpUrl(trimmedUrl, { allowHttp: true });
+    if (!safeUrlCheck.valid) {
+      setAddResourceError(safeUrlCheck.error);
+      return;
+    }
     setSavingAddResource(true);
     setAddResourceError('');
     try {
-      const res = await onAddResource(topic.id, trimmedTitle, trimmedUrl, resourceType);
+      const res = await onAddResource(topic.id, trimmedTitle, safeUrlCheck.url, resourceType);
       if (res && res.ok === false) {
         setAddResourceError(res.error || 'Failed to add resource.');
       } else {
@@ -422,19 +428,27 @@ export default function TopicWorkspaceModal({
 
             <div className="space-y-2 max-h-60 overflow-y-auto">
               {resources.length > 0 ? (
-                resources.map(res => (
+                resources.map(res => {
+                  const safeHref = getSafeResourceHref(res.url);
+                  return (
                   <div key={res.id} className="flex items-center justify-between p-3 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl">
                     <div className="flex items-center gap-3">
                       <Globe size={16} className="text-[#3d7a75] dark:text-[#5fae9e] flex-shrink-0" />
                       <div>
-                        <a
-                          href={res.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-semibold text-xs text-[#3d7a75] dark:text-[#5fae9e] hover:underline flex items-center gap-1"
-                        >
-                          {res.title} <ExternalLink size={12} />
-                        </a>
+                        {safeHref ? (
+                          <a
+                            href={safeHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-semibold text-xs text-[#3d7a75] dark:text-[#5fae9e] hover:underline flex items-center gap-1"
+                          >
+                            {res.title} <ExternalLink size={12} />
+                          </a>
+                        ) : (
+                          <span className="font-semibold text-xs text-slate-400 flex items-center gap-1">
+                            {res.title} (Blocked unsafe URL)
+                          </span>
+                        )}
                         <span className="text-[10px] text-gray-400 font-medium">{res.resource_type}</span>
                       </div>
                     </div>
@@ -449,7 +463,8 @@ export default function TopicWorkspaceModal({
                       </button>
                     )}
                   </div>
-                ))
+                  );
+                })
               ) : (
                 <div className="text-center py-6 text-gray-400 dark:text-gray-500 text-xs">
                   No external resources attached yet. Add website links, documentation, or videos above.

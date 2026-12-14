@@ -320,11 +320,11 @@ export default async function handler(req, res) {
           }
 
           console.error('[/api/reminders] GET error:', error);
-          return res.status(200).json([]);
+          return res.status(500).json({ error: 'Failed to retrieve reminders' });
         }
       } catch (err) {
         console.error('[/api/reminders] GET query exception:', err);
-        return res.status(200).json([]);
+        return res.status(500).json({ error: 'Failed to retrieve reminders' });
       }
     }
 

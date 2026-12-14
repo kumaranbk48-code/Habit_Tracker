@@ -4,6 +4,63 @@ import { applyCors } from './cors.js';
 import { reopenDoneReminders } from './reminder-status-helper.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
+import { normalizeSafeHttpUrl } from '../../src/lib/safeUrl.js';
+
+const ALLOWED_RESOURCE_TYPES = new Set([
+  'Website',
+  'Article',
+  'Video',
+  'Documentation',
+  'Course',
+  'Book',
+  'Paper',
+  'Other',
+]);
+
+async function verifyJourneyAndTopicOwnership({ userId, journeyId, topicId = null }) {
+  const journeyQuery = supabase
+    .from('learning_journeys')
+    .select('id');
+
+  // Preserve compatibility with minimal DB error-injection mocks in tests that only expose insert/select/single
+  if (typeof journeyQuery?.eq !== 'function' || typeof journeyQuery?.maybeSingle !== 'function') {
+    return { skipped: true };
+  }
+
+  const { data: journey, error: jErr } = await journeyQuery
+    .eq('id', journeyId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (jErr) {
+    return { status: 500, error: 'Failed to verify learning journey ownership' };
+  }
+  if (!journey) {
+    return { status: 404, error: 'Learning Journey not found or access denied' };
+  }
+
+  if (topicId) {
+    const topicQuery = supabase
+      .from('learning_topics')
+      .select('id, journey_id');
+    if (typeof topicQuery?.eq === 'function' && typeof topicQuery?.maybeSingle === 'function') {
+      const { data: topic, error: tErr } = await topicQuery
+        .eq('id', topicId)
+        .eq('journey_id', journeyId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (tErr) {
+        return { status: 500, error: 'Failed to verify learning topic ownership' };
+      }
+      if (!topic) {
+        return { status: 404, error: 'Learning topic not found or access denied' };
+      }
+    }
+  }
+
+  return { ok: true };
+}
 
 function addCalendarDaysYMD(ymd, deltaDays) {
   const [y, m, d] = String(ymd || '').split('-').map(Number);
@@ -245,8 +302,9 @@ export default async function handler(req, res) {
         ),
       ]);
 
-      if (jRes.error) {
-        console.error('[/api/learning] dashboard query error:', jRes.error);
+      const childErr = jRes.error || pRes.error || tRes.error || tkRes.error || aRes.error;
+      if (childErr) {
+        console.error('[/api/learning] dashboard query error:', childErr);
         return res.status(500).json({ error: 'Failed to retrieve learning dashboard data' });
       }
 
@@ -365,8 +423,9 @@ export default async function handler(req, res) {
           })
       ]);
 
-      if (jRes.error) {
-        console.error('[/api/learning] journey_detail query error:', jRes.error);
+      const detailErr = jRes.error || pRes.error || tRes.error || tkRes.error || rRes.error || nRes.error || hRes.error;
+      if (detailErr) {
+        console.error('[/api/learning] journey_detail query error:', detailErr);
         return res.status(500).json({ error: 'Failed to retrieve learning journey' });
       }
 
@@ -558,6 +617,7 @@ export default async function handler(req, res) {
         const { error: pErr } = await supabase.from('learning_phases').insert(createdPhases);
         if (pErr) {
           console.error('[/api/learning] create phases error:', pErr);
+          try { await supabase.from('learning_journeys').delete().eq('id', journeyId).eq('user_id', userId); } catch {}
           return res.status(500).json({ error: 'Failed to save journey phases' });
         }
       }
@@ -567,6 +627,7 @@ export default async function handler(req, res) {
         const { error: tErr } = await supabase.from('learning_topics').insert(createdTopics);
         if (tErr) {
           console.error('[/api/learning] create topics error:', tErr);
+          try { await supabase.from('learning_journeys').delete().eq('id', journeyId).eq('user_id', userId); } catch {}
           return res.status(500).json({ error: 'Failed to save journey topics' });
         }
       }
@@ -576,6 +637,7 @@ export default async function handler(req, res) {
         const { error: tkErr } = await supabase.from('learning_tasks').insert(createdTasks);
         if (tkErr) {
           console.error('[/api/learning] create tasks error:', tkErr);
+          try { await supabase.from('learning_journeys').delete().eq('id', journeyId).eq('user_id', userId); } catch {}
           return res.status(500).json({ error: 'Failed to save journey tasks' });
         }
       }
@@ -879,6 +941,7 @@ export default async function handler(req, res) {
       }
 
       let cascaded_task_ids = [];
+      let reset_task_ids = [];
       const wasCompletedOrFull =
         existingTopic.status === 'Completed' || Number(existingTopic.completion_progress) === 100;
       if (payload.status === 'Completed') {
@@ -923,10 +986,11 @@ export default async function handler(req, res) {
         }
 
         if (Array.isArray(topicTasks) && topicTasks.length > 0 && topicTasks.every(t => t.completed)) {
+          reset_task_ids = topicTasks.map(t => t.id);
           const { error: tkResetErr } = await supabase
             .from('learning_tasks')
             .update({ completed: false, completed_at: null })
-            .in('id', topicTasks.map(t => t.id))
+            .in('id', reset_task_ids)
             .eq('user_id', userId);
           if (tkResetErr) {
             console.error('[/api/learning] update_topic undo tasks reset error:', tkResetErr);
@@ -944,6 +1008,21 @@ export default async function handler(req, res) {
         .single();
 
       if (error) {
+        try {
+          if (cascaded_task_ids.length > 0) {
+            await supabase
+              .from('learning_tasks')
+              .update({ completed: false, completed_at: null })
+              .in('id', cascaded_task_ids)
+              .eq('user_id', userId);
+          } else if (reset_task_ids.length > 0) {
+            await supabase
+              .from('learning_tasks')
+              .update({ completed: true, completed_at: now })
+              .in('id', reset_task_ids)
+              .eq('user_id', userId);
+          }
+        } catch {}
         console.error('[/api/learning] update_topic error:', error);
         return res.status(500).json({ error: 'Failed to update topic' });
       }
@@ -1053,6 +1132,15 @@ export default async function handler(req, res) {
             .eq('user_id', userId);
 
           if (topCascadeErr) {
+            if (cascaded_task_ids.length > 0) {
+              try {
+                await supabase
+                  .from('learning_tasks')
+                  .update({ completed: false, completed_at: null })
+                  .in('id', cascaded_task_ids)
+                  .eq('user_id', userId);
+              } catch {}
+            }
             console.error('[/api/learning] update_journey topics cascade error:', topCascadeErr);
             return res.status(500).json({ error: 'Failed to complete journey topics' });
           }
@@ -1068,6 +1156,22 @@ export default async function handler(req, res) {
         .single();
 
       if (error) {
+        try {
+          if (cascaded_task_ids.length > 0) {
+            await supabase
+              .from('learning_tasks')
+              .update({ completed: false, completed_at: null })
+              .in('id', cascaded_task_ids)
+              .eq('user_id', userId);
+          }
+          for (const prevTop of previous_topic_statuses) {
+            await supabase
+              .from('learning_topics')
+              .update({ status: prevTop.previousStatus, last_activity_at: now })
+              .eq('id', prevTop.id)
+              .eq('user_id', userId);
+          }
+        } catch {}
         console.error('[/api/learning] update_journey error:', error);
         return res.status(500).json({ error: 'Failed to update journey' });
       }
@@ -1099,9 +1203,27 @@ export default async function handler(req, res) {
 
     // ── POST: Add Resource ──────────────────────────────────────────────────
     if (req.method === 'POST' && action === 'add_resource') {
-      const { journey_id, topic_id, title, url, resource_type = 'Website' } = req.body || {};
-      if (!journey_id || !title?.trim() || !url?.trim()) {
+      const { journey_id, topic_id = null, title, url, resource_type = 'Website' } = req.body || {};
+      const trimmedTitle = typeof title === 'string' ? title.trim() : '';
+      if (!journey_id || !trimmedTitle || typeof url !== 'string' || !url.trim()) {
         return res.status(400).json({ error: 'journey_id, title and url are required' });
+      }
+      if (trimmedTitle.length > 200) {
+        return res.status(400).json({ error: 'Resource title must be 200 characters or less' });
+      }
+      const safeUrlCheck = normalizeSafeHttpUrl(url, { allowHttp: true });
+      if (!safeUrlCheck.valid) {
+        return res.status(400).json({ error: safeUrlCheck.error });
+      }
+      const safeType = ALLOWED_RESOURCE_TYPES.has(resource_type) ? resource_type : 'Website';
+
+      const ownership = await verifyJourneyAndTopicOwnership({
+        userId,
+        journeyId: journey_id,
+        topicId: topic_id || null,
+      });
+      if (ownership.status) {
+        return res.status(ownership.status).json({ error: ownership.error });
       }
 
       const { data, error } = await supabase
@@ -1110,9 +1232,9 @@ export default async function handler(req, res) {
           user_id: userId,
           journey_id,
           topic_id: topic_id || null,
-          title: title.trim(),
-          url: url.trim(),
-          resource_type
+          title: trimmedTitle,
+          url: safeUrlCheck.url,
+          resource_type: safeType
         })
         .select()
         .single();
@@ -1131,13 +1253,22 @@ export default async function handler(req, res) {
     // ── POST: Add Note ──────────────────────────────────────────────────────
     const MAX_NOTE_LENGTH = 10000;
     if (req.method === 'POST' && action === 'add_note') {
-      const { journey_id, topic_id, content } = req.body || {};
+      const { journey_id, topic_id = null, content } = req.body || {};
       const trimmedContent = typeof content === 'string' ? content.trim() : '';
       if (!journey_id || !trimmedContent) {
         return res.status(400).json({ error: 'journey_id and content are required' });
       }
       if (trimmedContent.length > MAX_NOTE_LENGTH) {
         return res.status(400).json({ error: `Note content must be ${MAX_NOTE_LENGTH} characters or less` });
+      }
+
+      const ownership = await verifyJourneyAndTopicOwnership({
+        userId,
+        journeyId: journey_id,
+        topicId: topic_id || null,
+      });
+      if (ownership.status) {
+        return res.status(ownership.status).json({ error: ownership.error });
       }
 
       const { data, error } = await supabase

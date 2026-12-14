@@ -46,6 +46,8 @@ export default function Profile() {
   const [deleteModal, setDeleteModal] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [digestEnabled, setDigestEnabled] = useState(() => Boolean(user?.user_metadata?.digest_enabled));
+  const [savingDigest, setSavingDigest] = useState(false);
   const [alarmPermStatus, setAlarmPermStatus] = useState({
     fsiNeeded: false,
     fsiGranted: true,
@@ -119,6 +121,9 @@ export default function Profile() {
     if (user?.user_metadata) {
       setFullName(user.user_metadata.full_name || user?.email?.split('@')[0] || 'User');
       setAvatarUrl(user.user_metadata.avatar_url || '');
+      if (typeof user.user_metadata.digest_enabled === 'boolean') {
+        setDigestEnabled(user.user_metadata.digest_enabled);
+      }
     }
   }, [user]);
 
@@ -320,6 +325,32 @@ export default function Profile() {
     } catch (e) {
       alert('Failed to delete account: ' + e.message);
       setDeleting(false);
+    }
+  };
+
+  const handleToggleDigest = async () => {
+    if (savingDigest) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return;
+    const nextEnabled = !digestEnabled;
+    setSavingDigest(true);
+    setDigestEnabled(nextEnabled);
+    try {
+      const res = await fetch('/api/account', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ digest_enabled: nextEnabled }),
+      });
+      if (!res.ok) {
+        setDigestEnabled(!nextEnabled);
+      }
+    } catch {
+      setDigestEnabled(!nextEnabled);
+    } finally {
+      setSavingDigest(false);
     }
   };
 
@@ -611,6 +642,36 @@ export default function Profile() {
                 </div>
                 <ChevronRight size={17} className="text-slate-500 group-hover:text-teal-300 group-hover:translate-x-0.5 transition-all" />
               </motion.button>
+
+              {/* Menu Item 2b: Weekly Email Digest Opt-In */}
+              <div className="w-full p-3.5 rounded-2xl bg-white/[0.02] border border-white/[0.05] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/20 text-teal-400 flex items-center justify-center flex-shrink-0">
+                    <Mail size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-sm font-bold text-white block">Weekly Email Digest</span>
+                    <span className="text-xs text-slate-400 block">Opt in to receive weekly progress summaries</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={digestEnabled}
+                  aria-label="Toggle weekly email digest"
+                  disabled={savingDigest}
+                  onClick={handleToggleDigest}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                    digestEnabled ? 'bg-[#178274]' : 'bg-white/[0.14]'
+                  } disabled:opacity-50`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                      digestEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
 
               {/* Menu Item 3: Log Out */}
               <motion.button

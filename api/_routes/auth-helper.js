@@ -10,7 +10,7 @@ import supabase from './db-client.js';
  * (or falls back to Auth when symmetric signing is used). Sensitive account
  * routes that require `last_sign_in_at` / `created_at` pass `{ requireFullUser: true }`.
  */
-export async function verifyUserToken(token, { requireFullUser = false } = {}) {
+export async function verifyUserToken(token, { requireFullUser = false, allowPendingDeletion = false } = {}) {
   if (!token || typeof token !== 'string') {
     return { user: null, error: 'No token provided' };
   }
@@ -24,6 +24,14 @@ export async function verifyUserToken(token, { requireFullUser = false } = {}) {
           error: error?.message || 'Invalid or expired token',
         };
       }
+      const delStatus = data.user.app_metadata?.deletion_status;
+      if (!allowPendingDeletion && (delStatus === 'deleting' || delStatus === 'pending_auth_delete')) {
+        return {
+          user: null,
+          status: 409,
+          error: 'Account deletion is in progress for this account.',
+        };
+      }
       return { user: data.user, error: null };
     }
 
@@ -33,6 +41,15 @@ export async function verifyUserToken(token, { requireFullUser = false } = {}) {
       return {
         user: null,
         error: error?.message || 'Invalid or expired token',
+      };
+    }
+
+    const delStatus = claims.app_metadata?.deletion_status || claims.deletion_status || null;
+    if (!allowPendingDeletion && (delStatus === 'deleting' || delStatus === 'pending_auth_delete')) {
+      return {
+        user: null,
+        status: 409,
+        error: 'Account deletion is in progress for this account.',
       };
     }
 

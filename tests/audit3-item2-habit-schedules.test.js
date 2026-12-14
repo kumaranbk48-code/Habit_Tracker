@@ -399,6 +399,7 @@ test('Audit Item 2: POST /api/tracking rejects off-schedule check-ins (boolean, 
   ];
 
   const state = {
+    profiles: [{ id: 'u1', digest_enabled: true, digest_unsubscribed_at: null }],
     habits,
     habit_tracking,
     goals: [],

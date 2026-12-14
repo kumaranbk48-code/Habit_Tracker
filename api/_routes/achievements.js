@@ -1,6 +1,9 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { BADGES } from '../../src/hooks/useGamification.js';
+
+const VALID_BADGE_IDS = new Set(BADGES.map((b) => b.id));
 
 export default async function handler(req, res) {
   if (applyCors(req, res)) return;
@@ -32,8 +35,13 @@ export default async function handler(req, res) {
       if (!Array.isArray(badge_ids) || badge_ids.length === 0) {
         return res.status(400).json({ error: 'badge_ids array is required' });
       }
+      const uniqueIds = [...new Set(badge_ids)];
+      const invalidId = uniqueIds.find((id) => typeof id !== 'string' || !VALID_BADGE_IDS.has(id));
+      if (invalidId !== undefined || uniqueIds.length > VALID_BADGE_IDS.size) {
+        return res.status(400).json({ error: 'Invalid badge identifier supplied' });
+      }
       // Upsert — ignore if already exists (no duplicate unlocks)
-      const rows = badge_ids.map(id => ({ user_id: user.id, badge_id: id }));
+      const rows = uniqueIds.map(id => ({ user_id: user.id, badge_id: id }));
       const { data, error } = await supabase
         .from('user_achievements')
         .upsert(rows, { onConflict: 'user_id,badge_id', ignoreDuplicates: true })

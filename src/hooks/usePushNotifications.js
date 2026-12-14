@@ -76,13 +76,13 @@ export function usePushNotifications(session) {
       const appServerKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
       if (appServerKey && reg.pushManager) {
         try {
-          const sub = await reg.pushManager.subscribe({
+          let sub = await reg.pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: appServerKey,
           });
 
           const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-          await fetch('/api/push-subscribe', {
+          let subRes = await fetch('/api/push-subscribe', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -91,6 +91,29 @@ export function usePushNotifications(session) {
             },
             body: JSON.stringify({ subscription: sub.toJSON(), timezone: tz }),
           });
+
+          // Shared browser device/account change: rotate stale PushManager subscription explicitly
+          if (subRes.status === 409) {
+            await sub.unsubscribe().catch(() => false);
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: appServerKey,
+            });
+            subRes = await fetch('/api/push-subscribe', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${session.access_token}`,
+                'x-timezone': tz,
+              },
+              body: JSON.stringify({ subscription: sub.toJSON(), timezone: tz }),
+            });
+          }
+
+          if (!subRes.ok) {
+            setSubscribed(false);
+            return false;
+          }
 
           setSubscribed(true);
         } catch (subErr) {

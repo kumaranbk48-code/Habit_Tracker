@@ -87,8 +87,8 @@ export default function PrivacyPolicy() {
             </h2>
             <p>We respect your international data sovereignty rights:</p>
             <ul className="list-disc pl-5 space-y-1.5 text-slate-400">
-              <li><strong className="text-slate-200">Right of Access & Portability:</strong> You can download a complete JSON export of all your habits, completions, goals, milestones, and learning history at any time from your Profile page.</li>
-              <li><strong className="text-slate-200">Right to Erasure (Permanent Deletion):</strong> You can permanently delete your entire account and all associated database records directly from your Profile settings. This action permanently purges your records.</li>
+              <li><strong className="text-slate-200">Right of Access & Portability:</strong> Download a complete paginated JSON export from your Profile page containing your profile metadata, habits, complete habit tracking history, goals, milestones, reminders, reminder events, achievements, seasons, learning journeys/phases/topics/tasks/resources/notes/practice logs/activities/habit connections, and non-secret push notification device metadata. Passwords, OAuth refresh tokens, Web Push cryptographic keys, and aggregate system telemetry containing no personal content are excluded.</li>
+              <li><strong className="text-slate-200">Right to Erasure (Permanent Deletion):</strong> Permanently delete your account from Profile settings after recent sign-in verification. New writes are blocked immediately while database records and sign-in credentials are erased atomically/resumably; encrypted database backups expire automatically within Supabase&apos;s backup retention window.</li>
             </ul>
           </section>
 

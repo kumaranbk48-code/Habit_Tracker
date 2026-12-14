@@ -95,6 +95,7 @@ test('F12: weekly digest uses shared XP/level/streak logic, all-time data, user 
   assert.equal(expectedLevel, 4);
 
   const state = {
+    profiles: [{ id: 'u1', digest_enabled: true, digest_unsubscribed_at: null }],
     habits,
     habit_tracking: tracking,
     goals: [
