@@ -28,7 +28,15 @@ import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate, hasGoalNumericTarget } from '../lib/goalProgressUtils';
 import { computeGoalProgress, computeOverallGoalProgress } from '../lib/completionProgress';
-import { resolveFetchApplicationMask, mergeUpdatedGoalRow } from '../lib/goalsRaceUtils';
+import {
+  incrementPendingRow,
+  decrementPendingRow,
+  bumpRowEpoch,
+  captureRowEpochSnapshot,
+  resolveFetchApplicationMask,
+  canCommitCachedOfflineFallback,
+  mergeUpdatedGoalRow,
+} from '../lib/goalsRaceUtils';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 function getLocalGoalsMeta(userId) {
@@ -79,11 +87,20 @@ export default function Goals() {
 
   const goalsRef = useRef([]);
   const milestonesRef = useRef([]);
+  const ownerIdRef = useRef(user?.id || null);
   const fetchSeqRef = useRef(0);
   const goalsMutationSeqRef = useRef(0);
   const milestonesMutationSeqRef = useRef(0);
   const goalOpSeqRef = useRef({});
   const milestoneOpSeqRef = useRef({});
+  const pendingGoalIdsRef = useRef(new Map());
+  const pendingMilestoneIdsRef = useRef(new Map());
+  const goalRowEpochRef = useRef({});
+  const milestoneRowEpochRef = useRef({});
+
+  useEffect(() => {
+    ownerIdRef.current = user?.id || null;
+  }, [user?.id]);
 
   useEffect(() => {
     goalsRef.current = goals;
@@ -123,19 +140,22 @@ export default function Goals() {
       invalidateSharedCache('/api/milestones');
     }
     const fetchId = ++fetchSeqRef.current;
+    const startOwnerId = user?.id || null;
     const startGoalsSeq = goalsMutationSeqRef.current;
     const startMilestonesSeq = milestonesMutationSeqRef.current;
+    const startGoalRowEpochs = captureRowEpochSnapshot(goalRowEpochRef.current);
+    const startMilestoneRowEpochs = captureRowEpochSnapshot(milestoneRowEpochRef.current);
 
     setFetchError('');
     setPartialError('');
     try {
       const accessToken = session.access_token;
-      const userId = user?.id || null;
+      const userId = startOwnerId;
       const [goalsRes, milestonesRes] = await Promise.all([
         fetchSharedJson('/api/goals', { accessToken, userId, force }),
         fetchSharedJson('/api/milestones', { accessToken, userId, force }),
       ]);
-      if (fetchId !== fetchSeqRef.current) {
+      if (fetchId !== fetchSeqRef.current || ownerIdRef.current !== startOwnerId) {
         return;
       }
       if (!goalsRes.ok) {
@@ -149,7 +169,7 @@ export default function Goals() {
       }
       const milestonesData = milestonesOk ? milestonesRes.data : null;
 
-      const localMeta = getLocalGoalsMeta(user?.id);
+      const localMeta = getLocalGoalsMeta(startOwnerId);
       const rawGoals = Array.isArray(data) ? data : [];
       const enrichedGoals = rawGoals.map((g) => {
         const meta = localMeta[g.id] || {};
@@ -165,41 +185,90 @@ export default function Goals() {
         };
       });
 
-      // Never let a pre-mutation GET overwrite newer local/server mutations or cache
+      // Never let a pre-mutation GET or read landing during a pending save overwrite state or cache
       const { canApplyGoals, canApplyMilestones } = resolveFetchApplicationMask({
         startGoalsSeq,
         currentGoalsSeq: goalsMutationSeqRef.current,
         startMilestonesSeq,
         currentMilestonesSeq: milestonesMutationSeqRef.current,
+        startFetchId: fetchId,
+        currentFetchId: fetchSeqRef.current,
+        startOwnerId,
+        currentOwnerId: ownerIdRef.current,
+        fetchedGoals: enrichedGoals,
+        currentGoals: goalsRef.current,
+        pendingGoalIds: pendingGoalIdsRef.current,
+        startGoalRowEpochs,
+        currentGoalRowEpochs: goalRowEpochRef.current,
+        fetchedMilestones: milestonesData,
+        currentMilestones: milestonesRef.current,
+        pendingMilestoneIds: pendingMilestoneIdsRef.current,
+        startMilestoneRowEpochs,
+        currentMilestoneRowEpochs: milestoneRowEpochRef.current,
       });
 
-      if (canApplyGoals) {
+      if (canApplyGoals && ownerIdRef.current === startOwnerId) {
         goalsRef.current = enrichedGoals;
         setGoals(enrichedGoals);
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', enrichedGoals, '', { verified: true });
+        if (startOwnerId && pendingGoalIdsRef.current.size === 0) {
+          saveCachedData(startOwnerId, 'goals', enrichedGoals, '', { verified: true });
         }
       }
-      if (canApplyMilestones && Array.isArray(milestonesData)) {
+      if (canApplyMilestones && Array.isArray(milestonesData) && ownerIdRef.current === startOwnerId) {
         const nextMs = milestonesData;
         milestonesRef.current = nextMs;
         setMilestones(nextMs);
-        if (user?.id) {
-          saveCachedData(user.id, 'milestones', nextMs, '', { verified: true });
+        if (startOwnerId && pendingMilestoneIdsRef.current.size === 0) {
+          saveCachedData(startOwnerId, 'milestones', nextMs, '', { verified: true });
         }
       }
     } catch (err) {
-      if (fetchId !== fetchSeqRef.current) return;
-      if (goalsMutationSeqRef.current !== startGoalsSeq || milestonesMutationSeqRef.current !== startMilestonesSeq) {
+      const canFallbackBeforeAwait = canCommitCachedOfflineFallback({
+        fetchId,
+        currentFetchId: fetchSeqRef.current,
+        startOwnerId,
+        currentOwnerId: ownerIdRef.current,
+        startGoalsSeq,
+        currentGoalsSeq: goalsMutationSeqRef.current,
+        startMilestonesSeq,
+        currentMilestonesSeq: milestonesMutationSeqRef.current,
+        pendingGoalIds: pendingGoalIdsRef.current,
+        pendingMilestoneIds: pendingMilestoneIdsRef.current,
+        startGoalRowEpochs,
+        currentGoalRowEpochs: goalRowEpochRef.current,
+        startMilestoneRowEpochs,
+        currentMilestoneRowEpochs: milestoneRowEpochRef.current,
+      });
+      if (!canFallbackBeforeAwait) {
         return;
       }
       console.warn('[Goals] Network error, reading cached goals from IndexedDB:', err);
-      if (user?.id) {
+      if (startOwnerId) {
         try {
           const [cachedGoals, cachedMilestones] = await Promise.all([
-            getCachedData(user.id, 'goals'),
-            getCachedData(user.id, 'milestones'),
+            getCachedData(startOwnerId, 'goals'),
+            getCachedData(startOwnerId, 'milestones'),
           ]);
+          // Re-check fetch sequence, mutation epochs, pending row sets, and owner AFTER IndexedDB await
+          const canCommitAfterAwait = canCommitCachedOfflineFallback({
+            fetchId,
+            currentFetchId: fetchSeqRef.current,
+            startOwnerId,
+            currentOwnerId: ownerIdRef.current,
+            startGoalsSeq,
+            currentGoalsSeq: goalsMutationSeqRef.current,
+            startMilestonesSeq,
+            currentMilestonesSeq: milestonesMutationSeqRef.current,
+            pendingGoalIds: pendingGoalIdsRef.current,
+            pendingMilestoneIds: pendingMilestoneIdsRef.current,
+            startGoalRowEpochs,
+            currentGoalRowEpochs: goalRowEpochRef.current,
+            startMilestoneRowEpochs,
+            currentMilestoneRowEpochs: milestoneRowEpochRef.current,
+          });
+          if (!canCommitAfterAwait) {
+            return;
+          }
           if (cachedGoals) {
             const safeGoals = Array.isArray(cachedGoals) ? cachedGoals : [];
             const safeMs = Array.isArray(cachedMilestones) ? cachedMilestones : [];
@@ -214,7 +283,9 @@ export default function Goals() {
           console.warn('[Goals] Failed to read cache:', cacheErr);
         }
       }
-      setFetchError('Offline — viewing cached goals.');
+      if (fetchId === fetchSeqRef.current && ownerIdRef.current === startOwnerId) {
+        setFetchError('Offline — viewing cached goals.');
+      }
     } finally {
       setLoading(false);
     }
@@ -295,22 +366,33 @@ export default function Goals() {
     };
     const originalGoal = editing ? goals.find((g) => g.id === editing.id) : null;
     let tempGoalId = null;
+    const opOwnerId = user?.id || null;
 
     if (editing) {
-      setGoals((prev) => prev.map((g) => (g.id === editing.id ? { ...g, ...cleanForm } : g)));
+      applyGoalsUpdate((prev) => prev.map((g) => (g.id === editing.id ? { ...g, ...cleanForm } : g)));
     } else {
-      const { nextList, tempId } = createOptimisticTempItem(goals, {
-        ...cleanForm,
-        created_at: new Date().toISOString(),
-      }, 'temp_goal');
-      tempGoalId = tempId;
-      setGoals(nextList);
+      applyGoalsUpdate((prev) => {
+        const { nextList, tempId } = createOptimisticTempItem(prev, {
+          ...cleanForm,
+          created_at: new Date().toISOString(),
+        }, 'temp_goal');
+        tempGoalId = tempId;
+        return nextList;
+      });
       if (activeFilter !== 'All' && activeFilter !== form.goal_type) {
         setActiveFilter(form.goal_type);
       }
     }
+    const pendingGoalKey = editing?.id || tempGoalId;
+    goalsMutationSeqRef.current += 1;
+    if (pendingGoalKey) {
+      incrementPendingRow(pendingGoalIdsRef.current, pendingGoalKey);
+      bumpRowEpoch(goalRowEpochRef.current, pendingGoalKey);
+    }
+    invalidateSharedCache('/api/goals');
     setModalOpen(false);
 
+    let submitSuccess = false;
     try {
       const body = editing ? { ...cleanForm, id: editing.id } : cleanForm;
       const res = await fetch('/api/goals', {
@@ -319,7 +401,9 @@ export default function Goals() {
         body: JSON.stringify(body),
       });
       if (res.ok) {
+        submitSuccess = true;
         const savedData = await res.json().catch(() => ({}));
+        if (ownerIdRef.current !== opOwnerId) return;
         const goalId = savedData?.id || editing?.id;
         const metaEntry = {
           goal_type: form.goal_type || 'Target',
@@ -331,9 +415,10 @@ export default function Goals() {
           bad_habit: Boolean(form.bad_habit),
         };
         if (goalId) {
-          const localMeta = getLocalGoalsMeta(user?.id);
+          const localMeta = getLocalGoalsMeta(opOwnerId);
           localMeta[goalId] = metaEntry;
-          saveLocalGoalsMeta(localMeta, user?.id);
+          saveLocalGoalsMeta(localMeta, opOwnerId);
+          bumpRowEpoch(goalRowEpochRef.current, goalId);
         }
         const mergedSaved = {
           ...cleanForm,
@@ -346,31 +431,37 @@ export default function Goals() {
         );
         goalsMutationSeqRef.current += 1;
         invalidateSharedCache('/api/goals');
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', reconciledGoals);
-          seedSharedCacheEntry('/api/goals', reconciledGoals, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'goals', reconciledGoals);
+          seedSharedCacheEntry('/api/goals', reconciledGoals, { userId: opOwnerId, accessToken: session.access_token });
         }
         setToast({ message: editing ? 'Goal updated!' : 'Goal created! 🎯', type: 'success' });
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
-        fetchGoals({ force: true });
       } else {
         if (editing) {
-          setGoals((current) => rollbackOptimisticEdit(current, originalGoal));
+          applyGoalsUpdate((current) => rollbackOptimisticEdit(current, originalGoal));
         } else if (tempGoalId) {
-          setGoals((current) => rollbackOptimisticTempItem(current, tempGoalId));
+          applyGoalsUpdate((current) => rollbackOptimisticTempItem(current, tempGoalId));
         }
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Something went wrong — please try again.', type: 'error' });
       }
     } catch {
       if (editing) {
-        setGoals((current) => rollbackOptimisticEdit(current, originalGoal));
+        applyGoalsUpdate((current) => rollbackOptimisticEdit(current, originalGoal));
       } else if (tempGoalId) {
-        setGoals((current) => rollbackOptimisticTempItem(current, tempGoalId));
+        applyGoalsUpdate((current) => rollbackOptimisticTempItem(current, tempGoalId));
       }
       setToast({ message: 'Network error — check your connection.', type: 'error' });
     } finally {
+      if (pendingGoalKey) {
+        decrementPendingRow(pendingGoalIdsRef.current, pendingGoalKey);
+        bumpRowEpoch(goalRowEpochRef.current, pendingGoalKey);
+      }
       setFormLoading(false);
+      if (submitSuccess) {
+        fetchGoals({ force: true });
+      }
     }
   };
 
@@ -384,12 +475,22 @@ export default function Goals() {
       return;
     }
 
-    const deletedGoal = goals.find((g) => g.id === id);
-    const goalMilestoneIds = milestones.filter((m) => m.goal_id === id).map((m) => m.id);
-    const nextGoals = goals.filter((g) => g.id !== id);
-    const nextMilestones = milestones.filter((m) => m.goal_id !== id);
-    setGoals(nextGoals);
-    setMilestones(nextMilestones);
+    const opOwnerId = user?.id || null;
+    const deletedGoal = goalsRef.current.find((g) => g.id === id);
+    const goalMilestoneIds = milestonesRef.current.filter((m) => m.goal_id === id).map((m) => m.id);
+    goalsMutationSeqRef.current += 1;
+    milestonesMutationSeqRef.current += 1;
+    incrementPendingRow(pendingGoalIdsRef.current, id);
+    bumpRowEpoch(goalRowEpochRef.current, id);
+    for (const msId of goalMilestoneIds) {
+      incrementPendingRow(pendingMilestoneIdsRef.current, msId);
+      bumpRowEpoch(milestoneRowEpochRef.current, msId);
+    }
+    invalidateSharedCache('/api/goals');
+    invalidateSharedCache('/api/milestones');
+
+    const nextGoals = applyGoalsUpdate((prev) => prev.filter((g) => g.id !== id));
+    const nextMilestones = applyMilestonesUpdate((prev) => prev.filter((m) => m.goal_id !== id));
 
     await cancelRemindersForEntity({
       targetType: 'goal',
@@ -399,16 +500,19 @@ export default function Goals() {
     });
 
     const restoreGoal = () => {
+      if (ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(goalRowEpochRef.current, id);
       if (deletedGoal) {
-        setGoals((prev) => (prev.some((g) => g.id === id) ? prev : [...prev, deletedGoal]));
+        applyGoalsUpdate((prev) => (prev.some((g) => g.id === id) ? prev : [...prev, deletedGoal]));
       }
-      setMilestones((prev) => {
-        const missing = milestones.filter((m) => m.goal_id === id && !prev.some((p) => p.id === m.id));
+      applyMilestonesUpdate((prev) => {
+        const missing = milestonesRef.current.filter((m) => m.goal_id === id && !prev.some((p) => p.id === m.id));
         return missing.length ? [...prev, ...missing] : prev;
       });
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
     };
 
+    let deleteOk = false;
     try {
       const res = await fetch('/api/goals', {
         method: 'DELETE',
@@ -416,30 +520,32 @@ export default function Goals() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
-        const localMeta = getLocalGoalsMeta(user?.id);
+        deleteOk = true;
+        const localMeta = getLocalGoalsMeta(opOwnerId);
         if (localMeta[id]) {
           delete localMeta[id];
-          saveLocalGoalsMeta(localMeta, user?.id);
+          saveLocalGoalsMeta(localMeta, opOwnerId);
         }
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', nextGoals);
-          saveCachedData(user.id, 'milestones', nextMilestones);
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'goals', nextGoals);
+          saveCachedData(opOwnerId, 'milestones', nextMilestones);
+          seedSharedCacheEntry('/api/goals', nextGoals, { userId: opOwnerId, accessToken: session.access_token });
+          seedSharedCacheEntry('/api/milestones', nextMilestones, { userId: opOwnerId, accessToken: session.access_token });
         }
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Goal deleted', type: 'success' });
-        fetchGoals({ force: true });
       } else {
         restoreGoal();
         const errData = await res.json().catch(() => ({}));
         setToast({ message: errData.error || 'Failed to delete goal.', type: 'error' });
       }
     } catch {
-      if (isNative && user?.id) {
-        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_GOAL', { id });
+      if (isNative && opOwnerId && ownerIdRef.current === opOwnerId) {
+        const queuedId = await enqueueOfflineAction(opOwnerId, 'DELETE_GOAL', { id });
         if (queuedId) {
-          await saveCachedData(user.id, 'goals', nextGoals);
-          await saveCachedData(user.id, 'milestones', nextMilestones);
+          await saveCachedData(opOwnerId, 'goals', nextGoals);
+          await saveCachedData(opOwnerId, 'milestones', nextMilestones);
           window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
           setToast({ message: 'Goal deleted offline. Will sync when reconnected.', type: 'info' });
           return;
@@ -447,6 +553,16 @@ export default function Goals() {
       }
       restoreGoal();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
+    } finally {
+      decrementPendingRow(pendingGoalIdsRef.current, id);
+      bumpRowEpoch(goalRowEpochRef.current, id);
+      for (const msId of goalMilestoneIds) {
+        decrementPendingRow(pendingMilestoneIdsRef.current, msId);
+        bumpRowEpoch(milestoneRowEpochRef.current, msId);
+      }
+      if (deleteOk) {
+        fetchGoals({ force: true });
+      }
     }
   };
 
@@ -498,36 +614,41 @@ export default function Goals() {
     }
 
     const isCompleted = newStatus === 'Completed';
+    const opOwnerId = user?.id || null;
     const nextOpId = (goalOpSeqRef.current[id] || 0) + 1;
     goalOpSeqRef.current[id] = nextOpId;
     goalsMutationSeqRef.current += 1;
+    incrementPendingRow(pendingGoalIdsRef.current, id);
+    bumpRowEpoch(goalRowEpochRef.current, id);
     const msSeqAtStart = milestonesMutationSeqRef.current;
     invalidateSharedCache('/api/goals');
 
     const prevCurrentValue = targetGoal.current_value;
-    const prevHadLocalMeta = Boolean(getLocalGoalsMeta(user?.id)[id]);
+    const prevHadLocalMeta = Boolean(getLocalGoalsMeta(opOwnerId)[id]);
 
     // Instant optimistic update on this single row using latest state
     applyGoalsUpdate((prev) =>
       prev.map((g) => (g.id === id ? { ...g, current_value: Number(newValue), status: newStatus } : g))
     );
 
-    const localMeta = getLocalGoalsMeta(user?.id);
+    const localMeta = getLocalGoalsMeta(opOwnerId);
     if (localMeta[id]) {
       localMeta[id].current_value = Number(newValue);
-      saveLocalGoalsMeta(localMeta, user?.id);
+      saveLocalGoalsMeta(localMeta, opOwnerId);
     }
 
     const rollbackProgressRow = () => {
-      if (goalOpSeqRef.current[id] !== nextOpId) return;
+      if (goalOpSeqRef.current[id] !== nextOpId || ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(goalRowEpochRef.current, id);
+      goalsMutationSeqRef.current += 1;
       if (prevHadLocalMeta) {
-        const revertMeta = getLocalGoalsMeta(user?.id);
+        const revertMeta = getLocalGoalsMeta(opOwnerId);
         if (revertMeta[id]) {
           revertMeta[id].current_value = prevCurrentValue;
-          saveLocalGoalsMeta(revertMeta, user?.id);
+          saveLocalGoalsMeta(revertMeta, opOwnerId);
         }
       }
-      applyGoalsUpdate((prev) =>
+      const rolledBackGoals = applyGoalsUpdate((prev) =>
         prev.map((g) => {
           if (g.id !== id) return g;
           const revertedRow = { ...g, current_value: prevCurrentValue };
@@ -540,6 +661,10 @@ export default function Goals() {
           return { ...revertedRow, status: recomputedStatus };
         })
       );
+      if (opOwnerId) {
+        saveCachedData(opOwnerId, 'goals', rolledBackGoals);
+        seedSharedCacheEntry('/api/goals', rolledBackGoals, { userId: opOwnerId, accessToken: session.access_token });
+      }
     };
 
     try {
@@ -557,7 +682,7 @@ export default function Goals() {
       });
       if (res.ok) {
         const savedGoal = await res.json().catch(() => null);
-        if (goalOpSeqRef.current[id] !== nextOpId) {
+        if (goalOpSeqRef.current[id] !== nextOpId || ownerIdRef.current !== opOwnerId) {
           return;
         }
         const appliedValue = savedGoal?.current_value !== undefined && savedGoal?.current_value !== null
@@ -571,6 +696,7 @@ export default function Goals() {
           })
         );
         goalsMutationSeqRef.current += 1;
+        bumpRowEpoch(goalRowEpochRef.current, id);
         invalidateSharedCache('/api/goals');
         if (isCompleted && targetGoal?.status !== 'Completed') {
           fireMilestone();
@@ -582,9 +708,9 @@ export default function Goals() {
             detail: { targetType: 'goal', entityId: id, source: 'goals' }
           }));
         }
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', mergedGoals);
-          seedSharedCacheEntry('/api/goals', mergedGoals, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'goals', mergedGoals);
+          seedSharedCacheEntry('/api/goals', mergedGoals, { userId: opOwnerId, accessToken: session.access_token });
         }
       } else {
         rollbackProgressRow();
@@ -603,15 +729,15 @@ export default function Goals() {
 
       let queuedId = null;
       const updatedGoals = goalsRef.current;
-      if (user?.id) {
-        queuedId = await enqueueOfflineAction(user.id, 'UPDATE_GOAL', {
+      if (opOwnerId && ownerIdRef.current === opOwnerId) {
+        queuedId = await enqueueOfflineAction(opOwnerId, 'UPDATE_GOAL', {
           id,
           goal_name: targetGoal?.goal_name,
           current_value: Number(newValue),
           status: newStatus,
         });
         if (queuedId) {
-          await saveCachedData(user.id, 'goals', updatedGoals);
+          await saveCachedData(opOwnerId, 'goals', updatedGoals);
         }
       }
 
@@ -626,6 +752,8 @@ export default function Goals() {
         rollbackProgressRow();
         setToast({ message: 'Could not save offline changes.', type: 'error' });
       }
+    } finally {
+      decrementPendingRow(pendingGoalIdsRef.current, id);
     }
   };
 
@@ -644,11 +772,20 @@ export default function Goals() {
     const newStatus = undo ? 'In Progress' : 'Completed';
     const hasQuantityTarget = !undo && targetGoal.target_value !== null && targetGoal.target_value !== undefined && Number(targetGoal.target_value) > 0;
     const optimisticCurrentValue = hasQuantityTarget ? targetGoal.target_value : targetGoal.current_value;
+    const opOwnerId = user?.id || null;
     const goalMilestoneIds = milestonesRef.current.filter((m) => m.goal_id === id && !m.completed).map((m) => m.id);
     const newlyCompletedMsSet = new Set(goalMilestoneIds);
 
     goalsMutationSeqRef.current += 1;
     if (!undo) milestonesMutationSeqRef.current += 1;
+    incrementPendingRow(pendingGoalIdsRef.current, id);
+    bumpRowEpoch(goalRowEpochRef.current, id);
+    if (!undo) {
+      for (const msId of goalMilestoneIds) {
+        incrementPendingRow(pendingMilestoneIdsRef.current, msId);
+        bumpRowEpoch(milestoneRowEpochRef.current, msId);
+      }
+    }
     invalidateSharedCache('/api/goals');
     if (!undo) invalidateSharedCache('/api/milestones');
 
@@ -661,14 +798,23 @@ export default function Goals() {
     }
 
     const rollbackOptimistic = () => {
-      applyGoalsUpdate((prev) =>
+      if (ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(goalRowEpochRef.current, id);
+      goalsMutationSeqRef.current += 1;
+      const revertedGoals = applyGoalsUpdate((prev) =>
         prev.map((g) => (g.id === id ? { ...g, status: targetGoal.status, current_value: targetGoal.current_value } : g))
       );
       if (!undo) {
-        applyMilestonesUpdate((prev) =>
+        milestonesMutationSeqRef.current += 1;
+        for (const msId of newlyCompletedMsSet) {
+          bumpRowEpoch(milestoneRowEpochRef.current, msId);
+        }
+        const revertedMs = applyMilestonesUpdate((prev) =>
           prev.map((m) => (m.goal_id === id && newlyCompletedMsSet.has(m.id) ? { ...m, completed: false } : m))
         );
+        if (opOwnerId) saveCachedData(opOwnerId, 'milestones', revertedMs);
       }
+      if (opOwnerId) saveCachedData(opOwnerId, 'goals', revertedGoals);
     };
 
     try {
@@ -685,6 +831,7 @@ export default function Goals() {
       });
       if (res.ok) {
         const updatedGoal = await res.json().catch(() => null);
+        if (ownerIdRef.current !== opOwnerId) return;
         const syncedGoals = applyGoalsUpdate((prev) =>
           prev.map((g) =>
             g.id === id
@@ -699,7 +846,13 @@ export default function Goals() {
           )
         );
         goalsMutationSeqRef.current += 1;
-        if (!undo) milestonesMutationSeqRef.current += 1;
+        bumpRowEpoch(goalRowEpochRef.current, id);
+        if (!undo) {
+          milestonesMutationSeqRef.current += 1;
+          for (const msId of goalMilestoneIds) {
+            bumpRowEpoch(milestoneRowEpochRef.current, msId);
+          }
+        }
         invalidateSharedCache('/api/goals');
         if (!undo) invalidateSharedCache('/api/milestones');
 
@@ -720,12 +873,12 @@ export default function Goals() {
           }));
         }
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', syncedGoals);
-          seedSharedCacheEntry('/api/goals', syncedGoals, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'goals', syncedGoals);
+          seedSharedCacheEntry('/api/goals', syncedGoals, { userId: opOwnerId, accessToken: session.access_token });
           if (!undo) {
-            saveCachedData(user.id, 'milestones', milestonesRef.current);
-            seedSharedCacheEntry('/api/milestones', milestonesRef.current, { userId: user.id, accessToken: session.access_token });
+            saveCachedData(opOwnerId, 'milestones', milestonesRef.current);
+            seedSharedCacheEntry('/api/milestones', milestonesRef.current, { userId: opOwnerId, accessToken: session.access_token });
           }
         }
       } else {
@@ -744,14 +897,14 @@ export default function Goals() {
       }
 
       let queuedId = null;
-      if (user?.id) {
-        queuedId = await enqueueOfflineAction(user.id, 'UPDATE_GOAL', {
+      if (opOwnerId && ownerIdRef.current === opOwnerId) {
+        queuedId = await enqueueOfflineAction(opOwnerId, 'UPDATE_GOAL', {
           id,
           goal_name: targetGoal.goal_name,
           status: newStatus,
         });
         if (queuedId) {
-          await updateCachedGoalDone(user.id, id, newStatus);
+          await updateCachedGoalDone(opOwnerId, id, newStatus);
         }
       }
 
@@ -771,6 +924,13 @@ export default function Goals() {
         rollbackOptimistic();
         setToast({ message: 'Could not save offline changes.', type: 'error' });
       }
+    } finally {
+      decrementPendingRow(pendingGoalIdsRef.current, id);
+      if (!undo) {
+        for (const msId of goalMilestoneIds) {
+          decrementPendingRow(pendingMilestoneIdsRef.current, msId);
+        }
+      }
     }
   };
 
@@ -783,17 +943,26 @@ export default function Goals() {
       ? computeGoalProgress({ ...targetGoal, status: 'In Progress' }, nextGoalMilestones).status
       : 'In Progress';
     const newStatus = isHold ? resumedStatus : 'On Hold';
+    const opOwnerId = user?.id || null;
     const nextOpId = (goalOpSeqRef.current[id] || 0) + 1;
     goalOpSeqRef.current[id] = nextOpId;
     goalsMutationSeqRef.current += 1;
+    incrementPendingRow(pendingGoalIdsRef.current, id);
+    bumpRowEpoch(goalRowEpochRef.current, id);
     invalidateSharedCache('/api/goals');
 
     const prevStatus = targetGoal.status;
     applyGoalsUpdate((prev) => prev.map((g) => (g.id === id ? { ...g, status: newStatus } : g)));
 
     const rollbackHoldRow = () => {
-      if (goalOpSeqRef.current[id] !== nextOpId) return;
-      applyGoalsUpdate((prev) => prev.map((g) => (g.id === id ? { ...g, status: prevStatus } : g)));
+      if (goalOpSeqRef.current[id] !== nextOpId || ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(goalRowEpochRef.current, id);
+      goalsMutationSeqRef.current += 1;
+      const rolledBack = applyGoalsUpdate((prev) => prev.map((g) => (g.id === id ? { ...g, status: prevStatus } : g)));
+      if (opOwnerId) {
+        saveCachedData(opOwnerId, 'goals', rolledBack);
+        seedSharedCacheEntry('/api/goals', rolledBack, { userId: opOwnerId, accessToken: session.access_token });
+      }
     };
 
     try {
@@ -810,15 +979,16 @@ export default function Goals() {
       });
       if (res.ok) {
         const updatedGoal = await res.json().catch(() => null);
-        if (goalOpSeqRef.current[id] !== nextOpId) return;
+        if (goalOpSeqRef.current[id] !== nextOpId || ownerIdRef.current !== opOwnerId) return;
         const mergedGoals = applyGoalsUpdate((prev) =>
           prev.map((g) => (g.id === id ? { ...g, ...(updatedGoal || {}), status: updatedGoal?.status || newStatus } : g))
         );
         goalsMutationSeqRef.current += 1;
+        bumpRowEpoch(goalRowEpochRef.current, id);
         invalidateSharedCache('/api/goals');
-        if (user?.id) {
-          saveCachedData(user.id, 'goals', mergedGoals);
-          seedSharedCacheEntry('/api/goals', mergedGoals, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'goals', mergedGoals);
+          seedSharedCacheEntry('/api/goals', mergedGoals, { userId: opOwnerId, accessToken: session.access_token });
         }
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({
@@ -833,6 +1003,8 @@ export default function Goals() {
     } catch {
       rollbackHoldRow();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
+    } finally {
+      decrementPendingRow(pendingGoalIdsRef.current, id);
     }
   };
 
@@ -852,8 +1024,11 @@ export default function Goals() {
       return false;
     }
 
+    const opOwnerId = user?.id || null;
     milestonesMutationSeqRef.current += 1;
     goalsMutationSeqRef.current += 1;
+    incrementPendingRow(pendingGoalIdsRef.current, goal_id);
+    bumpRowEpoch(goalRowEpochRef.current, goal_id);
     invalidateSharedCache('/api/milestones');
     invalidateSharedCache('/api/goals');
 
@@ -868,6 +1043,10 @@ export default function Goals() {
       tempMsId = tempId;
       return nextList;
     });
+    if (tempMsId) {
+      incrementPendingRow(pendingMilestoneIdsRef.current, tempMsId);
+      bumpRowEpoch(milestoneRowEpochRef.current, tempMsId);
+    }
 
     try {
       const res = await fetch('/api/milestones', {
@@ -881,23 +1060,26 @@ export default function Goals() {
       });
       if (res.ok) {
         const savedMs = await res.json().catch(() => ({}));
+        if (ownerIdRef.current !== opOwnerId) return false;
         const updatedMs = applyMilestonesUpdate((current) => reconcileSavedItem(current, tempMsId, savedMs));
         milestonesMutationSeqRef.current += 1;
+        if (savedMs?.id) bumpRowEpoch(milestoneRowEpochRef.current, savedMs.id);
         invalidateSharedCache('/api/milestones');
         if (savedMs?.goal_status) {
           const updatedGoals = applyGoalsUpdate((current) =>
             current.map((g) => (g.id === goal_id ? { ...g, status: savedMs.goal_status } : g))
           );
           goalsMutationSeqRef.current += 1;
+          bumpRowEpoch(goalRowEpochRef.current, goal_id);
           invalidateSharedCache('/api/goals');
-          if (user?.id) {
-            saveCachedData(user.id, 'goals', updatedGoals);
-            seedSharedCacheEntry('/api/goals', updatedGoals, { userId: user.id, accessToken: session.access_token });
+          if (opOwnerId && ownerIdRef.current === opOwnerId) {
+            saveCachedData(opOwnerId, 'goals', updatedGoals);
+            seedSharedCacheEntry('/api/goals', updatedGoals, { userId: opOwnerId, accessToken: session.access_token });
           }
         }
-        if (user?.id) {
-          saveCachedData(user.id, 'milestones', updatedMs);
-          seedSharedCacheEntry('/api/milestones', updatedMs, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'milestones', updatedMs);
+          seedSharedCacheEntry('/api/milestones', updatedMs, { userId: opOwnerId, accessToken: session.access_token });
         }
         return true;
       } else {
@@ -923,6 +1105,12 @@ export default function Goals() {
       applyMilestonesUpdate((current) => rollbackOptimisticTempItem(current, tempMsId));
       setToast({ message: 'Network error — check your connection.', type: 'error' });
       return false;
+    } finally {
+      decrementPendingRow(pendingGoalIdsRef.current, goal_id);
+      if (tempMsId) {
+        decrementPendingRow(pendingMilestoneIdsRef.current, tempMsId);
+        bumpRowEpoch(milestoneRowEpochRef.current, tempMsId);
+      }
     }
   };
 
@@ -936,6 +1124,7 @@ export default function Goals() {
       return;
     }
 
+    const opOwnerId = user?.id || null;
     const existingMs = milestonesRef.current.find((m) => m.id === id);
     const previousCompleted = existingMs ? Boolean(existingMs.completed) : !completed;
     const originalGoal = goalsRef.current.find((g) => g.id === goal_id);
@@ -945,6 +1134,10 @@ export default function Goals() {
     milestoneOpSeqRef.current[id] = nextMsOpId;
     milestonesMutationSeqRef.current += 1;
     goalsMutationSeqRef.current += 1;
+    incrementPendingRow(pendingMilestoneIdsRef.current, id);
+    incrementPendingRow(pendingGoalIdsRef.current, goal_id);
+    bumpRowEpoch(milestoneRowEpochRef.current, id);
+    bumpRowEpoch(goalRowEpochRef.current, goal_id);
     invalidateSharedCache('/api/milestones');
     invalidateSharedCache('/api/goals');
 
@@ -966,13 +1159,18 @@ export default function Goals() {
     }
 
     const rollbackMilestone = () => {
-      if (milestoneOpSeqRef.current[id] !== nextMsOpId) return;
+      if (milestoneOpSeqRef.current[id] !== nextMsOpId || ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(milestoneRowEpochRef.current, id);
+      bumpRowEpoch(goalRowEpochRef.current, goal_id);
+      milestonesMutationSeqRef.current += 1;
+      goalsMutationSeqRef.current += 1;
       const revertedMilestones = applyMilestonesUpdate((prev) =>
         prev.map((m) => (m.id === id ? { ...m, completed: previousCompleted } : m))
       );
+      let revertedGoals = goalsRef.current;
       if (originalGoal) {
         const msForGoal = revertedMilestones.filter((m) => m.goal_id === goal_id);
-        applyGoalsUpdate((prev) =>
+        revertedGoals = applyGoalsUpdate((prev) =>
           prev.map((g) => {
             if (g.id !== goal_id || g.status === 'On Hold') return g;
             const recomputed = msForGoal.length > 0
@@ -981,6 +1179,12 @@ export default function Goals() {
             return { ...g, status: recomputed };
           })
         );
+      }
+      if (opOwnerId) {
+        saveCachedData(opOwnerId, 'milestones', revertedMilestones);
+        saveCachedData(opOwnerId, 'goals', revertedGoals);
+        seedSharedCacheEntry('/api/milestones', revertedMilestones, { userId: opOwnerId, accessToken: session.access_token });
+        seedSharedCacheEntry('/api/goals', revertedGoals, { userId: opOwnerId, accessToken: session.access_token });
       }
     };
 
@@ -992,7 +1196,7 @@ export default function Goals() {
       });
       if (res.ok) {
         const resJson = await res.json().catch(() => ({}));
-        if (milestoneOpSeqRef.current[id] !== nextMsOpId) {
+        if (milestoneOpSeqRef.current[id] !== nextMsOpId || ownerIdRef.current !== opOwnerId) {
           return;
         }
         const mergedMilestones = applyMilestonesUpdate((prev) =>
@@ -1011,6 +1215,8 @@ export default function Goals() {
 
         milestonesMutationSeqRef.current += 1;
         goalsMutationSeqRef.current += 1;
+        bumpRowEpoch(milestoneRowEpochRef.current, id);
+        bumpRowEpoch(goalRowEpochRef.current, goal_id);
         invalidateSharedCache('/api/milestones');
         invalidateSharedCache('/api/goals');
 
@@ -1018,11 +1224,11 @@ export default function Goals() {
           fireMilestone();
           setToast({ message: 'Goal completed! 🎉 All milestones done.', type: 'success' });
         }
-        if (user?.id) {
-          saveCachedData(user.id, 'milestones', mergedMilestones);
-          saveCachedData(user.id, 'goals', syncedGoals);
-          seedSharedCacheEntry('/api/milestones', mergedMilestones, { userId: user.id, accessToken: session.access_token });
-          seedSharedCacheEntry('/api/goals', syncedGoals, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'milestones', mergedMilestones);
+          saveCachedData(opOwnerId, 'goals', syncedGoals);
+          seedSharedCacheEntry('/api/milestones', mergedMilestones, { userId: opOwnerId, accessToken: session.access_token });
+          seedSharedCacheEntry('/api/goals', syncedGoals, { userId: opOwnerId, accessToken: session.access_token });
         }
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         if (completed) {
@@ -1048,14 +1254,14 @@ export default function Goals() {
       }
 
       let queuedId = null;
-      if (user?.id) {
-        queuedId = await enqueueOfflineAction(user.id, 'UPDATE_MILESTONE', {
+      if (opOwnerId && ownerIdRef.current === opOwnerId) {
+        queuedId = await enqueueOfflineAction(opOwnerId, 'UPDATE_MILESTONE', {
           id,
           goal_id,
           completed: Boolean(completed),
         });
         if (queuedId) {
-          await updateCachedMilestoneDone(user.id, id, completed, goal_id);
+          await updateCachedMilestoneDone(opOwnerId, id, completed, goal_id);
         }
       }
       if (queuedId) {
@@ -1074,6 +1280,9 @@ export default function Goals() {
         rollbackMilestone();
         setToast({ message: 'Could not save offline changes.', type: 'error' });
       }
+    } finally {
+      decrementPendingRow(pendingMilestoneIdsRef.current, id);
+      decrementPendingRow(pendingGoalIdsRef.current, goal_id);
     }
   };
 
@@ -1087,8 +1296,17 @@ export default function Goals() {
       return;
     }
 
+    const opOwnerId = user?.id || null;
     const deletedMilestone = milestonesRef.current.find((m) => m.id === id);
+    const parentGoalId = deletedMilestone?.goal_id || null;
     milestonesMutationSeqRef.current += 1;
+    goalsMutationSeqRef.current += 1;
+    incrementPendingRow(pendingMilestoneIdsRef.current, id);
+    bumpRowEpoch(milestoneRowEpochRef.current, id);
+    if (parentGoalId) {
+      incrementPendingRow(pendingGoalIdsRef.current, parentGoalId);
+      bumpRowEpoch(goalRowEpochRef.current, parentGoalId);
+    }
     invalidateSharedCache('/api/milestones');
     applyMilestonesUpdate((prev) => prev.filter((m) => m.id !== id));
 
@@ -1096,10 +1314,13 @@ export default function Goals() {
     await cancelRemindersForEntity({ targetType: 'milestone', entityId: id, session });
 
     const restoreMilestone = () => {
+      if (ownerIdRef.current !== opOwnerId) return;
+      bumpRowEpoch(milestoneRowEpochRef.current, id);
       applyMilestonesUpdate((current) => (deletedMilestone && !current.some((m) => m.id === id) ? [...current, deletedMilestone] : current));
       window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
     };
 
+    let deleteMsOk = false;
     try {
       const res = await fetch('/api/milestones', {
         method: 'DELETE',
@@ -1107,26 +1328,27 @@ export default function Goals() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
+        deleteMsOk = true;
         milestonesMutationSeqRef.current += 1;
+        bumpRowEpoch(milestoneRowEpochRef.current, id);
         invalidateSharedCache('/api/milestones');
-        if (user?.id) {
-          saveCachedData(user.id, 'milestones', milestonesRef.current);
-          seedSharedCacheEntry('/api/milestones', milestonesRef.current, { userId: user.id, accessToken: session.access_token });
+        if (opOwnerId && ownerIdRef.current === opOwnerId) {
+          saveCachedData(opOwnerId, 'milestones', milestonesRef.current);
+          seedSharedCacheEntry('/api/milestones', milestonesRef.current, { userId: opOwnerId, accessToken: session.access_token });
         }
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'goals' } }));
         setToast({ message: 'Milestone deleted', type: 'success' });
-        fetchGoals({ force: true });
       } else {
         restoreMilestone();
         const e = await res.json().catch(() => ({}));
         setToast({ message: e.error || 'Failed to delete milestone.', type: 'error' });
       }
     } catch {
-      if (isNative && user?.id) {
-        const queuedId = await enqueueOfflineAction(user.id, 'DELETE_MILESTONE', { id });
+      if (isNative && opOwnerId && ownerIdRef.current === opOwnerId) {
+        const queuedId = await enqueueOfflineAction(opOwnerId, 'DELETE_MILESTONE', { id });
         if (queuedId) {
-          await saveCachedData(user.id, 'milestones', milestonesRef.current);
+          await saveCachedData(opOwnerId, 'milestones', milestonesRef.current);
           window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
           setToast({ message: 'Milestone deleted offline. Will sync when reconnected.', type: 'info' });
           return;
@@ -1134,6 +1356,16 @@ export default function Goals() {
       }
       restoreMilestone();
       setToast({ message: 'Network error — check your connection.', type: 'error' });
+    } finally {
+      decrementPendingRow(pendingMilestoneIdsRef.current, id);
+      bumpRowEpoch(milestoneRowEpochRef.current, id);
+      if (parentGoalId) {
+        decrementPendingRow(pendingGoalIdsRef.current, parentGoalId);
+        bumpRowEpoch(goalRowEpochRef.current, parentGoalId);
+      }
+      if (deleteMsOk) {
+        fetchGoals({ force: true });
+      }
     }
   };
 
