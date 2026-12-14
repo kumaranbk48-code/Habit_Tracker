@@ -268,10 +268,18 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_caller_role TEXT := COALESCE(NULLIF(NULLIF(current_setting('role', true), ''), 'none'), session_user);
+  v_jwt_role TEXT := NULLIF(current_setting('request.jwt.claim.role', true), '');
   v_existing public.goals%ROWTYPE;
   v_updated public.goals%ROWTYPE;
   v_cascaded UUID[] := ARRAY[]::UUID[];
 BEGIN
+  IF v_caller_role IS DISTINCT FROM 'service_role'
+     OR (v_jwt_role IS NOT NULL AND v_jwt_role IS DISTINCT FROM 'service_role') THEN
+    RAISE EXCEPTION 'Permission denied: public.complete_goal_atomic requires service_role'
+      USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_existing
   FROM public.goals
   WHERE id = p_goal_id AND user_id = p_user_id
@@ -321,6 +329,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.complete_goal_atomic(UUID, UUID, BOOLEAN, TEXT, DATE, TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, TEXT, DATE, BOOLEAN) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_goal_atomic(UUID, UUID, BOOLEAN, TEXT, DATE, TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, TEXT, DATE, BOOLEAN) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.delete_account_data_atomic(
   p_user_id UUID,
   p_request_id TEXT DEFAULT NULL
@@ -330,7 +341,16 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_caller_role TEXT := COALESCE(NULLIF(NULLIF(current_setting('role', true), ''), 'none'), session_user);
+  v_jwt_role TEXT := NULLIF(current_setting('request.jwt.claim.role', true), '');
 BEGIN
+  IF v_caller_role IS DISTINCT FROM 'service_role'
+     OR (v_jwt_role IS NOT NULL AND v_jwt_role IS DISTINCT FROM 'service_role') THEN
+    RAISE EXCEPTION 'Permission denied: public.delete_account_data_atomic requires service_role'
+      USING ERRCODE = '42501';
+  END IF;
+
   INSERT INTO public.account_deletion_requests(user_id, status, request_id, last_error, requested_at, updated_at)
   VALUES (p_user_id, 'deleting', p_request_id, NULL, now(), now())
   ON CONFLICT (user_id) DO UPDATE
@@ -369,6 +389,9 @@ BEGIN
   RETURN jsonb_build_object('status', 'pending_auth_delete');
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.delete_account_data_atomic(UUID, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_account_data_atomic(UUID, TEXT) TO service_role;
 
 -- 7. Record applied migration version
 INSERT INTO public.schema_migrations (version, description)

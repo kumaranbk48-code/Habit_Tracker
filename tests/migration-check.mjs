@@ -51,8 +51,53 @@ async function createPgliteWithAuthStub() {
     CREATE TABLE IF NOT EXISTS auth.users(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
     CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
       AS $$ SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        CREATE ROLE anon NOLOGIN NOINHERIT;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        CREATE ROLE authenticated NOLOGIN NOINHERIT;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        CREATE ROLE service_role NOLOGIN BYPASSRLS;
+      END IF;
+    END $$;
+    GRANT USAGE ON SCHEMA public, auth TO anon, authenticated, service_role;
   `);
   return db;
+}
+
+async function runInRoleTx(db, role, sqlOrFn, { jwtSub = null, commit = false, preSql = null } = {}) {
+  await db.exec('BEGIN');
+  try {
+    if (preSql) await db.exec(preSql);
+    if (role) await db.exec(`SET LOCAL ROLE ${role}`);
+    if (jwtSub) {
+      await db.exec(`SELECT set_config('request.jwt.claim.sub', '${jwtSub}', true)`);
+    }
+    const res = typeof sqlOrFn === 'function' ? await sqlOrFn(db) : await db.query(sqlOrFn);
+    if (commit) await db.exec('COMMIT');
+    else await db.exec('ROLLBACK');
+    return res;
+  } catch (err) {
+    try { await db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}
+
+async function expectRoleDenied(db, role, label, sql, options = {}) {
+  const { expectedPattern = /permission denied for function/i, ...txOpts } = options;
+  try {
+    await runInRoleTx(db, role, sql, txOpts);
+    return { ok: false, reason: `${label}: expected permission denial but query succeeded` };
+  } catch (err) {
+    const msg = String(err?.message || '');
+    const isPermErr = err?.code === '42501' && expectedPattern.test(msg);
+    return isPermErr
+      ? { ok: true }
+      : { ok: false, reason: `${label}: expected 42501 matching ${expectedPattern}, got ${err?.code || ''} ${msg}` };
+  }
 }
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
@@ -202,9 +247,49 @@ if (!triggerBlockedXssUrl) {
   console.log('FAIL URL trigger allowed javascript: URL');
 }
 
-const rpcRes = (await upgradeDb.query(
-  `SELECT public.complete_goal_atomic('${USER_A}'::uuid, '${GOAL_A}'::uuid, true, NULL, NULL, 'Completed', NULL, NULL, 100) AS out`
-)).rows[0]?.out;
+const COMPLETE_GOAL_SQL = `SELECT public.complete_goal_atomic('${USER_A}'::uuid, '${GOAL_A}'::uuid, true, NULL, NULL, 'Completed', NULL, NULL, 100) AS out`;
+const DELETE_ACCOUNT_SQL = `SELECT public.delete_account_data_atomic('${USER_A}'::uuid, 'req-mig-del-1') AS out`;
+
+// Refuse anon, authenticated, non-service_role postgres, and post-GRANT guard bypass on both fresh and upgraded DBs
+for (const [dbLabel, targetDb] of [['freshDb', freshDb], ['upgradeDb', upgradeDb]]) {
+  const checks = [
+    [null, `${dbLabel} postgres complete_goal_atomic`, COMPLETE_GOAL_SQL, { expectedPattern: /requires service_role/i }],
+    [null, `${dbLabel} postgres delete_account_data_atomic`, DELETE_ACCOUNT_SQL, { expectedPattern: /requires service_role/i }],
+    ['anon', `${dbLabel} anon complete_goal_atomic`, COMPLETE_GOAL_SQL, { expectedPattern: /permission denied for function/i }],
+    ['anon', `${dbLabel} anon delete_account_data_atomic`, DELETE_ACCOUNT_SQL, { expectedPattern: /permission denied for function/i }],
+    ['authenticated', `${dbLabel} authenticated complete_goal_atomic`, COMPLETE_GOAL_SQL, { jwtSub: USER_B, expectedPattern: /permission denied for function/i }],
+    ['authenticated', `${dbLabel} authenticated delete_account_data_atomic`, DELETE_ACCOUNT_SQL, { jwtSub: USER_B, expectedPattern: /permission denied for function/i }],
+    [
+      'authenticated',
+      `${dbLabel} authenticated inner-guard complete_goal_atomic`,
+      COMPLETE_GOAL_SQL,
+      {
+        jwtSub: USER_B,
+        expectedPattern: /requires service_role/i,
+        preSql: 'GRANT EXECUTE ON FUNCTION public.complete_goal_atomic(UUID, UUID, BOOLEAN, TEXT, DATE, TEXT, TEXT, NUMERIC, NUMERIC, NUMERIC, TEXT, DATE, BOOLEAN) TO authenticated;',
+      },
+    ],
+    [
+      'authenticated',
+      `${dbLabel} authenticated inner-guard delete_account_data_atomic`,
+      DELETE_ACCOUNT_SQL,
+      {
+        jwtSub: USER_B,
+        expectedPattern: /requires service_role/i,
+        preSql: 'GRANT EXECUTE ON FUNCTION public.delete_account_data_atomic(UUID, TEXT) TO authenticated;',
+      },
+    ],
+  ];
+  for (const [role, label, sql, opts] of checks) {
+    const checkRes = await expectRoleDenied(targetDb, role, label, sql, opts);
+    if (!checkRes.ok) {
+      failed = true;
+      console.log('FAIL', checkRes.reason);
+    }
+  }
+}
+
+const rpcRes = (await runInRoleTx(upgradeDb, 'service_role', COMPLETE_GOAL_SQL, { commit: true })).rows[0]?.out;
 if (rpcRes?.goal?.status !== 'Completed' || Number(rpcRes?.goal?.current_value) !== 100 || rpcRes?.cascaded_milestone_ids?.[0] !== MS_A1) {
   failed = true;
   console.log('FAIL complete_goal_atomic unexpected output:', rpcRes);
@@ -243,7 +328,43 @@ if (crossTenantHabits !== 0 || crossTenantNotes !== 0 || crossJobRuns !== 0 || !
   failed = true;
   console.log('FAIL two-tenant RLS check:', { crossTenantHabits, crossTenantNotes, crossJobRuns, rlsBlockedWrite });
 } else {
-  console.log('OK    two-tenant RLS isolation, composite FKs, safe URL trigger & atomic RPC verified');
+  console.log('OK    two-tenant RLS isolation, composite FKs, safe URL trigger & atomic RPCs verified');
+}
+
+// ── 5. service_role delete_account_data_atomic check ────────────────────────
+const delRes = (await runInRoleTx(upgradeDb, 'service_role', DELETE_ACCOUNT_SQL, { commit: true })).rows[0]?.out;
+const delReqRow = (await upgradeDb.query(
+  `SELECT status, request_id FROM public.account_deletion_requests WHERE user_id = '${USER_A}'`
+)).rows[0];
+const userARemaining = (await upgradeDb.query(`
+  SELECT
+    (SELECT count(*) FROM public.habits WHERE user_id = '${USER_A}') AS habits,
+    (SELECT count(*) FROM public.goals WHERE user_id = '${USER_A}') AS goals,
+    (SELECT count(*) FROM public.goal_milestones WHERE user_id = '${USER_A}') AS milestones,
+    (SELECT count(*) FROM public.learning_journeys WHERE user_id = '${USER_A}') AS journeys,
+    (SELECT count(*) FROM public.learning_topics WHERE user_id = '${USER_A}') AS topics,
+    (SELECT count(*) FROM public.profiles WHERE id = '${USER_A}') AS profiles
+`)).rows[0];
+const userBRemaining = (await upgradeDb.query(`
+  SELECT
+    (SELECT count(*) FROM public.learning_journeys WHERE user_id = '${USER_B}') AS journeys,
+    (SELECT count(*) FROM public.learning_topics WHERE user_id = '${USER_B}') AS topics,
+    (SELECT count(*) FROM public.profiles WHERE id = '${USER_B}') AS profiles
+`)).rows[0];
+
+if (
+  delRes?.status !== 'pending_auth_delete' ||
+  delReqRow?.status !== 'pending_auth_delete' ||
+  delReqRow?.request_id !== 'req-mig-del-1' ||
+  Object.values(userARemaining).some((c) => Number(c) !== 0) ||
+  Number(userBRemaining?.journeys) !== 1 ||
+  Number(userBRemaining?.topics) !== 1 ||
+  Number(userBRemaining?.profiles) !== 1
+) {
+  failed = true;
+  console.log('FAIL service_role delete_account_data_atomic check:', { delRes, delReqRow, userARemaining, userBRemaining });
+} else {
+  console.log('OK    anon/authenticated RPC denial & service_role atomic goal + account deletion verified');
 }
 
 console.log(failed ? '\nRESULT: FAIL' : '\nRESULT: PASS');
