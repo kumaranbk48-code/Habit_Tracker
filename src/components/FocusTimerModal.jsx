@@ -6,10 +6,7 @@ import { useConfetti } from '../hooks/useConfetti';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../lib/habitEligibility';
 import { isTimerUndoStale } from '../lib/timerUndo';
-
-function isPersistedTimerHabit(habit) {
-  return Boolean(habit?.id) && !habit._optimistic && !String(habit.id).startsWith('temp_');
-}
+import { isPersistedTimerHabit, reconcileTimerHabitSelection } from '../lib/timerSelection';
 
 export default function FocusTimerModal({
   open,
@@ -32,21 +29,22 @@ export default function FocusTimerModal({
   const wasOpenRef = useRef(open);
   const { firePerfectDay, fireSmall } = useConfetti();
 
-  const selectableHabits = habits.filter(isPersistedTimerHabit);
-  const hasPendingHabits = habits.some((h) => h && !isPersistedTimerHabit(h));
+  const { selectableHabits, hasPendingHabits } = reconcileTimerHabitSelection(habits, selectedHabitId);
 
   // Reconcile selected habit against persisted habits only (never bind to temp_habit_ IDs)
   useEffect(() => {
-    const persisted = habits.filter(isPersistedTimerHabit);
-    const currentSelectionValid = Boolean(selectedHabitId) && persisted.some((h) => h.id === selectedHabitId);
+    const {
+      selectionChanged,
+      nextSelectedHabitId,
+      nextHabit,
+    } = reconcileTimerHabitSelection(habits, selectedHabitId);
 
-    if (currentSelectionValid) {
+    if (!selectionChanged) {
       return;
     }
 
-    if (persisted.length > 0) {
-      const nextHabit = persisted[0];
-      setSelectedHabitId(nextHabit.id);
+    if (nextHabit) {
+      setSelectedHabitId(nextSelectedHabitId);
       if (!isRunning) {
         const dur = nextHabit.timer_duration || 25;
         setDurationMinutes(dur);
@@ -56,9 +54,7 @@ export default function FocusTimerModal({
       return;
     }
 
-    if (selectedHabitId !== '') {
-      setSelectedHabitId('');
-    }
+    setSelectedHabitId('');
     setAutoCompleteBanner((prev) => (prev && prev.type !== 'conflict' ? null : prev));
   }, [habits, selectedHabitId, isRunning]);
 

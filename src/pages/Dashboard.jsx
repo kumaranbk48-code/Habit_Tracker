@@ -1601,7 +1601,9 @@ export default function Dashboard() {
                 <div className="text-[11px] text-slate-400 group-hover:text-slate-300 transition-colors">Current Streak</div>
                 <div className="text-xl font-extrabold text-white mt-1 flex items-center gap-1.5">
                   <span>{stats?.currentStreak || 0}</span>
-                  <span className="text-xs text-amber-400 font-normal">day 🔥</span>
+                  <span className="text-xs text-amber-400 font-normal">
+                    {(stats?.currentStreak || 0) === 1 ? 'day' : 'days'} 🔥
+                  </span>
                   {statsRefreshing && stats && (
                     <Loader2 size={12} className="animate-spin text-amber-300/80" aria-label="Updating streak" />
                   )}

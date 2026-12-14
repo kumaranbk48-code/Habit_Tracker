@@ -158,6 +158,10 @@ test('Item 10: Heading, goal unit placement (with currency preservation), and si
 
   const dashSrc = fs.readFileSync(path.join(ROOT, 'src/pages/Dashboard.jsx'), 'utf8');
   assert.ok(dashSrc.includes('Discipline builds<br />'), 'Dashboard heading must say "Discipline builds freedom tomorrow."');
+  assert.ok(
+    dashSrc.includes("(stats?.currentStreak || 0) === 1 ? 'day' : 'days'"),
+    'Dashboard current streak card must singularize 1 day vs 0/2 days'
+  );
 
   const reportsSrc = fs.readFileSync(path.join(ROOT, 'src/pages/Reports.jsx'), 'utf8');
   assert.ok(reportsSrc.includes("=== 1 ? 'day' : 'days'"), 'Reports summary count handles singular/plural day');

@@ -5,19 +5,23 @@ import path from 'node:path';
 import { fetchSharedJson, invalidateSharedCache, clearSharedDataStore, seedSharedCacheEntry } from '../src/lib/sharedDataStore.js';
 import { computeGoalProgress } from '../src/lib/completionProgress.js';
 import { createTimerCompletionSnapshot, isTimerUndoStale } from '../src/lib/timerUndo.js';
+import { isPersistedTimerHabit, reconcileTimerHabitSelection } from '../src/lib/timerSelection.js';
+import { createOptimisticTempItem, reconcileSavedItem, rollbackOptimisticTempItem } from '../src/lib/optimisticCrud.js';
+import { resolveFetchApplicationMask, mergeUpdatedGoalRow } from '../src/lib/goalsRaceUtils.js';
 
 const ROOT = process.cwd();
 
 test('Item 1: FocusTimerModal filters optimistic/temp habits, reconciles disappeared IDs, and never renders Not due today ()', () => {
   const modalSrc = fs.readFileSync(path.join(ROOT, 'src/components/FocusTimerModal.jsx'), 'utf8');
+  const selSrc = fs.readFileSync(path.join(ROOT, 'src/lib/timerSelection.js'), 'utf8');
 
-  assert.match(modalSrc, /isPersistedTimerHabit/);
+  assert.match(modalSrc, /isPersistedTimerHabit|reconcileTimerHabitSelection/);
   assert.ok(
-    modalSrc.includes("startsWith('temp_')") && modalSrc.includes('_optimistic'),
-    'FocusTimerModal must exclude optimistic temp_habit_ entries'
+    selSrc.includes("startsWith('temp_')") && selSrc.includes('_optimistic'),
+    'FocusTimerModal selection helper must exclude optimistic temp_habit_ entries'
   );
   assert.ok(
-    modalSrc.includes('currentSelectionValid') && modalSrc.includes("setSelectedHabitId('')"),
+    selSrc.includes('currentSelectionValid') && modalSrc.includes("setSelectedHabitId('')"),
     'FocusTimerModal must reconcile disappeared selections instead of checking only !selectedHabitId'
   );
   assert.equal(
@@ -33,6 +37,41 @@ test('Item 1: FocusTimerModal filters optimistic/temp habits, reconciles disappe
     modalSrc.includes('!isActiveHabitDueToday || completingHabit'),
     'FocusTimerModal must keep real off-schedule habit completions disabled'
   );
+
+  // Behavior regression: delayed POST from 0 habits -> optimistic temp_habit -> saved habit -> disappeared ID -> failed save
+  assert.equal(isPersistedTimerHabit({ id: 'temp_habit_1', _optimistic: true }), false);
+  const { nextList: optimisticList, tempId } = createOptimisticTempItem([], {
+    habit_name: 'Morning Run',
+    target_frequency: 'Daily',
+  }, 'temp_habit');
+  const pendingState = reconcileTimerHabitSelection(optimisticList, '');
+  assert.equal(pendingState.selectableHabits.length, 0);
+  assert.equal(pendingState.hasPendingHabits, true);
+  assert.equal(pendingState.nextSelectedHabitId, '');
+
+  // Create resolves -> persisted habit auto-selected
+  const persistedHabit = { id: 'hab-1', habit_name: 'Morning Run', target_frequency: 'Daily', timer_duration: 15 };
+  const resolvedList = reconcileSavedItem(optimisticList, tempId, persistedHabit);
+  const resolvedState = reconcileTimerHabitSelection(resolvedList, pendingState.nextSelectedHabitId);
+  assert.equal(resolvedState.hasPendingHabits, false);
+  assert.equal(resolvedState.nextSelectedHabitId, 'hab-1');
+  assert.equal(resolvedState.selectionChanged, true);
+
+  // User picks a 2nd habit -> preserved when list updates; reconciles when 2nd habit disappears
+  const secondHabit = { id: 'hab-2', habit_name: 'Read', target_frequency: 'Daily' };
+  const twoHabitsState = reconcileTimerHabitSelection([persistedHabit, secondHabit], 'hab-2');
+  assert.equal(twoHabitsState.nextSelectedHabitId, 'hab-2');
+  assert.equal(twoHabitsState.selectionChanged, false);
+  const afterDeleteState = reconcileTimerHabitSelection([persistedHabit], 'hab-2');
+  assert.equal(afterDeleteState.nextSelectedHabitId, 'hab-1');
+  assert.equal(afterDeleteState.selectionChanged, true);
+
+  // Failed create rollback leaves zero ghost targets
+  const rolledBack = rollbackOptimisticTempItem(optimisticList, tempId);
+  const failedState = reconcileTimerHabitSelection(rolledBack, '');
+  assert.deepEqual(failedState.selectableHabits, []);
+  assert.equal(failedState.hasPendingHabits, false);
+  assert.equal(failedState.nextSelectedHabitId, '');
 });
 
 test('Item 2: invalidateSharedCache evicts in-flight pre-mutation promises so subsequent Goals reads cannot reuse stale GETs', async () => {
@@ -92,12 +131,14 @@ test('Item 2: seedSharedCacheEntry + Goals.jsx sequence/row-merge guards protect
   });
 
   const goalsSrc = fs.readFileSync(path.join(ROOT, 'src/pages/Goals.jsx'), 'utf8');
+  const raceSrc = fs.readFileSync(path.join(ROOT, 'src/lib/goalsRaceUtils.js'), 'utf8');
   assert.ok(goalsSrc.includes('goalsMutationSeqRef'), 'Goals.jsx must track goal mutation epochs');
   assert.ok(goalsSrc.includes('milestonesMutationSeqRef'), 'Goals.jsx must track milestone mutation epochs');
   assert.ok(goalsSrc.includes('goalOpSeqRef') && goalsSrc.includes('milestoneOpSeqRef'), 'Goals.jsx must isolate rapid per-row ops');
   assert.ok(
-    goalsSrc.includes('canApplyGoals = goalsMutationSeqRef.current === startGoalsSeq') &&
-      goalsSrc.includes('canApplyMilestones = milestonesMutationSeqRef.current === startMilestonesSeq'),
+    goalsSrc.includes('resolveFetchApplicationMask') &&
+      raceSrc.includes('currentGoalsSeq === startGoalsSeq') &&
+      raceSrc.includes('currentMilestonesSeq === startMilestonesSeq'),
     'fetchGoals must reject stale pre-mutation responses and skip cache writes'
   );
   assert.ok(
@@ -107,6 +148,30 @@ test('Item 2: seedSharedCacheEntry + Goals.jsx sequence/row-merge guards protect
   assert.ok(
     goalsSrc.includes("source: 'goals'") && goalsSrc.includes("if (e?.detail?.source === 'goals') return"),
     'Goals self-emitted completion events must not trigger unforced stale refetches'
+  );
+
+  // Behavior regression: 100->70 goal at 80 with 1 milestone: Quick Log -1 -> 79 + concurrent milestone tick -> 1/1
+  const initialGoal = { id: 'g1', start_value: 100, target_value: 70, current_value: 80, status: 'In Progress' };
+  const toggledMilestone = { id: 'm1', goal_id: 'g1', completed: true };
+  const merged = mergeUpdatedGoalRow(
+    [initialGoal],
+    'g1',
+    { id: 'g1', start_value: 100, target_value: 70, current_value: 79, status: 'In Progress' },
+    79,
+    [toggledMilestone],
+    { msChangedConcurrently: true }
+  );
+  assert.equal(merged[0].current_value, 79);
+  assert.equal(merged[0].status, 'In Progress');
+
+  // Earlier GET (startGoalsSeq=0, startMilestonesSeq=0) arriving after both mutations (seq=1) must be ignored
+  assert.deepEqual(
+    resolveFetchApplicationMask({ startGoalsSeq: 0, currentGoalsSeq: 1, startMilestonesSeq: 0, currentMilestonesSeq: 1 }),
+    { canApplyGoals: false, canApplyMilestones: false }
+  );
+  assert.deepEqual(
+    resolveFetchApplicationMask({ startGoalsSeq: 1, currentGoalsSeq: 1, startMilestonesSeq: 0, currentMilestonesSeq: 1 }),
+    { canApplyGoals: true, canApplyMilestones: false }
   );
 });
 

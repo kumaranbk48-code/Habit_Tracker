@@ -28,6 +28,7 @@ import { Capacitor } from '@capacitor/core';
 import { getOnlineStatus } from '../lib/networkStatus';
 import { resolveGoalProgressUpdate, hasGoalNumericTarget } from '../lib/goalProgressUtils';
 import { computeGoalProgress, computeOverallGoalProgress } from '../lib/completionProgress';
+import { resolveFetchApplicationMask, mergeUpdatedGoalRow } from '../lib/goalsRaceUtils';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 
 function getLocalGoalsMeta(userId) {
@@ -165,8 +166,12 @@ export default function Goals() {
       });
 
       // Never let a pre-mutation GET overwrite newer local/server mutations or cache
-      const canApplyGoals = goalsMutationSeqRef.current === startGoalsSeq;
-      const canApplyMilestones = milestonesMutationSeqRef.current === startMilestonesSeq;
+      const { canApplyGoals, canApplyMilestones } = resolveFetchApplicationMask({
+        startGoalsSeq,
+        currentGoalsSeq: goalsMutationSeqRef.current,
+        startMilestonesSeq,
+        currentMilestonesSeq: milestonesMutationSeqRef.current,
+      });
 
       if (canApplyGoals) {
         goalsRef.current = enrichedGoals;
@@ -560,14 +565,9 @@ export default function Goals() {
           : Number(newValue);
         const msChangedConcurrently = milestonesMutationSeqRef.current !== msSeqAtStart;
         const mergedGoals = applyGoalsUpdate((prev) =>
-          prev.map((g) => {
-            if (g.id !== id) return g;
-            const candidate = { ...g, ...(savedGoal || {}), current_value: appliedValue };
-            const msForGoal = milestonesRef.current.filter((m) => m.goal_id === id);
-            const resolvedStatus = msChangedConcurrently && msForGoal.length > 0 && candidate.status !== 'On Hold'
-              ? computeGoalProgress(candidate, msForGoal).status
-              : (savedGoal?.status || newStatus);
-            return { ...candidate, status: resolvedStatus };
+          mergeUpdatedGoalRow(prev, id, savedGoal, appliedValue, milestonesRef.current, {
+            fallbackStatus: newStatus,
+            msChangedConcurrently,
           })
         );
         goalsMutationSeqRef.current += 1;

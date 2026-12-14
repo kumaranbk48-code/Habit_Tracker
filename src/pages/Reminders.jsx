@@ -447,7 +447,8 @@ export default function Reminders() {
 
     if (form.target_type === 'learning_journey') {
       const firstActive = getFirstActiveTargetId(journeys, isJourneyCompleted);
-      const currentValid = Boolean(form.journey_id) && journeys.some((j) => String(j.id) === String(form.journey_id));
+      const currentTarget = journeys.find((j) => String(j.id) === String(form.journey_id));
+      const currentValid = Boolean(currentTarget) && !isJourneyCompleted(currentTarget);
       if (!currentValid && firstActive && !userSelectedTargetRef.current.journey) {
         const nextJourney = journeys.find((j) => String(j.id) === String(firstActive));
         const modeState = resolveModeForReminderTarget({
@@ -470,7 +471,8 @@ export default function Reminders() {
 
     if (form.target_type === 'goal') {
       const firstActive = getFirstActiveTargetId(goals, isGoalCompleted);
-      const currentValid = Boolean(form.goal_id) && goals.some((g) => String(g.id) === String(form.goal_id));
+      const currentTarget = goals.find((g) => String(g.id) === String(form.goal_id));
+      const currentValid = Boolean(currentTarget) && !isGoalCompleted(currentTarget);
       if (!currentValid && firstActive && !userSelectedTargetRef.current.goal) {
         const nextGoal = goals.find((g) => String(g.id) === String(firstActive));
         const modeState = resolveModeForReminderTarget({
