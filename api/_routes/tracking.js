@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { isValidCalendarYMD } from './gateway-utils.js';
 import { getUserTimeZone, getDateInTimeZone } from './date-utils.js';
 import { invalidateDashboardCache } from './dashboard-cache.js';
 import { getMaxQuantityForUnit } from '../../src/lib/inputLimits.js';
@@ -19,7 +20,16 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const { habit_id, date } = req.query;
+      const { habit_id, date, fromDate, toDate } = req.query;
+      if (date !== undefined && !isValidCalendarYMD(date)) {
+        return res.status(400).json({ error: 'date must be a valid YYYY-MM-DD calendar date' });
+      }
+      if (fromDate !== undefined && !isValidCalendarYMD(fromDate)) {
+        return res.status(400).json({ error: 'fromDate must be a valid YYYY-MM-DD calendar date' });
+      }
+      if (toDate !== undefined && !isValidCalendarYMD(toDate)) {
+        return res.status(400).json({ error: 'toDate must be a valid YYYY-MM-DD calendar date' });
+      }
       const rawLimit = parseInt(req.query?.limit, 10);
       const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 1000;
       const rawPage = parseInt(req.query?.page, 10);
@@ -31,6 +41,8 @@ export default async function handler(req, res) {
       let query = supabase.from('habit_tracking').select('*', { count: 'exact' }).eq('user_id', user_id);
       if (habit_id) query = query.eq('habit_id', habit_id);
       if (date) query = query.eq('completion_date', date);
+      if (fromDate && typeof query.gte === 'function') query = query.gte('completion_date', fromDate);
+      if (toDate && typeof query.lte === 'function') query = query.lte('completion_date', toDate);
       const { data, error, count } = await query
         .order('completion_date', { ascending: false })
         .order('id', { ascending: true })

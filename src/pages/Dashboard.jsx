@@ -151,11 +151,15 @@ export default function Dashboard() {
       const accessToken = session.access_token;
       const userId = user?.id || null;
       const authHeaders = { headers: { Authorization: `Bearer ${accessToken}` } };
+      const trackingWindowEnd = formatLocalYMD(new Date());
+      const trackingStartDt = new Date();
+      trackingStartDt.setDate(trackingStartDt.getDate() - 400);
+      const trackingWindowStart = formatLocalYMD(trackingStartDt);
       const [statsRes, heatmapRes, habitsRes, trackingRes, goalsRes, milestonesRes, seasonsRes, earned] = await Promise.all([
         fetchSharedJson('/api/dashboard', { accessToken, userId, force }),
         fetch('/api/heatmap', authHeaders),
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
-        fetchAllPaginated('/api/tracking', authHeaders),
+        fetchAllPaginated(`/api/tracking?fromDate=${trackingWindowStart}&toDate=${trackingWindowEnd}`, authHeaders),
         fetchAllPaginated('/api/goals', authHeaders, fetch, 1000, { shared: true, accessToken, userId, force }),
         fetchSharedJson('/api/milestones', { accessToken, userId, force }),
         fetch('/api/seasons', authHeaders).catch(() => null),

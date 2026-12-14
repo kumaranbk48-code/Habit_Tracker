@@ -180,6 +180,8 @@ npm run dev
 
 ---
 
+* **Operations, Migrations & Rollback Runbook:** See [docs/OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md) for deployment SHA readiness gates (`/api/health?ready=1`), migration rollout order, safe frontend rollback policy, and job alerts.
+
 ## 📄 License
 
 This project is licensed under the [MIT License](LICENSE).

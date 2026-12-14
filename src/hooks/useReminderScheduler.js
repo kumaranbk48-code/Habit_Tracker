@@ -933,7 +933,7 @@ export function useReminderScheduler() {
         });
         if (skipCheck.skip) {
           if (skipCheck.reason !== 'already_fired_or_handled_minute') {
-            console.log(`[ReminderScheduler] Skipping reminder "${reminder.habits?.habit_name || reminder.id}" (${skipCheck.reason})`);
+            console.log(`[ReminderScheduler] Skipping reminder (${skipCheck.reason})`);
           }
           continue;
         }
@@ -986,12 +986,10 @@ export function useReminderScheduler() {
         const actionMode = getReminderActionMode(reminder, hasMilestones);
         const entityId = reminder.habit_id || reminder.goal_id || reminder.topic_id || reminder.journey_id || reminder.id;
 
-        console.log(`[ReminderScheduler] 🔔 Triggering reminder/alarm at ${currentTime}:`, {
-          id: reminder.id,
+        console.log(`[ReminderScheduler] Triggering reminder/alarm (${type}) at ${currentTime}:`, {
           type,
           isAlarm: isAlarmEvent,
           actionMode,
-          name: reminder.habits?.habit_name || reminder.goals?.goal_name || reminder.learning_topics?.title || reminder.learning_journeys?.title || reminder.custom_text || 'Reminder',
         });
 
         // 5. Fire System Notification (in web browsers; on native Android, LocalNotifications handles it)

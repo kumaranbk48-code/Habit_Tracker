@@ -293,12 +293,12 @@ export default async function handler(req, res) {
     // ── GET: Dashboard Summary ───────────────────────────────────────────────
     if (req.method === 'GET' && action === 'dashboard') {
       const [jRes, pRes, tRes, tkRes, aRes] = await Promise.all([
-        supabase.from('learning_journeys').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
-        supabase.from('learning_phases').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_topics').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_tasks').select('*').eq('user_id', userId).order('order_index', { ascending: true }),
+        supabase.from('learning_journeys').select('*').eq('user_id', userId).order('created_at', { ascending: false }).order('id', { ascending: true }),
+        supabase.from('learning_phases').select('*').eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_topics').select('*').eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_tasks').select('*').eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
         fetchAllSupabaseRows(() =>
-          supabase.from('learning_activities').select('created_at').eq('user_id', userId).order('created_at', { ascending: false })
+          supabase.from('learning_activities').select('created_at, id').eq('user_id', userId).order('created_at', { ascending: false }).order('id', { ascending: true })
         ),
       ]);
 
@@ -408,11 +408,11 @@ export default async function handler(req, res) {
 
       const [jRes, pRes, tRes, tkRes, rRes, nRes, hRes] = await Promise.all([
         supabase.from('learning_journeys').select('*').eq('id', journeyId).eq('user_id', userId).maybeSingle(),
-        supabase.from('learning_phases').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_topics').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_tasks').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }),
-        supabase.from('learning_resources').select('*').eq('journey_id', journeyId).eq('user_id', userId),
-        supabase.from('learning_notes').select('*').eq('journey_id', journeyId).eq('user_id', userId),
+        supabase.from('learning_phases').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_topics').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_tasks').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('order_index', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_resources').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('created_at', { ascending: true }).order('id', { ascending: true }),
+        supabase.from('learning_notes').select('*').eq('journey_id', journeyId).eq('user_id', userId).order('created_at', { ascending: true }).order('id', { ascending: true }),
         supabase.from('journey_habit_connections').select('*, habits(id, habit_name, tracking_type, target_quantity, unit, color, status, archived_at, target_frequency, days_of_week, day_of_month, schedule_history)').eq('journey_id', journeyId).eq('user_id', userId)
           .then(res => {
             if (res.error) {

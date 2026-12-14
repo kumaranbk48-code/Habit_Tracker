@@ -1,6 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
+import { isValidCalendarYMD } from './gateway-utils.js';
 import { getUserTimeZone, getDateInTimeZone, addDaysInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import {
@@ -72,6 +73,20 @@ export default async function handler(req, res) {
   const validTypes = ['daily', 'weekly', 'monthly', 'custom'];
   if (type && !validTypes.includes(type)) {
     return res.status(400).json({ error: `type must be one of: ${validTypes.join(', ')}` });
+  }
+  if (queryFrom !== undefined && !isValidCalendarYMD(queryFrom)) {
+    return res.status(400).json({ error: 'fromDate must be a valid YYYY-MM-DD calendar date' });
+  }
+  if (queryTo !== undefined && !isValidCalendarYMD(queryTo)) {
+    return res.status(400).json({ error: 'toDate must be a valid YYYY-MM-DD calendar date' });
+  }
+  if (queryFrom && queryTo) {
+    const startMs = Date.parse(`${queryFrom}T00:00:00Z`);
+    const endMs = Date.parse(`${queryTo}T00:00:00Z`);
+    const requestedSpanDays = Math.abs(Math.round((endMs - startMs) / 86400000)) + 1;
+    if (requestedSpanDays > 366) {
+      return res.status(400).json({ error: 'Report date range cannot exceed 366 days' });
+    }
   }
 
   try {
