@@ -7,13 +7,13 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { computeGoalProgress } from '../lib/completionProgress';
-import { computeGoalPaceMetrics } from '../lib/goalProgressUtils';
+import { computeGoalPaceMetrics, formatGoalValueRange } from '../lib/goalProgressUtils';
 
 const statusColors = {
   Pending: 'bg-[#f5ecdb] text-[#8a5a24] dark:bg-[#3a2c14] dark:text-[#dcb579] border border-[#c99a52]/40',
   'In Progress': 'bg-[#e4ecf5] text-[#2f5378] dark:bg-[#182a40] dark:text-[#8fb4d9] border border-[#2f5378]/40',
   Completed: 'bg-[#e3f3ee] text-[#2f6b5c] dark:bg-[#1c3a32] dark:text-[#7fd1b9] border border-[#2f6b5c]/40',
-  'On Hold': 'bg-amber-500/15 text-amber-300 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-500/30',
+  'On Hold': 'bg-amber-500/15 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-500/30',
 };
 
 const goalTypeIcons = {
@@ -65,8 +65,12 @@ export default function GoalCard({
 
   const goalProgress = computeGoalProgress(goal, milestones);
   const pct = goalProgress.pct;
-  const effectiveStatus = goalProgress.hasChildren ? goalProgress.status : (goal.status || 'Pending');
-  const isGoalCompleted = effectiveStatus === 'Completed' || goal.status === 'Completed';
+  const effectiveStatus = goal?.status === 'On Hold'
+    ? 'On Hold'
+    : goalProgress.hasChildren
+      ? goalProgress.status
+      : (goal.status || 'Pending');
+  const isGoalCompleted = goal?.status !== 'On Hold' && (effectiveStatus === 'Completed' || goal.status === 'Completed');
 
   const handleMilestoneAdd = async () => {
     const title = newTitle.trim();
@@ -130,26 +134,15 @@ export default function GoalCard({
 
         <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
           <button
+            type="button"
             onClick={() => navigate('/reminders', { state: { openAdd: true, prefillType: 'goal', prefillId: goal.id } })}
             className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
             title="Set Deadline or Check-in Reminder"
           >
             <Bell size={15} />
           </button>
-          {onToggleHold && !isGoalCompleted && (
-            <button
-              onClick={() => onToggleHold(goal.id, goal.status)}
-              className={`w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                goal.status === 'On Hold'
-                  ? 'text-teal-400 hover:text-teal-300 hover:bg-teal-500/10'
-                  : 'text-slate-400 hover:text-amber-400 hover:bg-amber-500/10'
-              }`}
-              title={goal.status === 'On Hold' ? 'Resume Goal' : 'Put Goal on Hold'}
-            >
-              {goal.status === 'On Hold' ? <Play size={15} fill="currentColor" /> : <PauseCircle size={15} />}
-            </button>
-          )}
           <button
+            type="button"
             onClick={() => onEdit(goal)}
             className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#3d7a75] dark:hover:text-[#5fae9e] hover:bg-[#eaf4f2] dark:hover:bg-[#1c3733] rounded-lg transition-colors cursor-pointer"
             title="Edit Goal"
@@ -157,6 +150,7 @@ export default function GoalCard({
             <Pencil size={15} />
           </button>
           <button
+            type="button"
             onClick={() => onDelete(goal.id)}
             className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center text-slate-400 hover:text-[#b3453f] dark:hover:text-[#e2a8a3] hover:bg-[#fbebeb] dark:hover:bg-[#3a2020] rounded-lg transition-colors cursor-pointer"
             title="Delete Goal"
@@ -172,27 +166,15 @@ export default function GoalCard({
           {effectiveStatus}
         </span>
 
-        {/* Quick Put on Hold / Resume pill button */}
-        {!isGoalCompleted && onToggleHold && (
+        {/* Single Hold action on active cards (Resume renders in the On Hold banner below) */}
+        {!isGoalCompleted && goal.status !== 'On Hold' && onToggleHold && (
           <button
             type="button"
             onClick={() => onToggleHold(goal.id, goal.status)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
-              goal.status === 'On Hold'
-                ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30 hover:bg-teal-500/25'
-                : 'bg-white/[0.04] text-slate-400 hover:text-amber-300 border border-white/[0.08] hover:border-amber-500/30 hover:bg-amber-500/10'
-            }`}
-            title={goal.status === 'On Hold' ? 'Resume this goal' : 'Put this goal on hold'}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer bg-slate-100 dark:bg-white/[0.04] text-slate-600 dark:text-slate-400 hover:text-amber-700 dark:hover:text-amber-300 border border-slate-200 dark:border-white/[0.08] hover:border-amber-500/30 hover:bg-amber-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+            title="Put this goal on hold"
           >
-            {goal.status === 'On Hold' ? (
-              <>
-                <Play size={11} fill="currentColor" /> Resume
-              </>
-            ) : (
-              <>
-                <PauseCircle size={12} /> Put on Hold
-              </>
-            )}
+            <PauseCircle size={12} /> Put on Hold
           </button>
         )}
 
@@ -218,11 +200,11 @@ export default function GoalCard({
         <div className="flex items-center justify-between gap-2 text-xs font-medium">
           <span className="text-slate-500 dark:text-slate-400">
             {milestones.length > 0 && hasQuantity
-              ? `${unit ? `${unit} ` : ''}${currentVal.toLocaleString()} / ${targetVal.toLocaleString()} (${goalProgress.numericPct}%) • Milestones ${goalProgress.done}/${goalProgress.total}`
+              ? `${formatGoalValueRange(currentVal, targetVal, unit)} (${goalProgress.numericPct}%) • Milestones ${goalProgress.done}/${goalProgress.total}`
               : milestones.length > 0
               ? `Roadmap Progress (${goalProgress.done}/${goalProgress.total})`
               : hasQuantity
-              ? `${unit ? `${unit} ` : ''}${currentVal.toLocaleString()} / ${targetVal.toLocaleString()}`
+              ? formatGoalValueRange(currentVal, targetVal, unit)
               : goalType === 'Project'
               ? 'Project Roadmap'
               : goalType === 'Habit'
@@ -249,12 +231,12 @@ export default function GoalCard({
         {hasQuantity && daysLeft > 0 && !isGoalCompleted && pct < 100 && (
           <div className="flex items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 pt-1">
             <span>Needed: {dailyNeeded} {unit}/day</span>
-            <span>{daysLeft} days remaining</span>
+            <span>{daysLeft} {daysLeft === 1 ? 'day' : 'days'} remaining</span>
           </div>
         )}
         {!hasQuantity && daysLeft > 0 && !isGoalCompleted && (
           <div className="flex items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 pt-1">
-            <span>Target due in {daysLeft} days</span>
+            <span>Target due in {daysLeft} {daysLeft === 1 ? 'day' : 'days'}</span>
           </div>
         )}
       </div>
@@ -263,13 +245,13 @@ export default function GoalCard({
       {goal.status === 'On Hold' && onToggleHold && (
         <div className="mb-4 flex items-center justify-between p-3 bg-amber-500/10 dark:bg-amber-950/30 rounded-2xl border border-amber-500/30">
           <div className="flex items-center gap-2">
-            <PauseCircle size={16} className="text-amber-400 flex-shrink-0" />
-            <span className="text-xs font-semibold text-amber-300">Goal is On Hold</span>
+            <PauseCircle size={16} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
+            <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">Goal is On Hold</span>
           </div>
           <button
             type="button"
             onClick={() => onToggleHold(goal.id, goal.status)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-[#178274] hover:bg-[#136c60] text-white rounded-xl transition-all cursor-pointer shadow-xs active:scale-95"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-[#178274] hover:bg-[#136c60] text-white rounded-xl transition-all cursor-pointer shadow-xs active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5fae9e]"
           >
             <Play size={12} fill="currentColor" />
             Resume Goal
@@ -317,18 +299,22 @@ export default function GoalCard({
             <span className="text-xs font-medium text-gray-600 dark:text-gray-300">Quick Log</span>
             <div className="flex items-center gap-1.5">
               <button
+                type="button"
                 onClick={() => handleQuickLog(-1)}
-                className="w-7 h-7 bg-white dark:bg-[#1a2129] border border-[#e2e8ec] dark:border-[#2a343d] text-gray-700 dark:text-gray-200 rounded-lg flex items-center justify-center hover:bg-gray-100 dark:hover:bg-[#2a343d] transition-colors"
+                className="w-7 h-7 bg-white dark:bg-[#1a2129] border border-[#e2e8ec] dark:border-[#2a343d] text-gray-700 dark:text-gray-200 rounded-lg flex items-center justify-center hover:bg-gray-100 dark:hover:bg-[#2a343d] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d7a75]"
                 title="Subtract 1"
+                aria-label="Subtract 1"
               >
-                <Minus size={13} />
+                <Minus size={13} aria-hidden="true" />
               </button>
               <button
+                type="button"
                 onClick={() => handleQuickLog(1)}
-                className="w-7 h-7 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white rounded-lg flex items-center justify-center transition-colors shadow-xs"
+                className="w-7 h-7 bg-[#3d7a75] hover:bg-[#2f5f5b] text-white rounded-lg flex items-center justify-center transition-colors shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5fae9e]"
                 title="Add 1"
+                aria-label="Add 1"
               >
-                <Plus size={13} />
+                <Plus size={13} aria-hidden="true" />
               </button>
               <button
                 onClick={() => setShowLogInput(!showLogInput)}
@@ -379,13 +365,15 @@ export default function GoalCard({
               <button
                 type="button"
                 onClick={() => onToggleMilestone(m.id, !m.completed, goal.id)}
-                className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 transition-all ${
+                aria-label={`Mark milestone "${m.title}" as ${m.completed ? 'incomplete' : 'complete'}`}
+                aria-pressed={Boolean(m.completed)}
+                className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5fae9e] ${
                   m.completed
                     ? 'bg-[#3d7a75] border-[#3d7a75] text-white'
                     : 'border-2 border-slate-300 dark:border-slate-600 hover:border-[#3d7a75]'
                 }`}
               >
-                {m.completed && <Check size={11} />}
+                {m.completed && <Check size={11} aria-hidden="true" />}
               </button>
               <span className={`text-xs flex-1 truncate ${
                 m.completed
@@ -428,15 +416,18 @@ export default function GoalCard({
               }
             }}
             placeholder="Add a milestone..."
+            aria-label="New milestone title"
             className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 text-xs border border-slate-200 dark:border-slate-600 rounded-lg focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-700 dark:text-slate-100"
           />
           <button
             type="button"
             onClick={handleMilestoneAdd}
             disabled={adding || !newTitle.trim()}
-            className="w-9 h-9 flex items-center justify-center bg-[#e4ecf5] dark:bg-[#182a40] text-[#2f5378] dark:text-[#8fb4d9] hover:bg-[#d9ecea] rounded-lg transition-colors disabled:opacity-40 flex-shrink-0 cursor-pointer"
+            aria-label="Add milestone"
+            title="Add milestone"
+            className="w-9 h-9 flex items-center justify-center bg-[#e4ecf5] dark:bg-[#182a40] text-[#2f5378] dark:text-[#8fb4d9] hover:bg-[#d9ecea] rounded-lg transition-colors disabled:opacity-40 flex-shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5fae9e]"
           >
-            <Plus size={15} />
+            <Plus size={15} aria-hidden="true" />
           </button>
         </div>
       </div>

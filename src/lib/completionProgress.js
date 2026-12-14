@@ -35,16 +35,16 @@ export function computeGoalProgress(goal, milestones = []) {
     const milestonesReached = done === total;
 
     if (hasQuantity) {
-      const isCompleted = milestonesReached && numericReached;
+      const isCompleted = goal?.status !== 'On Hold' && milestonesReached && numericReached;
       const pct = isCompleted
         ? 100
         : Math.min(99, numericPct ?? 0);
-      const status = isCompleted
-        ? 'Completed'
-        : (done > 0 || (numericPct ?? 0) > 0 || milestonesReached || numericReached || goal?.status === 'In Progress')
-          ? 'In Progress'
-          : goal?.status === 'On Hold'
-            ? 'On Hold'
+      const status = goal?.status === 'On Hold'
+        ? 'On Hold'
+        : isCompleted
+          ? 'Completed'
+          : (done > 0 || (numericPct ?? 0) > 0 || milestonesReached || numericReached || goal?.status === 'In Progress')
+            ? 'In Progress'
             : 'Pending';
       return {
         pct,
@@ -61,13 +61,13 @@ export function computeGoalProgress(goal, milestones = []) {
       };
     }
 
-    const isCompleted = milestonesReached;
-    const status = isCompleted
-      ? 'Completed'
-      : done > 0
-        ? 'In Progress'
-        : goal?.status === 'On Hold'
-          ? 'On Hold'
+    const isCompleted = goal?.status !== 'On Hold' && milestonesReached;
+    const status = goal?.status === 'On Hold'
+      ? 'On Hold'
+      : isCompleted
+        ? 'Completed'
+        : done > 0
+          ? 'In Progress'
           : 'Pending';
     return {
       pct: milestonesPct,

@@ -5,6 +5,11 @@ import { Play, Pause, RotateCcw, CheckCircle, Clock, Volume2, Sparkles, Undo2 } 
 import { useConfetti } from '../hooks/useConfetti';
 import { formatLocalYMD } from '../lib/goalReminderUtils';
 import { matchesHabitScheduleOnDate, formatHabitScheduleLabel } from '../lib/habitEligibility';
+import { isTimerUndoStale } from '../lib/timerUndo';
+
+function isPersistedTimerHabit(habit) {
+  return Boolean(habit?.id) && !habit._optimistic && !String(habit.id).startsWith('temp_');
+}
 
 export default function FocusTimerModal({
   open,
@@ -22,26 +27,112 @@ export default function FocusTimerModal({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [autoCompleteBanner, setAutoCompleteBanner] = useState(null);
   const [completingHabit, setCompletingHabit] = useState(false);
-  
+
   const timerRef = useRef(null);
+  const wasOpenRef = useRef(open);
   const { firePerfectDay, fireSmall } = useConfetti();
 
-  // Reset when modal opens or habit changes
+  const selectableHabits = habits.filter(isPersistedTimerHabit);
+  const hasPendingHabits = habits.some((h) => h && !isPersistedTimerHabit(h));
+
+  // Reconcile selected habit against persisted habits only (never bind to temp_habit_ IDs)
   useEffect(() => {
-    if (habits.length > 0 && !selectedHabitId) {
-      setSelectedHabitId(habits[0].id);
-      if (habits[0].timer_duration) {
-        setDurationMinutes(habits[0].timer_duration);
-        setTimeLeft(habits[0].timer_duration * 60);
+    const persisted = habits.filter(isPersistedTimerHabit);
+    const currentSelectionValid = Boolean(selectedHabitId) && persisted.some((h) => h.id === selectedHabitId);
+
+    if (currentSelectionValid) {
+      return;
+    }
+
+    if (persisted.length > 0) {
+      const nextHabit = persisted[0];
+      setSelectedHabitId(nextHabit.id);
+      if (!isRunning) {
+        const dur = nextHabit.timer_duration || 25;
+        setDurationMinutes(dur);
+        setTimeLeft(dur * 60);
+        setElapsedSeconds(0);
+      }
+      return;
+    }
+
+    if (selectedHabitId !== '') {
+      setSelectedHabitId('');
+    }
+    setAutoCompleteBanner((prev) => (prev && prev.type !== 'conflict' ? null : prev));
+  }, [habits, selectedHabitId, isRunning]);
+
+  // Retire stale completion/Undo notices when closing or reopening (without resetting running timer state)
+  useEffect(() => {
+    if (!open || !wasOpenRef.current) {
+      setAutoCompleteBanner(null);
+    }
+    wasOpenRef.current = open;
+  }, [open]);
+
+  // Invalidate active completion/status banner if target habit, local date, or tracking version changed
+  useEffect(() => {
+    if (!open || !autoCompleteBanner) return;
+    if (autoCompleteBanner.type === 'conflict' || autoCompleteBanner.type === 'error') return;
+
+    const todayDate = formatLocalYMD();
+    if (autoCompleteBanner.date && autoCompleteBanner.date !== todayDate) {
+      setAutoCompleteBanner(null);
+      return;
+    }
+
+    const persisted = habits.filter(isPersistedTimerHabit);
+    const targetHabit = persisted.find((h) => h.id === autoCompleteBanner.habitId);
+    if (!targetHabit) {
+      setAutoCompleteBanner(null);
+      return;
+    }
+
+    const isDueToday =
+      targetHabit.status !== 'paused' &&
+      !targetHabit.archived_at &&
+      matchesHabitScheduleOnDate(targetHabit, todayDate);
+
+    if (autoCompleteBanner.type === 'off_schedule') {
+      if (isDueToday) {
+        setAutoCompleteBanner(null);
+      }
+      return;
+    }
+
+    if (!isDueToday) {
+      setAutoCompleteBanner(null);
+      return;
+    }
+
+    const currentRecord = Array.isArray(tracking)
+      ? tracking.find((t) => t.habit_id === targetHabit.id && (!t.completion_date || t.completion_date === todayDate)) || null
+      : null;
+
+    if (autoCompleteBanner.type === 'already_done') {
+      if (!currentRecord || currentRecord.status !== true) {
+        setAutoCompleteBanner(null);
+      }
+      return;
+    }
+
+    if (autoCompleteBanner.type === 'auto') {
+      if (autoCompleteBanner.snapshot) {
+        if (isTimerUndoStale(targetHabit, currentRecord, autoCompleteBanner.snapshot)) {
+          setAutoCompleteBanner(null);
+        }
+      } else if (!currentRecord || currentRecord.status !== true) {
+        setAutoCompleteBanner(null);
       }
     }
-  }, [habits, selectedHabitId]);
+  }, [open, autoCompleteBanner, habits, tracking]);
 
   const handleSelectHabit = (id) => {
-    setSelectedHabitId(id);
+    const h = selectableHabits.find((item) => item.id === id);
+    if (!h) return;
+    setSelectedHabitId(h.id);
     setAutoCompleteBanner(null);
-    const h = habits.find(item => item.id === id);
-    const dur = h?.timer_duration || 25;
+    const dur = h.timer_duration || 25;
     setDurationMinutes(dur);
     setTimeLeft(dur * 60);
     setIsRunning(false);
@@ -57,7 +148,7 @@ export default function FocusTimerModal({
 
   const handleTimerFinished = async (manual = false) => {
     if (completingHabit) return;
-    const habit = habits.find(h => h.id === selectedHabitId);
+    const habit = selectableHabits.find(h => h.id === selectedHabitId);
     if (!habit) return;
     const todayDate = formatLocalYMD();
     const isDueToday = habit.status !== 'paused' && !habit.archived_at && matchesHabitScheduleOnDate(habit, todayDate);
@@ -68,19 +159,23 @@ export default function FocusTimerModal({
         habitId: habit.id,
         habitName: habit.habit_name,
         scheduleLabel: formatHabitScheduleLabel(habit, todayDate),
+        date: todayDate,
         type: 'off_schedule',
       });
       return;
     }
 
     // Check if habit is already completed today in tracking
-    const isAlreadyDone = Array.isArray(tracking) && tracking.some(t => t.habit_id === habit.id && t.status === true);
+    const isAlreadyDone = Array.isArray(tracking) && tracking.some(
+      t => t.habit_id === habit.id && t.status === true && (!t.completion_date || t.completion_date === todayDate)
+    );
 
     if (isAlreadyDone) {
       fireSmall();
       setAutoCompleteBanner({
         habitId: habit.id,
         habitName: habit.habit_name,
+        date: todayDate,
         type: 'already_done'
       });
       return;
@@ -97,6 +192,7 @@ export default function FocusTimerModal({
           habitId: habit.id,
           habitName: habit.habit_name,
           message: result.error || `Could not complete "${habit.habit_name}".`,
+          date: todayDate,
           type: 'error',
         });
         return;
@@ -107,6 +203,7 @@ export default function FocusTimerModal({
         habitId: habit.id,
         habitName: habit.habit_name,
         snapshot: result?.snapshot || null,
+        date: todayDate,
         type: 'auto'
       });
     } finally {
@@ -161,7 +258,7 @@ export default function FocusTimerModal({
     ? ((totalSeconds - timeLeft) / totalSeconds) * 100
     : Math.min(100, (elapsedSeconds / totalSeconds) * 100);
 
-  const activeHabit = habits.find(h => h.id === selectedHabitId);
+  const activeHabit = selectableHabits.find(h => h.id === selectedHabitId) || null;
   const todayDateStr = formatLocalYMD();
   const isActiveHabitDueToday = Boolean(
     activeHabit &&
@@ -178,17 +275,28 @@ export default function FocusTimerModal({
           <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">
             Target Habit
           </label>
-          <CustomSelect
-            value={selectedHabitId}
-            onChange={(e) => handleSelectHabit(e.target.value)}
-            className="w-full px-3.5 py-2.5 bg-[#f7f9fa] dark:bg-[#14181c] border border-[#e2e8ec] dark:border-[#2a343d] rounded-xl text-sm font-medium text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-[#3d7a75]"
-          >
-            {habits.map(h => (
-              <option key={h.id} value={h.id}>
-                {h.habit_name} ({h.category})
-              </option>
-            ))}
-          </CustomSelect>
+          {selectableHabits.length > 0 ? (
+            <CustomSelect
+              value={selectedHabitId}
+              onChange={(e) => handleSelectHabit(e.target.value)}
+              className="w-full px-3.5 py-2.5 bg-[#f7f9fa] dark:bg-[#14181c] border border-[#e2e8ec] dark:border-[#2a343d] rounded-xl text-sm font-medium text-gray-900 dark:text-gray-100 outline-none focus:ring-2 focus:ring-[#3d7a75]"
+            >
+              {selectableHabits.map(h => (
+                <option key={h.id} value={h.id}>
+                  {h.habit_name} ({h.category})
+                </option>
+              ))}
+            </CustomSelect>
+          ) : (
+            <div
+              role="status"
+              className="w-full px-3.5 py-2.5 bg-[#f7f9fa] dark:bg-[#14181c] border border-[#e2e8ec] dark:border-[#2a343d] rounded-xl text-sm font-medium text-gray-500 dark:text-gray-400"
+            >
+              {hasPendingHabits
+                ? 'Saving new habit... It will be selected automatically once saved.'
+                : 'No saved habits available yet.'}
+            </div>
+          )}
           {activeHabit && !isActiveHabitDueToday && (
             <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-300">
               Not due today ({formatHabitScheduleLabel(activeHabit, todayDateStr)}). Focus session runs without logging completion.
@@ -286,10 +394,28 @@ export default function FocusTimerModal({
                   <button
                     type="button"
                     onClick={async () => {
-                      const h = habits.find(item => item.id === autoCompleteBanner.habitId);
-                      const undoRes = h ? await onUndoHabit(h, autoCompleteBanner.snapshot) : { ok: true };
+                      const h = selectableHabits.find(item => item.id === autoCompleteBanner.habitId);
+                      const undoRes = h
+                        ? await onUndoHabit(h, autoCompleteBanner.snapshot, { fromModal: true })
+                        : { ok: false, stale: true, error: 'That habit is no longer available.' };
+                      if (undoRes?.stale || undoRes?.conflict) {
+                        setAutoCompleteBanner({
+                          habitId: autoCompleteBanner.habitId,
+                          habitName: autoCompleteBanner.habitName,
+                          message: undoRes.error || 'This check-in was modified elsewhere; leaving newer value intact.',
+                          type: 'conflict',
+                        });
+                        return;
+                      }
                       if (!undoRes || undoRes.ok !== false) {
                         setAutoCompleteBanner(null);
+                      } else if (undoRes.error) {
+                        setAutoCompleteBanner({
+                          habitId: autoCompleteBanner.habitId,
+                          habitName: autoCompleteBanner.habitName,
+                          message: undoRes.error,
+                          type: 'error',
+                        });
                       }
                     }}
                     className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#14181c] text-[#2f6b5c] dark:text-[#7fd1b9] font-extrabold hover:underline shadow-sm cursor-pointer transition-all active:scale-95 flex items-center gap-1"
@@ -298,6 +424,14 @@ export default function FocusTimerModal({
                     <span>Undo</span>
                   </button>
                 )}
+              </div>
+            ) : autoCompleteBanner.type === 'conflict' ? (
+              <div
+                role="status"
+                className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300 font-semibold shadow-sm"
+              >
+                <Sparkles size={16} />
+                <span>{autoCompleteBanner.message}</span>
               </div>
             ) : autoCompleteBanner.type === 'error' ? (
               <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-xs text-rose-500 dark:text-rose-300 font-semibold shadow-sm">
@@ -344,9 +478,11 @@ export default function FocusTimerModal({
             onClick={() => handleTimerFinished(true)}
             disabled={!isActiveHabitDueToday || completingHabit}
             title={
-              isActiveHabitDueToday
-                ? 'Complete Habit Now'
-                : `Not due today (${activeHabit ? formatHabitScheduleLabel(activeHabit, todayDateStr) : ''})`
+              !activeHabit
+                ? (hasPendingHabits ? 'Waiting for habit save to finish' : 'No saved habit selected')
+                : isActiveHabitDueToday
+                  ? 'Complete Habit Now'
+                  : `Not due today (${formatHabitScheduleLabel(activeHabit, todayDateStr)})`
             }
             className="p-3 text-[#2f6b5c] dark:text-[#7fd1b9] bg-[#e3f3ee] dark:bg-[#1c3a32] hover:bg-[#d5eee5] dark:hover:bg-[#244b41] rounded-xl transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >

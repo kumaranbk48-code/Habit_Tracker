@@ -61,6 +61,17 @@ import {
 
 const PRESET_COLORS = ['#3d7a75', '#6b8e6a', '#c99a52', '#b3574f', '#7570ab', '#b6708f', '#4a95a3', '#6b7785'];
 
+const PRESET_COLOR_NAMES = {
+  '#3d7a75': 'Teal',
+  '#6b8e6a': 'Sage Green',
+  '#c99a52': 'Warm Amber',
+  '#b3574f': 'Terracotta Red',
+  '#7570ab': 'Indigo Violet',
+  '#b6708f': 'Muted Rose',
+  '#4a95a3': 'Ocean Cyan',
+  '#6b7785': 'Slate Gray',
+};
+
 const isOldBlue = (c) => !c || ['#3b82f6', '#2563eb', '#1d4ed8', '#60a5fa', '#93c5fd', '#1e40af', '#1e3a8a', '#0075ff', '#38bdf8', '#0284c7'].includes(String(c).toLowerCase().trim());
 const getHabitColor = (h) => (!h?.color || isOldBlue(h.color)) ? '#3d7a75' : h.color;
 
@@ -930,6 +941,7 @@ export default function Habits() {
           message: `Auto-marked "${habit.habit_name}" as done!`,
           type: 'success',
           actionLabel: 'Undo',
+          timerSnapshot: snapshot,
           onAction: () => handleUndoHabit(habit, snapshot),
         });
         return { ok: true, snapshot, saved: appliedRecord };
@@ -986,17 +998,44 @@ export default function Habits() {
     }
   };
 
-  const handleUndoHabit = async (habit, snapshotOrPrev = null) => {
+  // Automatically retire any page timer-Undo toast once the underlying check-in is modified/reset
+  useEffect(() => {
+    const snap = toast?.timerSnapshot;
+    if (!snap) return;
+    const habit = habits.find((h) => h.id === snap.habitId);
+    if (!habit) {
+      setToast(null);
+      return;
+    }
+    const targetDate = snap.applied?.completion_date || today;
+    const currentRecord = tracking.find(
+      (t) => t.habit_id === habit.id && (!t.completion_date || t.completion_date === targetDate)
+    ) || null;
+    if (isTimerUndoStale(habit, currentRecord, snap)) {
+      setToast(null);
+    }
+  }, [toast, habits, tracking, today]);
+
+  const handleUndoHabit = async (habit, snapshotOrPrev = null, options = {}) => {
+    const fromModal = Boolean(options?.fromModal);
     const currentList = trackingRef.current || [];
     const currentRecord = currentList.find((t) => t.habit_id === habit.id) || null;
     if (!snapshotOrPrev?.offline && (!snapshotOrPrev?.trackingId || snapshotOrPrev?.rowVersion === undefined || snapshotOrPrev?.rowVersion === null)) {
       const missingVerMsg = 'Cannot undo timer completion safely without row version metadata. Please refresh or apply the row_version migration.';
-      setToast({ message: missingVerMsg, type: 'error' });
+      if (fromModal) {
+        setToast((prev) => (prev?.timerSnapshot ? null : prev));
+      } else {
+        setToast({ message: missingVerMsg, type: 'error' });
+      }
       return { ok: false, error: missingVerMsg };
     }
     if (isTimerUndoStale(habit, currentRecord, snapshotOrPrev)) {
       const staleMsg = 'Check-in was modified after timer completed; leaving newer edit untouched.';
-      setToast({ message: staleMsg, type: 'info' });
+      if (fromModal) {
+        setToast((prev) => (prev?.timerSnapshot ? null : prev));
+      } else {
+        setToast({ message: staleMsg, type: 'info' });
+      }
       return { ok: false, stale: true, error: staleMsg };
     }
 
@@ -1036,7 +1075,11 @@ export default function Habits() {
             return nextList;
           });
           const conflictMsg = errJson.error || 'This check-in was updated elsewhere; showing saved value.';
-          setToast({ message: conflictMsg, type: 'info' });
+          if (fromModal) {
+            setToast((prev) => (prev?.timerSnapshot ? null : prev));
+          } else {
+            setToast({ message: conflictMsg, type: 'info' });
+          }
           return { ok: false, conflict: true, currentRecord: serverRow, error: conflictMsg };
         }
         setTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow));
@@ -1778,18 +1821,25 @@ export default function Habits() {
           {/* Color Palette Selector */}
           <div>
             <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">Accent Color</label>
-            <div className="flex flex-wrap items-center gap-2.5">
-              {PRESET_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setForm({ ...form, color: c })}
-                  className={`w-8 h-8 rounded-full transition-transform cursor-pointer ${
-                    form.color === c ? 'scale-115 ring-2 ring-offset-2 ring-[#3d7a75]' : 'hover:scale-110'
-                  }`}
-                  style={{ backgroundColor: c }}
-                />
-              ))}
+            <div className="flex flex-wrap items-center gap-2.5" role="group" aria-label="Accent Color">
+              {PRESET_COLORS.map((c) => {
+                const colorName = PRESET_COLOR_NAMES[c] || c;
+                const isSelected = form.color === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setForm({ ...form, color: c })}
+                    aria-label={`Select ${colorName} accent color`}
+                    aria-pressed={isSelected}
+                    title={colorName}
+                    className={`w-8 h-8 rounded-full transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#5fae9e] ${
+                      isSelected ? 'scale-115 ring-2 ring-offset-2 ring-[#3d7a75]' : 'hover:scale-110'
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                );
+              })}
             </div>
           </div>
 
@@ -1871,8 +1921,6 @@ export default function Habits() {
         </form>
       </Modal>
 
-      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
-
       <HabitTemplatesModal
         open={templatesOpen}
         onClose={() => setTemplatesOpen(false)}
@@ -1950,7 +1998,7 @@ export default function Habits() {
         habits={activeHabits}
         tracking={tracking}
         onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
-        onUndoHabit={(habit, snapshot) => handleUndoHabit(habit, snapshot)}
+        onUndoHabit={(habit, snapshot, options) => handleUndoHabit(habit, snapshot, options)}
       />
 
       {/* Season Manager Modal */}

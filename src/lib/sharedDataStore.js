@@ -136,11 +136,17 @@ export function invalidateSharedCache(urlPrefix = '') {
   bumpEpochs(urlPrefix);
   if (!urlPrefix) {
     responseCache.clear();
+    inFlightRequests.clear();
     return;
   }
   for (const key of responseCache.keys()) {
     if (urlFromKey(key).startsWith(urlPrefix)) {
       responseCache.delete(key);
+    }
+  }
+  for (const key of inFlightRequests.keys()) {
+    if (urlFromKey(key).startsWith(urlPrefix)) {
+      inFlightRequests.delete(key);
     }
   }
 }

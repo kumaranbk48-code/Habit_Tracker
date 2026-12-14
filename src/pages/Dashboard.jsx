@@ -14,7 +14,6 @@ import DailyQuoteCard      from '../components/DailyQuoteCard';
 import Modal                from '../components/Modal';
 import Toast               from '../components/Toast';
 import SeasonBar           from '../components/SeasonBar';
-import HabizLoader          from '../components/HabizLoader';
 
 const DashboardWeeklyChart = lazy(() => import('../components/DashboardWeeklyChart'));
 const FocusTimerModal = lazy(() => import('../components/FocusTimerModal'));
@@ -157,7 +156,7 @@ export default function Dashboard() {
         fetch('/api/heatmap', authHeaders),
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders),
         fetchAllPaginated('/api/tracking', authHeaders),
-        fetchAllPaginated('/api/goals', authHeaders),
+        fetchAllPaginated('/api/goals', authHeaders, fetch, 1000, { shared: true, accessToken, userId, force }),
         fetchSharedJson('/api/milestones', { accessToken, userId, force }),
         fetch('/api/seasons', authHeaders).catch(() => null),
         fetchAchievements(),
@@ -554,6 +553,7 @@ export default function Dashboard() {
           message: `Auto-marked "${habit.habit_name}" as done!`,
           type: 'success',
           actionLabel: 'Undo',
+          timerSnapshot: snapshot,
           onAction: () => handleUndoHabit(habit, snapshot),
         });
         return { ok: true, snapshot, saved: appliedRecord };
@@ -623,7 +623,26 @@ export default function Dashboard() {
     }
   };
 
-  const handleUndoHabit = async (habit, snapshotOrPrev = null) => {
+  // Retire obsolete timer Undo toast on Dashboard if tracking moved past the snapshot
+  useEffect(() => {
+    const snap = toast?.timerSnapshot;
+    if (!snap) return;
+    const habit = habitsList.find((h) => h.id === snap.habitId);
+    if (!habit) {
+      setToast(null);
+      return;
+    }
+    const targetDate = snap.applied?.completion_date || formatLocalYMD();
+    const currentRecord = allTracking.find(
+      (t) => t.habit_id === habit.id && t.completion_date === targetDate
+    ) || null;
+    if (isTimerUndoStale(habit, currentRecord, snap)) {
+      setToast(null);
+    }
+  }, [toast, habitsList, allTracking]);
+
+  const handleUndoHabit = async (habit, snapshotOrPrev = null, options = {}) => {
+    const fromModal = Boolean(options?.fromModal);
     const currentList = allTrackingRef.current || [];
     const undoBody = buildTimerUndoRequest(habit, snapshotOrPrev, today);
     const targetDate = undoBody.completion_date || today;
@@ -631,12 +650,20 @@ export default function Dashboard() {
 
     if (!snapshotOrPrev?.offline && (!snapshotOrPrev?.trackingId || snapshotOrPrev?.rowVersion === undefined || snapshotOrPrev?.rowVersion === null)) {
       const missingVerMsg = 'Cannot undo timer completion safely without row version metadata. Please refresh or apply the row_version migration.';
-      setToast({ message: missingVerMsg, type: 'error' });
+      if (fromModal) {
+        setToast((prev) => (prev?.timerSnapshot ? null : prev));
+      } else {
+        setToast({ message: missingVerMsg, type: 'error' });
+      }
       return { ok: false, error: missingVerMsg };
     }
     if (isTimerUndoStale(habit, currentRecord, snapshotOrPrev)) {
       const staleMsg = 'Check-in was modified after timer completed; leaving newer edit untouched.';
-      setToast({ message: staleMsg, type: 'info' });
+      if (fromModal) {
+        setToast((prev) => (prev?.timerSnapshot ? null : prev));
+      } else {
+        setToast({ message: staleMsg, type: 'info' });
+      }
       return { ok: false, stale: true, error: staleMsg };
     }
 
@@ -695,7 +722,11 @@ export default function Dashboard() {
             window.dispatchEvent(new CustomEvent('habittracker-stats-updated', { detail: { source: 'dashboard' } }));
           }
           const conflictMsg = errJson.error || 'Check-in changed elsewhere; showing saved value.';
-          setToast({ message: conflictMsg, type: 'info' });
+          if (fromModal) {
+            setToast((prev) => (prev?.timerSnapshot ? null : prev));
+          } else {
+            setToast({ message: conflictMsg, type: 'info' });
+          }
           return { ok: false, conflict: true, currentRecord: serverRow, error: conflictMsg };
         }
         setAllTracking((prev) => rollbackSingleTrackingRow(prev, habit.id, targetDate, preUndoRow, { matchDate: true }));
@@ -866,7 +897,86 @@ export default function Dashboard() {
   };
 
   if (loading) {
-    return <HabizLoader size="lg" text="Loading dashboard..." />;
+    return (
+      <div className="space-y-6" role="status" aria-busy="true" aria-label="Loading dashboard">
+        <span className="sr-only">Loading dashboard...</span>
+
+        {/* Hero Banner Skeleton */}
+        <div className="rounded-3xl bg-gradient-to-r from-[#0b131a] via-[#0e1924] to-[#12222d] border border-white/[0.06] p-4 sm:p-8 shadow-2xl space-y-6 animate-pulse">
+          <div className="space-y-3 max-w-xl">
+            <div className="h-6 w-40 rounded-full bg-white/[0.06]" />
+            <div className="h-9 sm:h-10 w-64 sm:w-80 rounded-xl bg-white/[0.08]" />
+            <div className="h-4 w-56 rounded-lg bg-white/[0.05]" />
+            <div className="flex flex-wrap gap-2.5 pt-2">
+              <div className="h-10 w-36 rounded-2xl bg-teal-500/20" />
+              <div className="h-10 w-28 rounded-2xl bg-white/[0.06]" />
+              <div className="h-10 w-32 rounded-2xl bg-white/[0.06]" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4 pt-5 sm:pt-6 border-t border-white/[0.06]">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="flex items-center gap-3 p-3 rounded-2xl bg-black/35 border border-white/[0.05] h-[68px] sm:h-[74px]">
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-white/[0.07] flex-shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-4 w-16 rounded bg-white/[0.08]" />
+                  <div className="h-3 w-20 rounded bg-white/[0.05]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Two-Column Content Grid Skeleton matching loaded viewport height */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+          <div className="flex flex-col gap-6">
+            <div className="habiz-panel p-4 sm:p-7 rounded-3xl min-h-[260px] animate-pulse space-y-4">
+              <div className="h-6 w-40 rounded-lg bg-white/[0.08]" />
+              <div className="flex items-center gap-5 py-2">
+                <div className="w-22 h-22 rounded-full bg-white/[0.06]" />
+                <div className="flex-1 space-y-2.5">
+                  <div className="h-4 w-36 rounded bg-white/[0.06]" />
+                  <div className="h-4 w-28 rounded bg-white/[0.05]" />
+                </div>
+              </div>
+              <div className="h-10 rounded-xl bg-white/[0.03]" />
+            </div>
+            <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-h-[210px] animate-pulse space-y-4">
+              <div className="h-6 w-36 rounded-lg bg-white/[0.08]" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="h-24 rounded-2xl bg-white/[0.04]" />
+                <div className="h-24 rounded-2xl bg-white/[0.04]" />
+                <div className="h-24 rounded-2xl bg-white/[0.04]" />
+              </div>
+            </div>
+            <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-h-[260px] animate-pulse" />
+            <div className="habiz-panel p-4 sm:p-6 rounded-3xl min-h-[260px] flex-1 animate-pulse" />
+          </div>
+
+          <div className="flex flex-col gap-6">
+            <div className="habiz-panel p-5 sm:p-6 rounded-3xl min-h-[220px] animate-pulse space-y-4">
+              <div className="h-5 w-36 rounded-lg bg-white/[0.08]" />
+              <div className="h-16 rounded-xl bg-white/[0.04]" />
+              <div className="h-9 rounded-xl bg-white/[0.03]" />
+            </div>
+            <div className="habiz-panel p-4 sm:p-7 rounded-3xl min-h-[260px] animate-pulse space-y-4">
+              <div className="h-6 w-36 rounded-lg bg-white/[0.08]" />
+              <div className="flex items-center gap-5 py-2">
+                <div className="w-22 h-22 rounded-full bg-white/[0.06]" />
+                <div className="flex-1 space-y-2.5">
+                  <div className="h-4 w-32 rounded bg-white/[0.06]" />
+                  <div className="h-4 w-40 rounded bg-white/[0.05]" />
+                </div>
+              </div>
+            </div>
+            <div className="habiz-panel p-6 sm:p-7 rounded-3xl min-h-[280px] animate-pulse" />
+            <div className="habiz-panel p-5 sm:p-8 rounded-3xl min-h-[280px] flex-1 animate-pulse" />
+          </div>
+        </div>
+
+        {/* Yearly Heatmap Skeleton */}
+        <div className="habiz-panel p-4 sm:p-7 rounded-3xl min-h-[230px] animate-pulse" />
+      </div>
+    );
   }
 
   if (fetchError) {
@@ -1190,7 +1300,7 @@ export default function Dashboard() {
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-white">Paused by Season</h3>
+                <h2 className="text-sm font-bold text-white">Paused by Season</h2>
                 <span className="text-[10px] font-bold text-amber-300 bg-amber-950/70 border border-amber-500/35 px-2 py-0.5 rounded-full">
                   {pausedHabitsList.length} Shelved
                 </span>
@@ -1233,7 +1343,7 @@ export default function Dashboard() {
           <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold text-white">Season Focus</h3>
+                <h2 className="text-base sm:text-lg font-bold text-white">Season Focus</h2>
                 {activeSeason ? (
                   <span className="text-[10px] font-bold text-teal-300 bg-teal-950/60 border border-teal-500/25 px-2 py-0.5 rounded-full">
                     Active
@@ -1341,7 +1451,7 @@ export default function Dashboard() {
           {/* Your Progress Section */}
           <div className="habiz-panel p-4 sm:p-6 rounded-3xl space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Your Progress</h3>
+              <h2 className="text-base font-bold text-white">Your Progress</h2>
               <button
                 onClick={() => navigate('/reports')}
                 className="text-xs font-semibold text-teal-400 hover:text-teal-300 flex items-center gap-1 transition-colors cursor-pointer"
@@ -1415,7 +1525,7 @@ export default function Dashboard() {
           {/* Weekly Performance Bar Chart */}
           <div className="habiz-panel p-4 sm:p-6 rounded-3xl space-y-4">
             <div className="flex items-center justify-between">
-              <h4 className="text-sm sm:text-base font-bold text-white">Weekly Performance</h4>
+              <h2 className="text-sm sm:text-base font-bold text-white">Weekly Performance</h2>
               <span className="text-xs text-slate-400 font-medium">Last 7 days</span>
             </div>
             {chartData.length > 0 ? (
@@ -1585,7 +1695,7 @@ export default function Dashboard() {
           {/* Goal Progress Card */}
           <div className="habiz-panel p-4 sm:p-7 rounded-3xl space-y-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-base sm:text-lg font-bold text-white">Goal Progress</h3>
+              <h2 className="text-base sm:text-lg font-bold text-white">Goal Progress</h2>
               <button
                 onClick={() => navigate('/goals')}
                 className="text-xs font-semibold text-teal-400 hover:text-teal-300 flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -1623,8 +1733,10 @@ export default function Dashboard() {
                   )}
                 </div>
                 <div className="text-xs text-slate-400">Completed: <span className="text-teal-400 font-bold ml-1">{stats?.completedGoals ?? 0}</span></div>
-                <div className="text-[11px] text-slate-500">
-                  {stats?.totalGoals ? `${Math.round(((stats?.completedGoals ?? 0) / stats.totalGoals) * 100)}% overall completion` : 'Track your quarterly targets'}
+                <div className="text-[11px] text-slate-400">
+                  {stats?.totalGoals
+                    ? `${stats?.completedGoals ?? 0} of ${stats.totalGoals} goals completed`
+                    : 'Track your quarterly targets'}
                 </div>
               </div>
             </div>
@@ -1666,11 +1778,11 @@ export default function Dashboard() {
             </div>
 
             <div className="relative z-10 flex flex-col justify-end pt-8">
-              <h3 className="text-2xl sm:text-3xl font-black text-white leading-tight">
-                Discipline<br />
+              <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight">
+                Discipline builds<br />
                 freedom<br />
                 tomorrow.
-              </h3>
+              </h2>
               <p className="text-xs text-slate-300/80 mt-2 max-w-xs">
                 Small consistent habits compound into lifelong mastery.
               </p>
@@ -1787,7 +1899,7 @@ export default function Dashboard() {
             habits={activeHabitsList}
             tracking={allTracking.filter(t => t.completion_date === today)}
             onCompleteHabit={(habit, options) => handleCompleteFromTimer(habit, options)}
-            onUndoHabit={(habit, snapshot) => handleUndoHabit(habit, snapshot)}
+            onUndoHabit={(habit, snapshot, options) => handleUndoHabit(habit, snapshot, options)}
           />
         </Suspense>
       )}
