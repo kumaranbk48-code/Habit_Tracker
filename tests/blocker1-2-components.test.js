@@ -478,6 +478,10 @@ async function loadComponentTestBundle() {
                 path: 'auth-context-shim',
                 namespace: 'shim',
               }));
+              build.onResolve({ filter: /networkStatus(\.js)?$/ }, () => ({
+                path: 'network-status-shim',
+                namespace: 'shim',
+              }));
               build.onResolve({ filter: /^(react-router-dom|canvas-confetti|@capacitor\/core|lucide-react|framer-motion)$/ }, (args) => ({
                 path: args.path,
                 namespace: 'shim',
@@ -486,6 +490,17 @@ async function loadComponentTestBundle() {
                 if (args.path === 'auth-context-shim') {
                   return {
                     contents: `export function useAuth() { return globalThis.__TEST_AUTH_STATE__ || { user: null, session: null }; }`,
+                    loader: 'js',
+                  };
+                }
+                if (args.path === 'network-status-shim') {
+                  return {
+                    contents: `
+                    export function getOnlineStatus() { return globalThis.__TEST_ONLINE__ !== false; }
+                    export function getConnectionDetail() { return 'online'; }
+                    export function subscribeConnectivity(cb) { cb({ isOnline: true, isChecking: false }); return () => {}; }
+                    export async function verifyServerReachability() { return true; }
+                    `,
                     loader: 'js',
                   };
                 }

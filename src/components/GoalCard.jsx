@@ -70,7 +70,7 @@ export default function GoalCard({
     : goalProgress.hasChildren
       ? goalProgress.status
       : (goal.status || 'Pending');
-  const isGoalCompleted = goal?.status !== 'On Hold' && (effectiveStatus === 'Completed' || goal.status === 'Completed');
+  const isGoalCompleted = effectiveStatus === 'Completed';
 
   const handleMilestoneAdd = async () => {
     const title = newTitle.trim();

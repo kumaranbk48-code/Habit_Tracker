@@ -223,7 +223,7 @@ test('FIX 6: Quick Log on a Completed goal keeps Completed on +1 and confirms be
 
   const cardCode = fs.readFileSync(path.join(ROOT, 'src', 'components', 'GoalCard.jsx'), 'utf8');
   const goalsCode = fs.readFileSync(path.join(ROOT, 'src', 'pages', 'Goals.jsx'), 'utf8');
-  assert.ok(cardCode.includes("effectiveStatus === 'Completed' || goal.status === 'Completed'"));
+  assert.ok(cardCode.includes("const isGoalCompleted = effectiveStatus === 'Completed';"));
   assert.ok(goalsCode.includes('This will reopen the goal as In Progress. Continue?'));
   assert.ok(goalsCode.includes("confirmLabel: 'Reopen'"));
 });

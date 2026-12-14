@@ -177,7 +177,7 @@ export default function Goals() {
           ...g,
           goal_type: meta.goal_type || g.goal_type || 'Target',
           target_value: meta.target_value !== undefined ? meta.target_value : (g.target_value !== undefined && g.target_value !== null ? g.target_value : null),
-          current_value: meta.current_value !== undefined ? meta.current_value : (g.current_value !== undefined && g.current_value !== null ? g.current_value : 0),
+          current_value: g.current_value !== undefined && g.current_value !== null ? g.current_value : 0,
           start_value: meta.start_value !== undefined ? meta.start_value : (g.start_value !== undefined && g.start_value !== null ? g.start_value : 0),
           unit: meta.unit !== undefined ? meta.unit : (g.unit || ''),
           start_date: meta.start_date || g.start_date || (g.created_at ? formatLocalYMD(new Date(g.created_at)) : formatLocalYMD()),
@@ -408,7 +408,6 @@ export default function Goals() {
         const metaEntry = {
           goal_type: form.goal_type || 'Target',
           target_value: hasQty ? Number(form.target_value) : null,
-          current_value: hasQty ? (Number(form.current_value) || 0) : 0,
           start_value: hasQty ? (Number(form.start_value) || 0) : 0,
           unit: hasQty ? (form.unit?.trim() || '') : '',
           start_date: form.start_date,
@@ -624,30 +623,16 @@ export default function Goals() {
     invalidateSharedCache('/api/goals');
 
     const prevCurrentValue = targetGoal.current_value;
-    const prevHadLocalMeta = Boolean(getLocalGoalsMeta(opOwnerId)[id]);
 
     // Instant optimistic update on this single row using latest state
     applyGoalsUpdate((prev) =>
       prev.map((g) => (g.id === id ? { ...g, current_value: Number(newValue), status: newStatus } : g))
     );
 
-    const localMeta = getLocalGoalsMeta(opOwnerId);
-    if (localMeta[id]) {
-      localMeta[id].current_value = Number(newValue);
-      saveLocalGoalsMeta(localMeta, opOwnerId);
-    }
-
     const rollbackProgressRow = () => {
       if (goalOpSeqRef.current[id] !== nextOpId || ownerIdRef.current !== opOwnerId) return;
       bumpRowEpoch(goalRowEpochRef.current, id);
       goalsMutationSeqRef.current += 1;
-      if (prevHadLocalMeta) {
-        const revertMeta = getLocalGoalsMeta(opOwnerId);
-        if (revertMeta[id]) {
-          revertMeta[id].current_value = prevCurrentValue;
-          saveLocalGoalsMeta(revertMeta, opOwnerId);
-        }
-      }
       const rolledBackGoals = applyGoalsUpdate((prev) =>
         prev.map((g) => {
           if (g.id !== id) return g;
