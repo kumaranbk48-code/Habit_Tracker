@@ -68,30 +68,32 @@ export default function PWAInstallBanner() {
   if (!show || installed || isNative || isModalOpen) return null;
 
   return (
-    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-sm toast-enter">
-      <div className="bg-white dark:bg-[#1a2129] border border-[#e2e8ec] dark:border-[#2a343d] rounded-2xl shadow-2xl p-4 flex flex-col gap-2">
-        <div className="flex items-center gap-3">
+    <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-sm toast-enter">
+      <div className="bg-white dark:bg-[#1a2129] border border-[#e2e8ec] dark:border-[#2a343d] rounded-2xl shadow-2xl p-3.5 sm:p-4 flex flex-col gap-2">
+        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3">
           <div className="w-10 h-10 bg-[#3d7a75] rounded-xl flex items-center justify-center flex-shrink-0">
             <Download size={18} className="text-white" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="font-semibold text-slate-900 dark:text-white text-sm">
+            <p className="font-semibold text-slate-900 dark:text-white text-sm leading-snug">
               {isAndroidWeb ? 'Install HabiZ Android App' : 'Install HabiZ'}
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              {isAndroidWeb ? 'Full offline habits, exact alarms & sync' : 'Add to home screen for offline access'}
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-snug break-words">
+              {isAndroidWeb ? 'Offline habits, exact alarms & sync' : 'Add to home screen for offline access'}
             </p>
           </div>
           <button
+            type="button"
             onClick={handleInstall}
-            className="flex-shrink-0 bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold px-3.5 py-2 rounded-xl transition-all shadow-md shadow-teal-950/40 cursor-pointer"
+            className="flex-shrink-0 min-h-[36px] bg-[#178274] hover:bg-[#136c60] text-white text-xs font-bold px-3 sm:px-3.5 py-2 rounded-xl transition-all shadow-md shadow-teal-950/40 cursor-pointer"
           >
             {isAndroidWeb ? 'Download' : 'Install'}
           </button>
           <button
+            type="button"
             onClick={handleDismiss}
             aria-label="Dismiss banner"
-            className="flex-shrink-0 p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+            className="flex-shrink-0 min-w-[32px] min-h-[32px] flex items-center justify-center p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
           >
             <X size={14} />
           </button>

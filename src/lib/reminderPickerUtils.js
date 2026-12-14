@@ -71,6 +71,74 @@ export function formatGoalPickerLabel(goal) {
   return `${name}${deadline}${suffix}`;
 }
 
+export function hasTargetDeadline(target) {
+  return Boolean(target?.target_date);
+}
+
+export function countActiveTargets(items = [], isCompleted = () => false) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  return items.filter((item) => !isCompleted(item)).length;
+}
+
+/**
+ * Resolves mode-specific reminder fields so Deadline Alert and Recurring Routine
+ * state remain strictly consistent across initial open, edits, and target switches.
+ * Undated targets default to Recurring Routine and route explicitly through custom date
+ * when Deadline Alert is chosen.
+ */
+export function resolveModeForReminderTarget({
+  targetType = 'habit',
+  target = null,
+  requestedMode = null,
+  todayYMD = '',
+  existingRemindOnDate = '',
+  existingDaysBeforeDeadline = 0,
+} = {}) {
+  if (targetType === 'habit') {
+    return {
+      reminder_mode: 'scheduled',
+      use_custom_date: false,
+      remind_on_date: '',
+      days_before_deadline: 0,
+    };
+  }
+
+  const targetHasDeadline = hasTargetDeadline(target);
+  const defaultMode = targetType === 'goal' && targetHasDeadline
+    ? 'deadline_proximity'
+    : 'scheduled';
+
+  const mode = requestedMode === 'deadline_proximity' || requestedMode === 'scheduled'
+    ? requestedMode
+    : defaultMode;
+
+  if (mode === 'deadline_proximity') {
+    if (targetHasDeadline) {
+      const useCustom = Boolean(existingRemindOnDate);
+      return {
+        reminder_mode: 'deadline_proximity',
+        use_custom_date: useCustom,
+        remind_on_date: useCustom ? String(existingRemindOnDate).slice(0, 10) : '',
+        days_before_deadline: useCustom ? 0 : (Number(existingDaysBeforeDeadline) || 0),
+      };
+    }
+
+    return {
+      reminder_mode: 'deadline_proximity',
+      use_custom_date: true,
+      remind_on_date: existingRemindOnDate ? String(existingRemindOnDate).slice(0, 10) : todayYMD,
+      days_before_deadline: 0,
+    };
+  }
+
+  return {
+    reminder_mode: 'scheduled',
+    use_custom_date: false,
+    remind_on_date: '',
+    days_before_deadline: 0,
+  };
+}
+
 /**
  * Formats Learning Roadmap (journey) picker option text, appending " (Completed)"
  * for completed journeys.

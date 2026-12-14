@@ -665,7 +665,7 @@ export default function LearningHubDashboard() {
           </div>
           <div className="p-3.5 bg-sky-500/10 border border-sky-500/20 rounded-2xl text-center">
             <div className="text-2xl font-black text-sky-300">{stats?.totalActiveDays ?? 0}</div>
-            <div className="text-xs text-slate-400 mt-0.5">Active Days</div>
+            <div className="text-xs text-slate-400 mt-0.5">{(stats?.totalActiveDays ?? 0) === 1 ? 'Active Day' : 'Active Days'}</div>
           </div>
           <div className="p-3.5 bg-indigo-500/10 border border-indigo-500/20 rounded-2xl text-center">
             <div className="text-2xl font-black text-indigo-300">{stats?.topicsCompleted ?? 0}</div>

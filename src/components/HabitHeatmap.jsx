@@ -1,62 +1,14 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, Flame, Sparkles } from 'lucide-react';
 import { computeHeatmapCellStats, getHeatmapLevel } from '../lib/habitEligibility';
+import { buildTrailing365MonthsData } from '../lib/heatmapUtils';
 
-function getMonthsData(today) {
-  const monthsData = [];
-  const startMonth = new Date(today.getFullYear(), today.getMonth() - 11, 1);
-
-  const cur = new Date(startMonth);
-  while (cur <= today) {
-    const year = cur.getFullYear();
-    const month = cur.getMonth();
-    const monthName = cur.toLocaleDateString('en-US', { month: 'short' });
-
-    // Number of days in this month
-    const lastDayOfMonth = new Date(year, month + 1, 0).getDate();
-    const daysInMonth = [];
-
-    for (let d = 1; d <= lastDayOfMonth; d++) {
-      const date = new Date(year, month, d);
-      if (date <= today) {
-        daysInMonth.push(date);
-      }
-    }
-
-    // Group days into weeks (columns)
-    const weeks = [];
-    let currentWeek = Array(7).fill(null);
-
-    daysInMonth.forEach((date) => {
-      const dayOfWeek = date.getDay(); // 0 (Sun) to 6 (Sat)
-      const y = date.getFullYear();
-      const m = String(date.getMonth() + 1).padStart(2, '0');
-      const d = String(date.getDate()).padStart(2, '0');
-      currentWeek[dayOfWeek] = `${y}-${m}-${d}`;
-
-      // End of week or end of days in this month
-      if (dayOfWeek === 6 || date.getDate() === daysInMonth[daysInMonth.length - 1].getDate()) {
-        weeks.push(currentWeek);
-        currentWeek = Array(7).fill(null);
-      }
-    });
-
-    monthsData.push({
-      year,
-      month,
-      label: monthName,
-      weeks,
-    });
-
-    cur.setDate(1);
-    cur.setMonth(cur.getMonth() + 1);
-  }
-  return monthsData;
-}
+export { buildTrailing365MonthsData };
 
 export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
   const [tooltip, setTooltip] = useState(null);
+  const scrollContainerRef = useRef(null);
 
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
@@ -69,11 +21,24 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, []);
 
-  const monthsData = useMemo(() => {
-    const today = new Date();
-    today.setHours(23, 59, 59, 999);
-    return getMonthsData(today);
+  const todayYMD = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }, []);
+
+  const monthsData = useMemo(() => buildTrailing365MonthsData(new Date()), []);
+
+  // Keep today's cell (on the right edge) visible initially on narrow screens
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (el.scrollWidth > el.clientWidth) {
+      el.scrollLeft = el.scrollWidth - el.clientWidth;
+    }
+  }, [monthsData]);
 
   const totalCompletions = useMemo(() =>
     Object.values(data).reduce((s, d) => s + (d?.completed || 0), 0), [data]);
@@ -123,21 +88,21 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-950/60 border border-teal-500/30 text-teal-300 text-xs font-semibold">
             <Sparkles size={13} className="text-teal-400" />
             <span className="font-mono font-bold">{totalCompletions.toLocaleString()}</span>
-            <span>completions</span>
+            <span>{totalCompletions === 1 ? 'completion' : 'completions'}</span>
           </div>
 
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.06] text-slate-300 text-xs font-semibold">
             <Flame size={13} className="text-amber-400" />
             <span className="font-mono font-bold text-white">{activeDays}</span>
-            <span>active days</span>
+            <span>{activeDays === 1 ? 'active day' : 'active days'}</span>
           </div>
         </div>
       </div>
 
-      {/* Heatmap Matrix Centered & Gracefully Aligned */}
-      <div className="overflow-x-auto pb-2 relative z-10 custom-scrollbar">
+      {/* Heatmap Matrix Oldest-to-Newest (Left to Right) */}
+      <div ref={scrollContainerRef} className="overflow-x-auto pb-2 relative z-10 custom-scrollbar">
         <div className="min-w-max flex justify-start lg:justify-center gap-3 sm:gap-4 lg:gap-5 items-start mx-auto px-1">
-          {monthsData.slice().reverse().map((m) => (
+          {monthsData.map((m) => (
             <div key={`${m.year}-${m.month}`} className="flex flex-col items-center">
               <div className="flex" style={{ gap: '3px' }}>
                 {m.weeks.map((week, wi) => (
@@ -148,6 +113,7 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                       const { completed, total: effectiveTotal, pct } = computeHeatmapCellStats(dayData, totalHabits);
                       const level = getHeatmapLevel(completed, effectiveTotal);
                       const colorClass = getCellColorClass(level);
+                      const isToday = date === todayYMD;
                       const selectCell = (el) => {
                         setTooltip({
                           date,
@@ -161,7 +127,10 @@ export default function HabitHeatmap({ data = {}, totalHabits = 0 }) {
                       return (
                         <div
                           key={di}
-                          className={`heatmap-cell border transition-transform duration-150 cursor-pointer ${colorClass}`}
+                          data-date={date}
+                          data-today={isToday ? 'true' : undefined}
+                          aria-label={`${date}: ${completed} of ${effectiveTotal} habits (${pct}%)`}
+                          className={`heatmap-cell border transition-transform duration-150 cursor-pointer ${colorClass} ${isToday ? 'ring-1 ring-teal-300 ring-offset-1 ring-offset-[#0b131a]' : ''}`}
                           style={{
                             width: 11,
                             height: 11,

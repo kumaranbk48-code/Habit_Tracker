@@ -131,3 +131,25 @@ export function computeGoalPaceMetrics(goal, today = new Date()) {
     dailyNeeded,
   };
 }
+
+const CURRENCY_PREFIX_RE = /^(?:[$€£¥₹₩₽₺₦₱₪₫฿]|(?:US|CA|AU|NZ|HK|SG)\$|USD|EUR|GBP|INR|JPY|CAD|AUD|CHF)$/i;
+
+/**
+ * Formats a goal progress numerator/denominator with unit placement matching user
+ * conventions: currency prefixes precede numbers ("$80 / 70"), while measurement
+ * units follow the numbers ("80 / 70 kg").
+ */
+export function formatGoalValueRange(currentVal, targetVal, unit = '') {
+  const curStr = (Number(currentVal) || 0).toLocaleString();
+  const tgtStr = (Number(targetVal) || 0).toLocaleString();
+  const trimmedUnit = typeof unit === 'string' ? unit.trim() : '';
+  if (!trimmedUnit) return `${curStr} / ${tgtStr}`;
+
+  if (/^[$€£¥₹₩₽₺₦₱₪₫฿]$/.test(trimmedUnit)) {
+    return `${trimmedUnit}${curStr} / ${tgtStr}`;
+  }
+  if (CURRENCY_PREFIX_RE.test(trimmedUnit)) {
+    return `${trimmedUnit} ${curStr} / ${tgtStr}`;
+  }
+  return `${curStr} / ${tgtStr} ${trimmedUnit}`;
+}

@@ -457,7 +457,7 @@ export default function Profile() {
             {dashStats ? (
               <div className="text-lg sm:text-xl font-black text-amber-400 mt-0.5 flex items-center gap-1">
                 <span>{streak}</span>
-                <span className="text-xs font-normal text-slate-400">days 🔥</span>
+                <span className="text-xs font-normal text-slate-400">{streak === 1 ? 'day' : 'days'} 🔥</span>
               </div>
             ) : loadError ? (
               <div className="text-lg sm:text-xl font-bold text-slate-500 mt-0.5">--</div>
@@ -471,7 +471,7 @@ export default function Profile() {
             {dashStats ? (
               <div className="text-lg sm:text-xl font-black text-teal-300 mt-0.5 flex items-center gap-1">
                 <span>{longestStreak}</span>
-                <span className="text-xs font-normal text-slate-400">days 🏆</span>
+                <span className="text-xs font-normal text-slate-400">{longestStreak === 1 ? 'day' : 'days'} 🏆</span>
               </div>
             ) : loadError ? (
               <div className="text-lg sm:text-xl font-bold text-slate-500 mt-0.5">--</div>
@@ -485,7 +485,7 @@ export default function Profile() {
             {dashStats ? (
               <div className="text-lg sm:text-xl font-black text-white mt-0.5 flex items-center gap-1">
                 <span>{totalCompletions}</span>
-                <span className="text-xs font-normal text-slate-400">rituals ✅</span>
+                <span className="text-xs font-normal text-slate-400">{totalCompletions === 1 ? 'ritual' : 'rituals'} ✅</span>
               </div>
             ) : loadError ? (
               <div className="text-lg sm:text-xl font-bold text-slate-500 mt-0.5">--</div>

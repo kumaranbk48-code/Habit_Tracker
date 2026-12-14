@@ -73,10 +73,12 @@ export default function TopBar({ onOpenMobileMenu }) {
           <button
             type="button"
             onClick={handleOpenSearch}
-            className="group relative flex items-center gap-2 sm:gap-2.5 w-24 min-[380px]:w-28 sm:w-56 md:w-64 min-h-[38px] pl-7 sm:pl-8 pr-2 sm:pr-2.5 py-1.5 text-xs rounded-xl bg-[#0e1620] border border-white/[0.08] hover:border-teal-500/40 text-slate-400 hover:text-slate-200 transition-all cursor-pointer shadow-xs text-left"
+            aria-label="Search habits"
+            className="group relative flex items-center gap-1.5 sm:gap-2.5 w-auto sm:w-56 md:w-64 min-h-[38px] pl-7 sm:pl-8 pr-2.5 py-1.5 text-xs rounded-xl bg-[#0e1620] border border-white/[0.08] hover:border-teal-500/40 text-slate-400 hover:text-slate-200 transition-all cursor-pointer shadow-xs text-left flex-shrink-0"
           >
             <Search size={14} className="absolute left-2 sm:left-2.5 top-1/2 -translate-y-1/2 text-slate-400 group-hover:text-teal-400 transition-colors pointer-events-none" />
-            <span className="truncate">Search Habits...</span>
+            <span className="sm:hidden font-medium">Search</span>
+            <span className="hidden sm:inline truncate">Search Habits...</span>
             <kbd className="hidden sm:inline-flex items-center gap-0.5 ml-auto text-[10px] font-mono font-bold text-slate-400 bg-white/[0.05] border border-white/[0.08] px-1.5 py-0.5 rounded-md">
               <span className="text-[11px]">⌘</span>K
             </kbd>

@@ -20,12 +20,15 @@ import {
   validateReminderDeadline,
 } from '../lib/goalReminderUtils';
 import {
+  countActiveTargets,
   formatGoalPickerLabel,
   formatJourneyPickerLabel,
   getFirstActiveTargetId,
+  hasTargetDeadline,
   isGoalCompleted,
   isJourneyCompleted,
   resolveEditedTargetId,
+  resolveModeForReminderTarget,
   sortTargetsActiveFirst,
 } from '../lib/reminderPickerUtils';
 import {
@@ -160,6 +163,8 @@ export default function Reminders() {
   const [deletingReminder, setDeletingReminder] = useState(false);
   const fetchSeqRef = useRef(0);
   const lastPermWarnAtRef = useRef(0);
+  const userSelectedTargetRef = useRef({ habit: false, goal: false, journey: false });
+  const userSelectedModeRef = useRef(false);
 
   const notifyIfAlarmPermissionMissing = useCallback(async () => {
     if (!isNative) return;
@@ -374,18 +379,40 @@ export default function Reminders() {
   const openAdd = (preferredType = 'habit', preferredId = '') => {
     setEditing(null);
     setFormError('');
+    userSelectedTargetRef.current = {
+      habit: preferredType === 'habit' && Boolean(preferredId),
+      goal: preferredType === 'goal' && Boolean(preferredId),
+      journey: (preferredType === 'learning_journey' || preferredType === 'learning_topic') && Boolean(preferredId),
+    };
+    userSelectedModeRef.current = false;
+
+    const normalizedType = preferredType === 'learning_topic' ? 'learning_journey' : preferredType;
+    const nextGoalId = normalizedType === 'goal'
+      ? (preferredId || getFirstActiveTargetId(goals, isGoalCompleted))
+      : getFirstActiveTargetId(goals, isGoalCompleted);
+    const nextJourneyId = normalizedType === 'learning_journey'
+      ? (preferredId || getFirstActiveTargetId(journeys, isJourneyCompleted))
+      : getFirstActiveTargetId(journeys, isJourneyCompleted);
+    const targetForMode = normalizedType === 'goal'
+      ? goals.find((g) => String(g.id) === String(nextGoalId))
+      : normalizedType === 'learning_journey'
+        ? journeys.find((j) => String(j.id) === String(nextJourneyId))
+        : null;
+    const modeState = resolveModeForReminderTarget({
+      targetType: normalizedType,
+      target: targetForMode,
+      todayYMD: formatLocalYMD(new Date()),
+    });
+
     const initialTime = '08:00';
     setForm({
-      target_type: preferredType === 'learning_topic' ? 'learning_journey' : preferredType,
-      habit_id: preferredType === 'habit' ? (preferredId || habits[0]?.id || '') : (habits[0]?.id || ''),
-      goal_id: preferredType === 'goal' ? (preferredId || getFirstActiveTargetId(goals, isGoalCompleted)) : getFirstActiveTargetId(goals, isGoalCompleted),
+      target_type: normalizedType,
+      habit_id: normalizedType === 'habit' ? (preferredId || habits[0]?.id || '') : (habits[0]?.id || ''),
+      goal_id: nextGoalId,
       milestone_id: '',
-      journey_id: (preferredType === 'learning_journey' || preferredType === 'learning_topic') ? (preferredId || getFirstActiveTargetId(journeys, isJourneyCompleted)) : getFirstActiveTargetId(journeys, isJourneyCompleted),
+      journey_id: nextJourneyId,
       topic_id: '',
-      reminder_mode: preferredType === 'goal' ? 'deadline_proximity' : 'scheduled',
-      days_before_deadline: 0,
-      remind_on_date: '',
-      use_custom_date: false,
+      ...modeState,
       reminder_time: initialTime,
       alerts: [initialTime],
       custom_text: '',
@@ -396,6 +423,65 @@ export default function Reminders() {
     });
     setModalOpen(true);
   };
+
+  // Auto-select the sole/first active Roadmap (or Goal/Habit) once loaded without overriding manual choice
+  useEffect(() => {
+    if (!modalOpen || editing) return;
+    const todayYMD = formatLocalYMD(new Date());
+
+    if (form.target_type === 'learning_journey') {
+      const firstActive = getFirstActiveTargetId(journeys, isJourneyCompleted);
+      const currentValid = Boolean(form.journey_id) && journeys.some((j) => String(j.id) === String(form.journey_id));
+      if (!currentValid && firstActive && !userSelectedTargetRef.current.journey) {
+        const nextJourney = journeys.find((j) => String(j.id) === String(firstActive));
+        const modeState = resolveModeForReminderTarget({
+          targetType: 'learning_journey',
+          target: nextJourney,
+          requestedMode: userSelectedModeRef.current ? form.reminder_mode : null,
+          todayYMD,
+          existingRemindOnDate: form.remind_on_date,
+          existingDaysBeforeDeadline: form.days_before_deadline,
+        });
+        setForm((prev) => ({
+          ...prev,
+          journey_id: firstActive,
+          topic_id: '',
+          ...modeState,
+        }));
+      }
+      return;
+    }
+
+    if (form.target_type === 'goal') {
+      const firstActive = getFirstActiveTargetId(goals, isGoalCompleted);
+      const currentValid = Boolean(form.goal_id) && goals.some((g) => String(g.id) === String(form.goal_id));
+      if (!currentValid && firstActive && !userSelectedTargetRef.current.goal) {
+        const nextGoal = goals.find((g) => String(g.id) === String(firstActive));
+        const modeState = resolveModeForReminderTarget({
+          targetType: 'goal',
+          target: nextGoal,
+          requestedMode: userSelectedModeRef.current ? form.reminder_mode : null,
+          todayYMD,
+          existingRemindOnDate: form.remind_on_date,
+          existingDaysBeforeDeadline: form.days_before_deadline,
+        });
+        setForm((prev) => ({
+          ...prev,
+          goal_id: firstActive,
+          milestone_id: '',
+          ...modeState,
+        }));
+      }
+      return;
+    }
+
+    if (form.target_type === 'habit') {
+      const currentValid = Boolean(form.habit_id) && habits.some((h) => String(h.id) === String(form.habit_id));
+      if (!currentValid && habits[0]?.id && !userSelectedTargetRef.current.habit) {
+        setForm((prev) => ({ ...prev, habit_id: habits[0].id }));
+      }
+    }
+  }, [modalOpen, editing, form.target_type, form.journey_id, form.goal_id, form.habit_id, form.reminder_mode, form.remind_on_date, form.days_before_deadline, journeys, goals, habits]);
 
   // Handle incoming navigation state (e.g. from Goal card or Learning Hub "Set Reminder")
   useEffect(() => {
@@ -431,6 +517,8 @@ export default function Reminders() {
   const openEdit = (reminder) => {
     setEditing(reminder);
     setFormError('');
+    userSelectedTargetRef.current = { habit: true, goal: true, journey: true };
+    userSelectedModeRef.current = true;
     const parsedAlerts = Array.isArray(reminder.alerts) && reminder.alerts.length > 0
       ? reminder.alerts.map(getTimeValue)
       : [getTimeValue(reminder.reminder_time)];
@@ -442,25 +530,43 @@ export default function Reminders() {
       || (reminder.topic_id ? journeys.find((j) => (j.topics || []).some((t) => t.id === reminder.topic_id))?.id : '')
       || '';
     const resolvedJourneyId = resolveEditedTargetId(journeys, rawJourneyId, isJourneyCompleted);
+    const resolvedGoalId = targetType === 'goal' ? resolveEditedTargetId(goals, reminder.goal_id, isGoalCompleted) : '';
+    const normalizedFormType = targetType === 'learning_topic' ? 'learning_journey' : targetType;
+    const editJourneyObj = journeys.find((j) => String(j.id) === String(resolvedJourneyId)) || reminder.learning_journeys || null;
+    const editTopicObj = (editJourneyObj?.topics || []).find((t) => String(t.id) === String(reminder.topic_id)) || reminder.learning_topics || null;
+    const editGoalObj = goals.find((g) => String(g.id) === String(resolvedGoalId)) || reminder.goals || null;
+    const editTargetEntity = targetType === 'goal'
+      ? editGoalObj
+      : isLearning
+        ? (editTopicObj || editJourneyObj)
+        : null;
+    const normalizedRequestedMode = reminder.reminder_mode === 'deadline_proximity'
+      ? 'deadline_proximity'
+      : ['scheduled', 'smart_nudge', 'alarm'].includes(reminder.reminder_mode)
+        ? 'scheduled'
+        : null;
+    const modeState = resolveModeForReminderTarget({
+      targetType: normalizedFormType,
+      target: editTargetEntity,
+      requestedMode: normalizedRequestedMode,
+      todayYMD: formatLocalYMD(new Date()),
+      existingRemindOnDate: reminder.remind_on_date || '',
+      existingDaysBeforeDeadline: getEffectiveDaysBeforeDeadline(reminder),
+    });
 
     setForm({
-      target_type: targetType === 'learning_topic' ? 'learning_journey' : targetType,
+      target_type: normalizedFormType,
       habit_id: targetType === 'habit' ? (reminder.habit_id || habits[0]?.id || '') : '',
-      goal_id: targetType === 'goal' ? resolveEditedTargetId(goals, reminder.goal_id, isGoalCompleted) : '',
+      goal_id: resolvedGoalId,
       milestone_id: targetType === 'goal' ? (reminder.milestone_id || '') : '',
       journey_id: isLearning ? resolvedJourneyId : '',
       topic_id: isLearning ? (reminder.topic_id || '') : '',
-      reminder_mode: ['scheduled', 'deadline_proximity', 'smart_nudge'].includes(reminder.reminder_mode)
-        ? reminder.reminder_mode
-        : (targetType === 'goal' ? 'deadline_proximity' : 'scheduled'),
-      days_before_deadline: getEffectiveDaysBeforeDeadline(reminder),
-      remind_on_date: reminder.remind_on_date ? String(reminder.remind_on_date).slice(0, 10) : '',
-      use_custom_date: Boolean(reminder.remind_on_date),
+      ...modeState,
       reminder_time: mainTime,
       alerts: parsedAlerts,
       custom_text: reminder.custom_text || '',
       routine_window: getReminderRoutineWindow({
-        reminder_mode: reminder.reminder_mode,
+        reminder_mode: modeState.reminder_mode,
         reminder_time: mainTime,
         alerts: parsedAlerts,
       }),
@@ -570,10 +676,11 @@ export default function Reminders() {
 
     const todayStr = formatLocalYMD(new Date());
     if (effectiveMode === 'deadline_proximity') {
+      const useCustomForSubmit = Boolean(form.use_custom_date || !targetDeadline);
       const check = validateReminderDeadline({
         reminderMode: effectiveMode,
-        remindOnDate: form.use_custom_date ? form.remind_on_date : '',
-        useCustomDate: form.use_custom_date,
+        remindOnDate: useCustomForSubmit ? form.remind_on_date : '',
+        useCustomDate: useCustomForSubmit,
         targetDate: targetDeadline,
         todayStr,
       });
@@ -583,7 +690,7 @@ export default function Reminders() {
         return;
       }
 
-      if (form.use_custom_date && form.remind_on_date === todayStr) {
+      if (useCustomForSubmit && form.remind_on_date === todayStr) {
         const cleanMain = getTimeValue(form.reminder_time) || '08:00';
         const [th, tm] = cleanMain.split(':').map(Number);
         const nowCheck = new Date();
@@ -643,7 +750,7 @@ export default function Reminders() {
         alerts: cleanAlerts,
       });
       const cleanRoutine = getRoutineWindow(primaryTime);
-      const customDateVal = (effectiveMode === 'deadline_proximity' && form.use_custom_date && form.remind_on_date)
+      const customDateVal = (effectiveMode === 'deadline_proximity' && (form.use_custom_date || !targetDeadline) && form.remind_on_date)
         ? form.remind_on_date
         : null;
 
@@ -658,7 +765,7 @@ export default function Reminders() {
         reminder_time: cleanMainTime,
         alerts: cleanAlerts,
         routine_window: cleanRoutine,
-        days_before_deadline: customDateVal ? 0 : (Number(form.days_before_deadline) || 0),
+        days_before_deadline: effectiveMode === 'scheduled' ? 0 : (customDateVal ? 0 : (Number(form.days_before_deadline) || 0)),
         remind_on_date: customDateVal,
         days_of_week: effectiveMode === 'deadline_proximity'
           ? (Array.isArray(form.days_of_week) && form.days_of_week.length > 0 ? form.days_of_week : WEEKDAYS)
@@ -1174,7 +1281,7 @@ export default function Reminders() {
                 : (topicTitle ? `Learning Topic: "${topicTitle}"` : `Learning Roadmap: "${journeyTitle}"`);
 
               const subTargetLabel = isGoal && !milestoneTitle
-                ? (goalHasMilestones ? 'Whole goal • acknowledges today' : 'Whole goal')
+                ? 'Whole goal • completes goal'
                 : isLearning && topicTitle && journeyTitle
                 ? `Roadmap: ${journeyTitle}`
                 : isLearning && !topicTitle
@@ -1448,18 +1555,29 @@ export default function Reminders() {
                     type="button"
                     onClick={() => {
                       setFormError('');
+                      userSelectedTargetRef.current = { habit: false, goal: false, journey: false };
+                      userSelectedModeRef.current = false;
+                      const nextGoalId = item.type === 'goal' ? getFirstActiveTargetId(goals, isGoalCompleted) : '';
+                      const nextJourneyId = item.type === 'learning_journey' ? getFirstActiveTargetId(journeys, isJourneyCompleted) : '';
+                      const nextTargetObj = item.type === 'goal'
+                        ? goals.find((g) => String(g.id) === String(nextGoalId))
+                        : item.type === 'learning_journey'
+                          ? journeys.find((j) => String(j.id) === String(nextJourneyId))
+                          : null;
+                      const modeState = resolveModeForReminderTarget({
+                        targetType: item.type,
+                        target: nextTargetObj,
+                        todayYMD: formatLocalYMD(new Date()),
+                      });
                       setForm({
                         ...form,
                         target_type: item.type,
                         habit_id: item.type === 'habit' ? (habits[0]?.id || '') : '',
-                        goal_id: item.type === 'goal' ? getFirstActiveTargetId(goals, isGoalCompleted) : '',
+                        goal_id: nextGoalId,
                         milestone_id: '',
-                        journey_id: item.type === 'learning_journey' ? getFirstActiveTargetId(journeys, isJourneyCompleted) : '',
+                        journey_id: nextJourneyId,
                         topic_id: '',
-                        remind_on_date: '',
-                        use_custom_date: false,
-                        reminder_mode: item.type === 'goal' ? 'deadline_proximity' : 'scheduled',
-                        days_before_deadline: 0,
+                        ...modeState,
                         is_alarm: form.is_alarm,
                       });
                     }}
@@ -1500,26 +1618,46 @@ export default function Reminders() {
 
           {form.target_type === 'goal' && (
             <>
-              <div>
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Goal</label>
                 {goals.length === 0 ? (
                   <p className="text-xs text-amber-600 p-2 bg-amber-50 rounded-lg">No goals found. Please create one on the Goals page.</p>
                 ) : (
-                  <CustomSelect
-                    required
-                    value={form.goal_id}
-                    onChange={(e) => {
-                      setFormError('');
-                      setForm({ ...form, goal_id: e.target.value, milestone_id: '' });
-                    }}
-                    className="w-full px-3 py-2 border border-slate-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-[#14181c] dark:text-slate-100"
-                  >
-                    {sortTargetsActiveFirst(goals, isGoalCompleted).map((g) => (
-                      <option key={g.id} value={g.id} disabled={isGoalCompleted(g)}>
-                        {formatGoalPickerLabel(g)}
-                      </option>
-                    ))}
-                  </CustomSelect>
+                  <>
+                    <CustomSelect
+                      required
+                      disabled={!editing && countActiveTargets(goals, isGoalCompleted) === 0}
+                      placeholder={!editing && countActiveTargets(goals, isGoalCompleted) === 0 ? 'All goals completed' : 'Select a goal'}
+                      value={form.goal_id}
+                      onChange={(e) => {
+                        setFormError('');
+                        userSelectedTargetRef.current.goal = true;
+                        const nextGoalId = e.target.value;
+                        const nextGoalObj = goals.find((g) => String(g.id) === String(nextGoalId)) || null;
+                        const modeState = resolveModeForReminderTarget({
+                          targetType: 'goal',
+                          target: nextGoalObj,
+                          requestedMode: userSelectedModeRef.current ? form.reminder_mode : null,
+                          todayYMD: formatLocalYMD(new Date()),
+                          existingRemindOnDate: form.remind_on_date,
+                          existingDaysBeforeDeadline: form.days_before_deadline,
+                        });
+                        setForm({ ...form, goal_id: nextGoalId, milestone_id: '', ...modeState });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-[#14181c] dark:text-slate-100"
+                    >
+                      {sortTargetsActiveFirst(goals, isGoalCompleted).map((g) => (
+                        <option key={g.id} value={g.id} disabled={isGoalCompleted(g)}>
+                          {formatGoalPickerLabel(g)}
+                        </option>
+                      ))}
+                    </CustomSelect>
+                    {!editing && countActiveTargets(goals, isGoalCompleted) === 0 && (
+                      <p role="status" className="text-xs text-amber-600 dark:text-amber-300 p-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-500/20 rounded-lg">
+                        All goals are completed and cannot be selected for new reminders. Create or reopen a goal on the Goals page to add one.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1552,26 +1690,46 @@ export default function Reminders() {
 
           {form.target_type === 'learning_journey' && (
             <>
-              <div>
+              <div className="space-y-2">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Learning Roadmap</label>
                 {journeys.length === 0 ? (
                   <p className="text-xs text-amber-600 p-2 bg-amber-50 rounded-lg">No learning journeys found. Please create one in Learning Hub.</p>
                 ) : (
-                  <CustomSelect
-                    required
-                    value={form.journey_id}
-                    onChange={(e) => {
-                      setFormError('');
-                      setForm({ ...form, journey_id: e.target.value, topic_id: '' });
-                    }}
-                    className="w-full px-3 py-2 border border-slate-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-[#14181c] dark:text-slate-100"
-                  >
-                    {sortTargetsActiveFirst(journeys, isJourneyCompleted).map((j) => (
-                      <option key={j.id} value={j.id} disabled={isJourneyCompleted(j)}>
-                        {formatJourneyPickerLabel(j)}
-                      </option>
-                    ))}
-                  </CustomSelect>
+                  <>
+                    <CustomSelect
+                      required
+                      disabled={!editing && countActiveTargets(journeys, isJourneyCompleted) === 0}
+                      placeholder={!editing && countActiveTargets(journeys, isJourneyCompleted) === 0 ? 'All roadmaps completed' : 'Select a learning roadmap'}
+                      value={form.journey_id}
+                      onChange={(e) => {
+                        setFormError('');
+                        userSelectedTargetRef.current.journey = true;
+                        const nextJourneyId = e.target.value;
+                        const nextJourneyObj = journeys.find((j) => String(j.id) === String(nextJourneyId)) || null;
+                        const modeState = resolveModeForReminderTarget({
+                          targetType: 'learning_journey',
+                          target: nextJourneyObj,
+                          requestedMode: userSelectedModeRef.current ? form.reminder_mode : null,
+                          todayYMD: formatLocalYMD(new Date()),
+                          existingRemindOnDate: form.remind_on_date,
+                          existingDaysBeforeDeadline: form.days_before_deadline,
+                        });
+                        setForm({ ...form, journey_id: nextJourneyId, topic_id: '', ...modeState });
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-[#14181c] dark:text-slate-100"
+                    >
+                      {sortTargetsActiveFirst(journeys, isJourneyCompleted).map((j) => (
+                        <option key={j.id} value={j.id} disabled={isJourneyCompleted(j)}>
+                          {formatJourneyPickerLabel(j)}
+                        </option>
+                      ))}
+                    </CustomSelect>
+                    {!editing && countActiveTargets(journeys, isJourneyCompleted) === 0 && (
+                      <p role="status" className="text-xs text-amber-600 dark:text-amber-300 p-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-500/20 rounded-lg">
+                        All learning roadmaps are completed and cannot be selected for new reminders. Create or reopen a roadmap in Learning Hub to add one.
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1591,7 +1749,17 @@ export default function Reminders() {
                       value={form.topic_id || ''}
                       onChange={(e) => {
                         setFormError('');
-                        setForm({ ...form, topic_id: e.target.value });
+                        const nextTopicId = e.target.value;
+                        const nextTopicObj = topicsList.find((tp) => String(tp.id) === String(nextTopicId)) || null;
+                        const modeState = resolveModeForReminderTarget({
+                          targetType: 'learning_journey',
+                          target: nextTopicObj || selectedJ,
+                          requestedMode: userSelectedModeRef.current ? form.reminder_mode : null,
+                          todayYMD: formatLocalYMD(new Date()),
+                          existingRemindOnDate: form.remind_on_date,
+                          existingDaysBeforeDeadline: form.days_before_deadline,
+                        });
+                        setForm({ ...form, topic_id: nextTopicId, ...modeState });
                       }}
                       className="w-full px-3 py-2 border border-slate-200 dark:border-[#2a343d] rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none text-sm dark:bg-[#14181c] dark:text-slate-100"
                     >
@@ -1612,148 +1780,260 @@ export default function Reminders() {
           )}
 
           {/* 3. Reminder Mode Toggle (Scheduled vs Deadline Proximity) */}
-          {(form.target_type === 'goal' || form.target_type === 'learning_journey') && (
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reminder Trigger Type</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFormError('');
-                    setForm({ ...form, reminder_mode: 'deadline_proximity', days_before_deadline: 0 });
-                  }}
-                  className={`p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
-                    form.reminder_mode === 'deadline_proximity'
-                      ? 'border-[#3d7a75] bg-[#e2f0ef] dark:bg-[#14302e] text-[#2c6560] dark:text-[#7cc3bb]'
-                      : 'border-slate-200 dark:border-[#2a343d] text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1 mb-0.5">
-                    <AlertTriangle size={13} /> Deadline Alert
+          {(form.target_type === 'goal' || form.target_type === 'learning_journey') && (() => {
+            const currentGoalTarget = goals.find((g) => String(g.id) === String(form.goal_id)) || null;
+            const currentJourneyTarget = journeys.find((j) => String(j.id) === String(form.journey_id)) || null;
+            const currentTopicTarget = (currentJourneyTarget?.topics || []).find((t) => String(t.id) === String(form.topic_id)) || null;
+            const currentTargetEntity = form.target_type === 'goal'
+              ? currentGoalTarget
+              : (currentTopicTarget || currentJourneyTarget);
+            const currentTargetHasDeadline = hasTargetDeadline(currentTargetEntity);
+            return (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reminder Trigger Type</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError('');
+                        userSelectedModeRef.current = true;
+                        const modeState = resolveModeForReminderTarget({
+                          targetType: form.target_type,
+                          target: currentTargetEntity,
+                          requestedMode: 'deadline_proximity',
+                          todayYMD: formatLocalYMD(new Date()),
+                          existingRemindOnDate: form.remind_on_date,
+                          existingDaysBeforeDeadline: form.days_before_deadline,
+                        });
+                        setForm({ ...form, ...modeState });
+                      }}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
+                        form.reminder_mode === 'deadline_proximity'
+                          ? 'border-[#3d7a75] bg-[#e2f0ef] dark:bg-[#14302e] text-[#2c6560] dark:text-[#7cc3bb]'
+                          : 'border-slate-200 dark:border-[#2a343d] text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1 mb-0.5">
+                        <AlertTriangle size={13} /> Deadline Alert
+                      </div>
+                      <span className="text-[10px] opacity-80">
+                        {currentTargetHasDeadline ? 'Notify X days before or pick a date' : 'Pick a specific alert date'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError('');
+                        userSelectedModeRef.current = true;
+                        const modeState = resolveModeForReminderTarget({
+                          targetType: form.target_type,
+                          target: currentTargetEntity,
+                          requestedMode: 'scheduled',
+                          todayYMD: formatLocalYMD(new Date()),
+                        });
+                        setForm({ ...form, ...modeState });
+                      }}
+                      className={`p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
+                        form.reminder_mode === 'scheduled'
+                          ? 'border-[#3d7a75] bg-[#e2f0ef] dark:bg-[#14302e] text-[#2c6560] dark:text-[#7cc3bb]'
+                          : 'border-slate-200 dark:border-[#2a343d] text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <div className="font-bold flex items-center gap-1 mb-0.5">
+                        <Clock size={13} /> Recurring Routine
+                      </div>
+                      <span className="text-[10px] opacity-80">Check-in at set time & days</span>
+                    </button>
                   </div>
-                  <span className="text-[10px] opacity-80">Notify X days before or pick a date</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFormError('');
-                    setForm({ ...form, reminder_mode: 'scheduled' });
-                  }}
-                  className={`p-2.5 rounded-xl border text-left text-xs font-medium transition-all ${
-                    form.reminder_mode === 'scheduled'
-                      ? 'border-[#3d7a75] bg-[#e2f0ef] dark:bg-[#14302e] text-[#2c6560] dark:text-[#7cc3bb]'
-                      : 'border-slate-200 dark:border-[#2a343d] text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <div className="font-bold flex items-center gap-1 mb-0.5">
-                    <Clock size={13} /> Recurring Routine
-                  </div>
-                  <span className="text-[10px] opacity-80">Check-in at set time & days</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 4. Days Before Deadline / Custom Date Selector (when deadline_proximity is active) */}
-          {form.reminder_mode === 'deadline_proximity' ? (
-            <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/60 dark:border-[#2a343d] space-y-2.5">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                When should we alert you?
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                {[
-                  { days: 7, label: '7 Days Before' },
-                  { days: 3, label: '3 Days Before' },
-                  { days: 1, label: '1 Day Before' },
-                  { days: 0, label: 'On Target Date' },
-                ].map(opt => (
-                  <button
-                    key={opt.days}
-                    type="button"
-                    onClick={() => {
-                      setFormError('');
-                      setForm({
-                        ...form,
-                        use_custom_date: false,
-                        remind_on_date: '',
-                        days_before_deadline: opt.days,
-                      });
-                    }}
-                    className={`p-2 rounded-lg text-xs font-bold transition-all text-center ${
-                      !form.use_custom_date && form.days_before_deadline === opt.days
-                        ? 'bg-[#3d7a75] text-white shadow-xs'
-                        : 'bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFormError('');
-                    const todayDefault = formatLocalYMD(new Date());
-                    setForm({
-                      ...form,
-                      use_custom_date: true,
-                      remind_on_date: form.remind_on_date || todayDefault,
-                    });
-                  }}
-                  className={`p-2 rounded-lg text-xs font-bold transition-all text-center ${
-                    form.use_custom_date
-                      ? 'bg-[#3d7a75] text-white shadow-xs'
-                      : 'bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  Pick a date
-                </button>
-              </div>
-
-              {form.use_custom_date && (
-                <div className="pt-1">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Reminder Date
-                  </label>
-                  <CustomDatePicker
-                    value={form.remind_on_date}
-                    onChange={(e) => {
-                      setFormError('');
-                      setForm({ ...form, remind_on_date: e.target.value });
-                    }}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-800 dark:text-slate-100"
-                  />
                 </div>
-              )}
 
-              {formError && (
-                <p className="text-xs font-medium text-red-400 flex items-center gap-1.5">
-                  <AlertCircle size={13} className="flex-shrink-0" />
-                  <span>{formError}</span>
-                </p>
-              )}
+                {/* 4. Days Before Deadline / Custom Date Selector vs Recurring Routine */}
+                {form.reminder_mode === 'deadline_proximity' ? (
+                  <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/60 dark:border-[#2a343d] space-y-2.5">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      When should we alert you?
+                    </label>
+                    {currentTargetHasDeadline ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                        {[
+                          { days: 7, label: '7 Days Before' },
+                          { days: 3, label: '3 Days Before' },
+                          { days: 1, label: '1 Day Before' },
+                          { days: 0, label: 'On Target Date' },
+                        ].map(opt => (
+                          <button
+                            key={opt.days}
+                            type="button"
+                            onClick={() => {
+                              setFormError('');
+                              setForm({
+                                ...form,
+                                use_custom_date: false,
+                                remind_on_date: '',
+                                days_before_deadline: opt.days,
+                              });
+                            }}
+                            className={`p-2 rounded-lg text-xs font-bold transition-all text-center ${
+                              !form.use_custom_date && form.days_before_deadline === opt.days
+                                ? 'bg-[#3d7a75] text-white shadow-xs'
+                                : 'bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFormError('');
+                            const todayDefault = formatLocalYMD(new Date());
+                            setForm({
+                              ...form,
+                              use_custom_date: true,
+                              remind_on_date: form.remind_on_date || todayDefault,
+                            });
+                          }}
+                          className={`p-2 rounded-lg text-xs font-bold transition-all text-center ${
+                            form.use_custom_date
+                              ? 'bg-[#3d7a75] text-white shadow-xs'
+                              : 'bg-white dark:bg-[#14181c] border border-slate-200 dark:border-[#2a343d] text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          Pick a date
+                        </button>
+                      </div>
+                    ) : (
+                      <p role="status" className="text-xs text-amber-600 dark:text-amber-300 p-2 bg-amber-50 dark:bg-amber-950/30 border border-amber-500/20 rounded-lg">
+                        This target has no deadline yet — choose a custom alert date below, or switch to Recurring Routine.
+                      </p>
+                    )}
 
-              <div className="pt-1">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Alert Time on that day
-                </label>
-                <CustomTimePicker
-                  value={form.reminder_time}
-                  onChange={(val) => {
-                    setFormError('');
-                    const nextTime = getTimeValue(val);
-                    setForm({
-                      ...form,
-                      reminder_time: nextTime,
-                      alerts: [nextTime],
-                      routine_window: getRoutineWindow(nextTime),
-                    });
-                  }}
-                />
-              </div>
-            </div>
-          ) : (
-            /* 5. Multiple Alerts & Days of Week (when scheduled routine is active) */
+                    {(form.use_custom_date || !currentTargetHasDeadline) && (
+                      <div className="pt-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Reminder Date
+                        </label>
+                        <CustomDatePicker
+                          value={form.remind_on_date || formatLocalYMD(new Date())}
+                          onChange={(e) => {
+                            setFormError('');
+                            setForm({ ...form, use_custom_date: true, remind_on_date: e.target.value });
+                          }}
+                          className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-[#3d7a75] outline-none dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    )}
+
+                    {formError && (
+                      <p className="text-xs font-medium text-red-400 flex items-center gap-1.5">
+                        <AlertCircle size={13} className="flex-shrink-0" />
+                        <span>{formError}</span>
+                      </p>
+                    )}
+
+                    <div className="pt-1">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Alert Time on that day
+                      </label>
+                      <CustomTimePicker
+                        value={form.reminder_time}
+                        onChange={(val) => {
+                          setFormError('');
+                          const nextTime = getTimeValue(val);
+                          setForm({
+                            ...form,
+                            reminder_time: nextTime,
+                            alerts: [nextTime],
+                            routine_window: getRoutineWindow(nextTime),
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  /* 5. Multiple Alerts & Days of Week (when scheduled routine is active) */
+                  <>
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Scheduled Alarm Times ({form.alerts.length})
+                        </label>
+                        <button
+                          type="button"
+                          onClick={addAlertSlot}
+                          className="text-xs font-semibold text-[#3d7a75] dark:text-[#5fae9e] hover:underline flex items-center gap-1"
+                        >
+                          <Plus size={13} /> Add Alert
+                        </button>
+                      </div>
+
+                      <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                        {form.alerts.map((timeVal, idx) => (
+                          <div key={idx} className="flex items-center gap-2 min-w-0">
+                            <div className="flex-1 min-w-0">
+                              <CustomTimePicker
+                                value={timeVal}
+                                onChange={(val) => updateAlertTime(idx, val)}
+                              />
+                            </div>
+                            {form.alerts.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeAlertSlot(idx)}
+                                className="w-10 h-10 flex items-center justify-center flex-shrink-0 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                title="Remove alert"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Days of Week */}
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">Repeat Days</label>
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button type="button" onClick={() => setWeekdayPreset('Everyday')} className="text-[#3d7a75] dark:text-[#5fae9e] hover:underline font-semibold">Everyday</button>
+                          <span className="text-slate-300">·</span>
+                          <button type="button" onClick={() => setWeekdayPreset('Weekdays')} className="text-[#3d7a75] dark:text-[#5fae9e] hover:underline font-semibold">Weekdays</button>
+                          <span className="text-slate-300">·</span>
+                          <button type="button" onClick={() => setWeekdayPreset('Weekends')} className="text-[#3d7a75] dark:text-[#5fae9e] hover:underline font-semibold">Weekends</button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1">
+                        {WEEKDAYS.map((day) => {
+                          const selected = form.days_of_week.includes(day);
+                          return (
+                            <button
+                              key={day}
+                              type="button"
+                              onClick={() => toggleDayOfWeek(day)}
+                              className={`min-h-[38px] py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#3d7a75] text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              {day}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </>
+            );
+          })()}
+
+          {form.target_type === 'habit' && (
+            /* 5. Multiple Alerts & Days of Week for Habits */
             <>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
@@ -1883,6 +2163,13 @@ export default function Reminders() {
                 </label>
               </div>
             </div>
+          )}
+
+          {form.reminder_mode !== 'deadline_proximity' && formError && (
+            <p className="text-xs font-medium text-red-400 flex items-center gap-1.5">
+              <AlertCircle size={13} className="flex-shrink-0" />
+              <span>{formError}</span>
+            </p>
           )}
 
           {/* Modal Actions */}

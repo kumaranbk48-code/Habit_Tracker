@@ -642,7 +642,7 @@ export default function Reports() {
                     <span>{displayPeriodLabel}</span>
                   </div>
                   <p className="text-xs text-slate-400 mt-2">
-                    {data?.totalCompletions || 0} of {data?.totalPossible || 0} completions achieved in this period ({data?.daysCount ?? 0} days).
+                    {data?.totalCompletions || 0} of {data?.totalPossible || 0} completions achieved in this period ({data?.daysCount ?? 0} {(data?.daysCount ?? 0) === 1 ? 'day' : 'days'}).
                   </p>
                 </div>
               </div>
@@ -706,7 +706,7 @@ export default function Reports() {
                 <div className="flex items-center gap-2 mt-0.5">
                   <span className="text-2xl font-black text-white">{data?.daysCount ?? 0}</span>
                   <span className="text-xs font-medium text-amber-400 flex items-center gap-1">
-                    days analyzed
+                    {(data?.daysCount ?? 0) === 1 ? 'day analyzed' : 'days analyzed'}
                   </span>
                 </div>
               </div>
@@ -757,7 +757,7 @@ export default function Reports() {
                 <span>Goal Achievement</span>
               </h2>
               <span className="text-xs text-slate-400">
-                {(data?.goals || []).length} Goals Tracked
+                {(data?.goals || []).length} {(data?.goals || []).length === 1 ? 'Goal Tracked' : 'Goals Tracked'}
               </span>
             </div>
             <div className="overflow-x-auto">
