@@ -307,17 +307,24 @@ export default function TopicWorkspaceModal({
                       key={task.id}
                       className="flex items-center justify-between p-3 bg-white dark:bg-gray-800/80 border border-gray-200 dark:border-gray-700 rounded-xl hover:border-[#3d7a75]/50 dark:hover:border-[#5fae9e]/50 transition-all group"
                     >
-                      <div
-                        onClick={() => {
-                          if (!isTaskPending) onToggleTask(task.id, !task.completed);
-                        }}
+                      <label
                         aria-disabled={isTaskPending}
-                        className={`flex items-center gap-3 flex-1 ${isTaskPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                        className={`flex items-center gap-3 flex-1 rounded-lg px-1 -mx-1 focus-within:ring-2 focus-within:ring-[#5fae9e] ${isTaskPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                       >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(task.completed)}
+                          disabled={isTaskPending}
+                          onChange={() => {
+                            if (!isTaskPending) onToggleTask(task.id, !task.completed);
+                          }}
+                          aria-label={isTaskPending ? `${task.title} (Saving)` : task.title}
+                          className="sr-only"
+                        />
                         {task.completed ? (
-                          <CheckSquare size={18} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
+                          <CheckSquare size={18} aria-hidden="true" className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
                         ) : (
-                          <Square size={18} className="text-gray-400 flex-shrink-0" />
+                          <Square size={18} aria-hidden="true" className="text-gray-400 flex-shrink-0" />
                         )}
                         <span className={`text-xs opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200 font-medium'}`}>
                           {task.title}
@@ -327,7 +334,7 @@ export default function TopicWorkspaceModal({
                             Saving...
                           </span>
                         )}
-                      </div>
+                      </label>
                       <div className="flex items-center gap-2">
                         {task.priority && (
                           <span className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase">

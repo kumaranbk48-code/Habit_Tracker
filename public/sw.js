@@ -103,9 +103,10 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/downloads/') || url.pathname.endsWith('.apk')) return;
 
   const isSameOrigin = url.origin === self.location.origin;
-  const isGoogleFont = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
 
-  if (!isSameOrigin && !isGoogleFont) return;
+  // Keep external font hosts out of the synthetic 408 offline fallback path
+  // so blocked/offline fonts degrade cleanly to system UI fonts without SW 408 noise.
+  if (!isSameOrigin) return;
 
   // 3. Navigation requests (Opening pages or switching routes)
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {

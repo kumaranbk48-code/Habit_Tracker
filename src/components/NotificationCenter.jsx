@@ -216,8 +216,11 @@ export default function NotificationCenter() {
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => setOpen(false)}
-                className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg"
+                aria-label="Close notifications"
+                title="Close notifications"
+                className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3d7a75] cursor-pointer"
               >
                 <X size={16} />
               </button>

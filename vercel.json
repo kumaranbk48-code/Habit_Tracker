@@ -54,7 +54,7 @@
       "destination": "/api/index.js"
     },
     {
-      "source": "/((?!api/|assets/|downloads/|.*\\.apk$).*)",
+      "source": "/((?!api/|assets/|downloads/|robots\\.txt|.*\\.apk$).*)",
       "destination": "/index.html"
     }
   ]

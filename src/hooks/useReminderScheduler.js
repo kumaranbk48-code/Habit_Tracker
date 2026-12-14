@@ -31,6 +31,11 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { getCachedData, saveCachedData } from '../lib/offlineDb';
 import { fetchSharedJson, invalidateSharedCache } from '../lib/sharedDataStore';
 import { getTimeValue } from '../lib/reminderWindow';
+import {
+  filterActiveRemindersList,
+  getReminderPollIntervalMs,
+  planWebReminderDependencies,
+} from '../lib/reminderSchedulerPlan';
 
 export { getTimeValue };
 
@@ -74,6 +79,7 @@ export function useReminderScheduler() {
   const lastMinuteLoggedRef = useRef('');
   const isRefreshingRef = useRef(false);
   const pendingRefreshReasonRef = useRef(null);
+  const idlePollCountRef = useRef(0);
 
   const runDeadlineCatchUps = useCallback((activeReminders, now = new Date()) => {
     if (!Array.isArray(activeReminders) || activeReminders.length === 0) return;
@@ -171,29 +177,40 @@ export function useReminderScheduler() {
 
       const userId = session.user?.id || null;
       const accessToken = session.access_token;
-      const [remRes, trackRes, repingRes, dashRes, goalsRes, milestonesRes] = await Promise.all([
-        fetchSharedJson('/api/reminders', { accessToken, userId }),
-        fetchSharedJson(`/api/tracking?date=${today}`, { accessToken, userId }),
-        fetchSharedJson('/api/reminders?action=reping_status', { accessToken, userId }),
-        fetchSharedJson('/api/dashboard', { accessToken, userId }),
-        fetchSharedJson('/api/goals', { accessToken, userId }),
-        fetchSharedJson('/api/milestones', { accessToken, userId }).catch(() => null),
-      ]);
+
+      let remRes;
+      let trackRes = { ok: false, data: null };
+      let repingRes = { ok: false, data: null };
+      let dashRes = { ok: false, data: null };
+      let goalsRes = { ok: false, data: null };
+      let milestonesRes = { ok: false, data: null };
+
+      if (isNative) {
+        [remRes, trackRes, repingRes, dashRes, goalsRes, milestonesRes] = await Promise.all([
+          fetchSharedJson('/api/reminders', { accessToken, userId }),
+          fetchSharedJson(`/api/tracking?date=${today}`, { accessToken, userId }),
+          fetchSharedJson('/api/reminders?action=reping_status', { accessToken, userId }),
+          fetchSharedJson('/api/dashboard', { accessToken, userId }),
+          fetchSharedJson('/api/goals', { accessToken, userId }),
+          fetchSharedJson('/api/milestones', { accessToken, userId }).catch(() => null),
+        ]);
+      } else {
+        // On the web, check the reminder list first so accounts with no active reminders
+        // do not fan out across five unrelated endpoints on every refresh cycle.
+        remRes = await fetchSharedJson('/api/reminders', { accessToken, userId });
+      }
 
       let activeRemindersList = remindersRef.current || [];
       let remFetchSucceeded = false;
 
-      if (remRes.ok) {
+      if (remRes?.ok) {
         const data = remRes.data;
         if (Array.isArray(data)) {
           remFetchSucceeded = true;
           if (session?.user?.id) {
             saveCachedData(session.user.id, 'reminders', data);
           }
-          const activeOnly = data.filter((r) => {
-            const s = (r.notification_status || 'active').toLowerCase();
-            return s === 'active';
-          });
+          const activeOnly = filterActiveRemindersList(data);
           remindersRef.current = activeOnly;
           activeRemindersList = activeOnly;
           if (typeof window !== 'undefined') {
@@ -238,6 +255,34 @@ export function useReminderScheduler() {
             }
           }
         }
+      }
+
+      if (!isNative) {
+        const webPlan = planWebReminderDependencies(activeRemindersList);
+        if (!webPlan.hasActiveReminders) {
+          repingEventsRef.current = [];
+          idlePollCountRef.current = Math.min(idlePollCountRef.current + 1, 10);
+          return;
+        }
+        idlePollCountRef.current = 0;
+        const skippedRes = Promise.resolve({ ok: false, data: null });
+        [trackRes, repingRes, dashRes, goalsRes, milestonesRes] = await Promise.all([
+          webPlan.fetchTracking
+            ? fetchSharedJson(`/api/tracking?date=${today}`, { accessToken, userId })
+            : skippedRes,
+          webPlan.fetchRepingStatus
+            ? fetchSharedJson('/api/reminders?action=reping_status', { accessToken, userId })
+            : skippedRes,
+          webPlan.fetchDashboardStats
+            ? fetchSharedJson('/api/dashboard', { accessToken, userId })
+            : skippedRes,
+          webPlan.fetchGoals
+            ? fetchSharedJson('/api/goals', { accessToken, userId })
+            : skippedRes,
+          webPlan.fetchMilestones
+            ? fetchSharedJson('/api/milestones', { accessToken, userId }).catch(() => null)
+            : skippedRes,
+        ]);
       }
 
       if (trackRes.ok) {
@@ -367,16 +412,37 @@ export function useReminderScheduler() {
 
   // Listen to custom update events across the app
   useEffect(() => {
-    refreshReminders('mount');
-
+    let disposed = false;
     let debounceTimer = null;
+    let pollTimer = null;
+
+    const scheduleNextPoll = () => {
+      if (disposed) return;
+      if (pollTimer) clearTimeout(pollTimer);
+      const delay = getReminderPollIntervalMs({
+        isNative,
+        hasActiveReminders: (remindersRef.current || []).length > 0,
+        idlePollCount: idlePollCountRef.current,
+      });
+      pollTimer = setTimeout(async () => {
+        if (disposed) return;
+        if (typeof document !== 'undefined' && !document.hidden) {
+          await refreshReminders('periodic_interval');
+        }
+        scheduleNextPoll();
+      }, delay);
+    };
+
+    refreshReminders('mount').finally(scheduleNextPoll);
+
     const handleUpdate = (e) => {
       if (e?.type === 'habittracker-reminders-updated' && e?.detail?.source !== 'reminders-sync') {
         invalidateSharedCache('/api/reminders');
+        idlePollCountRef.current = 0;
       }
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        refreshReminders('event_update');
+        refreshReminders('event_update').finally(scheduleNextPoll);
       }, 400);
     };
 
@@ -507,17 +573,13 @@ export function useReminderScheduler() {
     window.addEventListener('habittracker-alarm-snoozed', handleNativeAlarmHandled);
     window.addEventListener('habittracker-alarm-completed', handleNativeAlarmHandled);
 
-    // Periodic refresh every 30 seconds only when tab/app is visible
-    const syncInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        refreshReminders('periodic_interval');
-      }
-    }, 30000);
+    // Adaptive polling: 30s when active reminders exist (or on native); backs off when idle on web
+    scheduleNextPoll();
 
     // Refresh immediately when returning to foreground (visibilitychange + Capacitor WebView resume)
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
-        refreshReminders('app_foregrounded');
+        refreshReminders('app_foregrounded').finally(scheduleNextPoll);
       }
     };
     if (typeof document !== 'undefined') {
@@ -526,7 +588,9 @@ export function useReminderScheduler() {
     }
 
     return () => {
+      disposed = true;
       if (debounceTimer) clearTimeout(debounceTimer);
+      if (pollTimer) clearTimeout(pollTimer);
       window.removeEventListener('habittracker-reminders-updated', handleUpdate);
       window.removeEventListener('habittracker-stats-updated', handleUpdate);
       window.removeEventListener('habittracker-reping-scheduled', handleRepingScheduled);
@@ -539,7 +603,6 @@ export function useReminderScheduler() {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
         document.removeEventListener('resume', handleVisibilityChange);
       }
-      clearInterval(syncInterval);
     };
   }, [refreshReminders]);
 

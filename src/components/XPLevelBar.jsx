@@ -81,12 +81,12 @@ export default function XPLevelBar({ xp = 0, compact = false }) {
           </div>
 
           <div>
-            <h3 className="font-extrabold text-white text-base sm:text-lg tracking-tight leading-tight flex items-center gap-2">
+            <h2 className="font-extrabold text-white text-base sm:text-lg tracking-tight leading-tight flex items-center gap-2">
               <span>{current.title}</span>
               <span className="text-[10px] font-bold text-teal-300 uppercase tracking-wider bg-teal-950/60 border border-teal-500/25 px-2.5 py-0.5 rounded-full">
                 Tier {current.level}
               </span>
-            </h3>
+            </h2>
             <p className="text-xs text-slate-400 mt-1">
               Rank {current.level} of {LEVELS.length}
             </p>

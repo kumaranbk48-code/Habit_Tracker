@@ -249,21 +249,28 @@ export default function JourneyTimelineView({
                           key={task.id}
                           className="flex items-center justify-between p-2 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200/60 dark:border-gray-700/60 hover:bg-gray-100/80 dark:hover:bg-gray-700/60 transition-colors"
                         >
-                          <div
-                            onClick={() => {
-                              if (!isTaskPending && onToggleTask) {
-                                onToggleTask(task.id, !task.completed);
-                              }
-                            }}
+                          <label
                             aria-disabled={isTaskPending}
-                            className={`flex items-center gap-2.5 flex-1 min-w-0 ${
+                            className={`flex items-center gap-2.5 flex-1 min-w-0 rounded-lg px-1 -mx-1 focus-within:ring-2 focus-within:ring-[#5fae9e] ${
                               isTaskPending ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
                             }`}
                           >
+                            <input
+                              type="checkbox"
+                              checked={Boolean(task.completed)}
+                              disabled={isTaskPending}
+                              onChange={() => {
+                                if (!isTaskPending && onToggleTask) {
+                                  onToggleTask(task.id, !task.completed);
+                                }
+                              }}
+                              aria-label={isTaskPending ? `${task.title} (Saving)` : task.title}
+                              className="sr-only"
+                            />
                             {task.completed ? (
-                              <CheckSquare size={16} className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
+                              <CheckSquare size={16} aria-hidden="true" className="text-[#2f6b5c] dark:text-[#7fd1b9] flex-shrink-0" />
                             ) : (
-                              <Square size={16} className="text-gray-400 flex-shrink-0" />
+                              <Square size={16} aria-hidden="true" className="text-gray-400 flex-shrink-0" />
                             )}
                             <span className={`text-xs truncate opacity-100 ${task.completed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-200'}`}>
                               {task.title}
@@ -273,7 +280,7 @@ export default function JourneyTimelineView({
                                 Saving...
                               </span>
                             )}
-                          </div>
+                          </label>
                           {onDeleteTask && (
                             <button
                               type="button"

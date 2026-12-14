@@ -58,14 +58,14 @@ export default function DailyQuoteCard({ className = '' }) {
             <Quote size={15} />
           </div>
           <div className="min-w-0">
-            <h3 className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
+            <h2 className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
               <span>Daily Motivation</span>
               {isTodayQuote && (
                 <span className="px-2 py-0.2 rounded-full text-[9px] font-bold bg-teal-950/70 text-teal-300 border border-teal-500/30">
                   Today
                 </span>
               )}
-            </h3>
+            </h2>
             <p className="text-[10px] text-slate-400 truncate">Habit consistency wisdom</p>
           </div>
         </div>
