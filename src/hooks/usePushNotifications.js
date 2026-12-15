@@ -1,7 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
-import { isNative, checkNativePermission, requestNativePermission } from '../lib/nativeNotifications';
+import {
+  isNative,
+  checkNativePermission,
+  requestNativeNotificationPermission,
+  openAppNotificationSettings,
+} from '../lib/nativeNotifications';
 
-const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY;
+const VAPID_PUBLIC_KEY = import.meta?.env?.VITE_VAPID_PUBLIC_KEY;
 
 function urlBase64ToUint8Array(base64String) {
   if (!base64String || typeof base64String !== 'string') return null;
@@ -20,24 +25,59 @@ function urlBase64ToUint8Array(base64String) {
 export function usePushNotifications(session) {
   const [permission, setPermission] = useState(() => {
     if (isNative) return 'default';
-    return 'Notification' in window ? Notification.permission : 'denied';
+    return typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied';
   });
   const [swRegistration, setSwRegistration] = useState(null);
   const [subscribed, setSubscribed] = useState(false);
   const [swReady, setSwReady] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
+  const [needsNotificationSettings, setNeedsNotificationSettings] = useState(false);
 
-  // Initialize permissions and service worker
+  const refreshNativePermission = useCallback(async () => {
+    if (!isNative) return 'default';
+    const status = await checkNativePermission();
+    setPermission(status);
+    setSubscribed(status === 'granted');
+    setSwReady(true);
+    if (status === 'granted') {
+      setPermissionError('');
+      setNeedsNotificationSettings(false);
+    } else if (status === 'denied') {
+      setNeedsNotificationSettings(true);
+    }
+    return status;
+  }, []);
+
+  // Initialize permissions, resume recheck (native), and service worker (web)
   useEffect(() => {
     if (isNative) {
-      checkNativePermission().then((status) => {
-        setPermission(status);
-        setSubscribed(status === 'granted');
-        setSwReady(true);
-      });
-      return;
+      refreshNativePermission();
+
+      const handleResume = () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        refreshNativePermission();
+      };
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('focus', handleResume);
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleResume);
+        document.addEventListener('resume', handleResume);
+      }
+
+      return () => {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('focus', handleResume);
+        }
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleResume);
+          document.removeEventListener('resume', handleResume);
+        }
+      };
     }
 
-    if (!('serviceWorker' in navigator)) return;
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return undefined;
 
     navigator.serviceWorker.register('/sw.js')
       .then(reg => {
@@ -52,25 +92,52 @@ export function usePushNotifications(session) {
         }
       })
       .catch(err => console.warn('[SW] Registration failed:', err));
+  }, [refreshNativePermission]);
+
+  const openNotificationSettings = useCallback(async () => {
+    if (!isNative) return false;
+    return openAppNotificationSettings();
   }, []);
 
-  const requestPermissionAndSubscribe = useCallback(async () => {
+  const requestPermissionWithResult = useCallback(async () => {
     if (isNative) {
-      const ok = await requestNativePermission();
-      setPermission(ok ? 'granted' : 'denied');
-      setSubscribed(ok);
-      return ok;
+      const result = await requestNativeNotificationPermission();
+      const nextStatus = result.granted ? 'granted' : (result.status || 'default');
+      setPermission(nextStatus);
+      setSubscribed(result.granted);
+      if (result.granted) {
+        setPermissionError('');
+        setNeedsNotificationSettings(false);
+        return { granted: true, status: 'granted', canOpenSettings: false, error: null };
+      }
+      const errMsg = result.error || (
+        nextStatus === 'denied'
+          ? 'Notifications are blocked in Android Settings.'
+          : 'Notification permission was not granted.'
+      );
+      setPermissionError(errMsg);
+      setNeedsNotificationSettings(Boolean(result.canOpenSettings));
+      return {
+        granted: false,
+        status: nextStatus,
+        canOpenSettings: Boolean(result.canOpenSettings),
+        error: errMsg,
+      };
     }
 
-    if (!('Notification' in window)) return false;
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return { granted: false, status: 'denied', canOpenSettings: false, error: 'Notifications are not supported.' };
+    }
 
     try {
       const result = await Notification.requestPermission();
       setPermission(result);
-      if (result !== 'granted') return false;
+      if (result !== 'granted') {
+        return { granted: false, status: result, canOpenSettings: false, error: null };
+      }
 
       const reg = swRegistration || (await navigator.serviceWorker?.ready);
-      if (!reg || !session) return result === 'granted';
+      if (!reg || !session) return { granted: true, status: 'granted', canOpenSettings: false, error: null };
 
       // If VAPID key is configured, subscribe to PushManager
       const appServerKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
@@ -112,7 +179,7 @@ export function usePushNotifications(session) {
 
           if (!subRes.ok) {
             setSubscribed(false);
-            return false;
+            return { granted: false, status: 'granted', canOpenSettings: false, error: 'Failed to register push subscription.' };
           }
 
           setSubscribed(true);
@@ -121,12 +188,17 @@ export function usePushNotifications(session) {
         }
       }
 
-      return true;
+      return { granted: true, status: 'granted', canOpenSettings: false, error: null };
     } catch (err) {
       console.error('[Push] Subscribe error:', err);
-      return false;
+      return { granted: false, status: 'default', canOpenSettings: false, error: err?.message || 'Could not enable notifications.' };
     }
   }, [swRegistration, session]);
+
+  const requestPermissionAndSubscribe = useCallback(async () => {
+    const res = await requestPermissionWithResult();
+    return Boolean(res?.granted);
+  }, [requestPermissionWithResult]);
 
   const unsubscribe = useCallback(async () => {
     if (isNative) {
@@ -171,7 +243,12 @@ export function usePushNotifications(session) {
     permission,
     subscribed,
     swReady,
+    permissionError,
+    needsNotificationSettings,
     requestPermissionAndSubscribe,
+    requestPermissionWithResult,
+    openNotificationSettings,
+    refreshNativePermission,
     unsubscribe,
     scheduleLocalReminders,
   };

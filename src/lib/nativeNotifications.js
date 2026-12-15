@@ -1,12 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-
-let localNotificationsPromise = null;
-async function getLocalNotifications() {
-  if (!localNotificationsPromise) {
-    localNotificationsPromise = import('@capacitor/local-notifications').then((m) => m.LocalNotifications);
-  }
-  return localNotificationsPromise;
-}
+import { LocalNotifications } from '@capacitor/local-notifications';
 import { enqueueOfflineAction, getCachedData, saveCachedData } from './offlineDb.js';
 import { getOnlineStatus } from './networkStatus.js';
 import {
@@ -24,7 +17,27 @@ export const isNative = Capacitor.isNativePlatform();
 export const NativeAlarmScheduler = registerPlugin('NativeAlarmScheduler');
 
 let initialized = false;
+let initInFlightPromise = null;
 let pendingActionsInFlight = null;
+
+function withTimeoutFallback(promise, ms, fallbackValue) {
+  let timerId = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timerId = setTimeout(() => resolve(fallbackValue), ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => {
+      if (timerId !== null) clearTimeout(timerId);
+    }),
+    timeoutPromise,
+  ]);
+}
+
+function normalizeNativePermissionStatus(display) {
+  if (display === 'granted') return 'granted';
+  if (display === 'denied') return 'denied';
+  return 'default';
+}
 
 const HANDLED_NATIVE_KEY = 'habiz_handled_native_actions';
 const RECENT_SNOOZES_KEY = 'habiz_native_snoozes';
@@ -268,110 +281,185 @@ function cleanTimeStr(val) {
 /**
  * Initialize Android notification channels with high priority, sound, and vibration.
  */
-export async function initNativeNotifications() {
-  if (!isNative || initialized) return;
-  try {
-    const LocalNotifications = await getLocalNotifications();
-    // Clean up legacy channel IDs to ensure new settings apply
-    await LocalNotifications.deleteChannel({ id: 'habiz-alarms' }).catch(() => {});
-    await LocalNotifications.deleteChannel({ id: 'habiz-reminders' }).catch(() => {});
+export async function initNativeNotifications(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return false;
 
-    // Channel for high-priority urgent alarms (heads-up popdown banner + sound + vibration)
-    await LocalNotifications.createChannel({
-      id: 'habiz_alarm_channel',
-      name: 'Habit & Goal Alarms',
-      description: 'High-priority alarms with sound, vibration, and heads-up banner',
-      importance: 5, // IMPORTANCE_HIGH (heads-up banner)
-      visibility: 1, // VISIBILITY_PUBLIC (shows on lock screen)
-      sound: 'alarm.wav',
-      vibration: true,
-      lights: true,
-      lightColor: '#178274',
-    });
-
-    // Channel for standard daily reminders
-    await LocalNotifications.createChannel({
-      id: 'habiz_reminder_channel',
-      name: 'Habit & Goal Reminders',
-      description: 'Daily habit reminders and nudges',
-      importance: 4, // IMPORTANCE_DEFAULT
-      visibility: 1,
-      vibration: true,
-      lights: true,
-      lightColor: '#178274',
-    });
-
-    // Register quick actions on notifications (Mark Done, Snooze, Dismiss)
-    await LocalNotifications.registerActionTypes({
-      types: [
-        {
-          id: 'HABIT_ALARM_ACTIONS',
-          actions: [
-            { id: 'complete', title: '✅ Mark Done' },
-            { id: 'snooze', title: '⏰ Snooze 10m' },
-            { id: 'dismiss', title: '❌ Dismiss', destructive: true },
-          ],
-        },
-        {
-          id: 'HABIT_REMINDER_ACTIONS',
-          actions: [
-            { id: 'complete', title: '✅ Mark Done' },
-            { id: 'snooze', title: '⏰ Snooze 10m' },
-            { id: 'dismiss', title: '❌ Dismiss', destructive: true },
-          ],
-        },
-        {
-          id: 'GOAL_OPEN_REMINDER_ACTIONS',
-          actions: [
-            { id: 'open', title: 'Open' },
-            { id: 'snooze', title: '⏰ Snooze 10m' },
-            { id: 'dismiss', title: '❌ Dismiss', destructive: true },
-          ],
-        },
-      ],
-    });
-
-    initialized = true;
-  } catch (err) {
-    console.warn('[NativeNotifications] Init channels error:', err);
+  const usingDefaultImpl = !options?.localNotifications;
+  if (initialized && usingDefaultImpl && !options?.force) return true;
+  if (usingDefaultImpl && initInFlightPromise && !options?.force) {
+    return initInFlightPromise;
   }
+
+  const localNotifs = options?.localNotifications || LocalNotifications;
+
+  const runInit = async () => {
+    try {
+      // Clean up legacy channel IDs to ensure new settings apply
+      await localNotifs.deleteChannel({ id: 'habiz-alarms' }).catch(() => {});
+      await localNotifs.deleteChannel({ id: 'habiz-reminders' }).catch(() => {});
+
+      // Channel for high-priority urgent alarms (heads-up popdown banner + sound + vibration)
+      await localNotifs.createChannel({
+        id: 'habiz_alarm_channel',
+        name: 'Habit & Goal Alarms',
+        description: 'High-priority alarms with sound, vibration, and heads-up banner',
+        importance: 5, // IMPORTANCE_HIGH (heads-up banner)
+        visibility: 1, // VISIBILITY_PUBLIC (shows on lock screen)
+        sound: 'alarm.wav',
+        vibration: true,
+        lights: true,
+        lightColor: '#178274',
+      });
+
+      // Channel for standard daily reminders
+      await localNotifs.createChannel({
+        id: 'habiz_reminder_channel',
+        name: 'Habit & Goal Reminders',
+        description: 'Daily habit reminders and nudges',
+        importance: 4, // IMPORTANCE_DEFAULT
+        visibility: 1,
+        vibration: true,
+        lights: true,
+        lightColor: '#178274',
+      });
+
+      // Register quick actions on notifications (Mark Done, Snooze, Dismiss)
+      await localNotifs.registerActionTypes({
+        types: [
+          {
+            id: 'HABIT_ALARM_ACTIONS',
+            actions: [
+              { id: 'complete', title: '✅ Mark Done' },
+              { id: 'snooze', title: '⏰ Snooze 10m' },
+              { id: 'dismiss', title: '❌ Dismiss', destructive: true },
+            ],
+          },
+          {
+            id: 'HABIT_REMINDER_ACTIONS',
+            actions: [
+              { id: 'complete', title: '✅ Mark Done' },
+              { id: 'snooze', title: '⏰ Snooze 10m' },
+              { id: 'dismiss', title: '❌ Dismiss', destructive: true },
+            ],
+          },
+          {
+            id: 'GOAL_OPEN_REMINDER_ACTIONS',
+            actions: [
+              { id: 'open', title: 'Open' },
+              { id: 'snooze', title: '⏰ Snooze 10m' },
+              { id: 'dismiss', title: '❌ Dismiss', destructive: true },
+            ],
+          },
+        ],
+      });
+
+      if (usingDefaultImpl) {
+        initialized = true;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[NativeNotifications] Init channels error:', err);
+      return false;
+    }
+  };
+
+  if (!usingDefaultImpl) {
+    return runInit();
+  }
+
+  initInFlightPromise = runInit().finally(() => {
+    initInFlightPromise = null;
+  });
+  return initInFlightPromise;
 }
 
 /**
  * Check native notification permission status ('granted' | 'denied' | 'default')
  */
-export async function checkNativePermission() {
-  if (!isNative) return 'default';
+export async function checkNativePermission(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return 'default';
   try {
-    const LocalNotifications = await getLocalNotifications();
-    const status = await LocalNotifications.checkPermissions();
-    if (status.display === 'granted') return 'granted';
-    if (status.display === 'denied') return 'denied';
-    return 'default';
+    const localNotifs = options?.localNotifications || LocalNotifications;
+    const status = await localNotifs.checkPermissions();
+    return normalizeNativePermissionStatus(status?.display);
   } catch {
     return 'default';
   }
 }
 
 /**
- * Request runtime notification permissions from Android OS
+ * Request runtime notification permissions ONLY from Android OS.
+ * Never waits for or opens exact-alarm / full-screen settings.
  */
-export async function requestNativePermission() {
-  if (!isNative) return false;
+export async function requestNativeNotificationPermission(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) {
+    return { granted: false, status: 'default', rawStatus: 'web', canOpenSettings: false, error: null };
+  }
+  const localNotifs = options?.localNotifications || LocalNotifications;
   try {
-    await initNativeNotifications();
-    const LocalNotifications = await getLocalNotifications();
-    const status = await LocalNotifications.requestPermissions();
-    const granted = status.display === 'granted';
-    if (granted) {
-      const exactOk = await checkExactAlarmPermission();
-      if (!exactOk) {
-        await requestExactAlarmPermission();
-      }
+    // Channel init is best-effort and must not abort the permission prompt
+    await initNativeNotifications({
+      isNativeOverride: nativeActive,
+      localNotifications: options?.localNotifications,
+      force: Boolean(options?.forceInit),
+    }).catch(() => {});
+
+    const status = await localNotifs.requestPermissions();
+    const rawReqDisplay = status?.display;
+    if (rawReqDisplay === 'granted') {
+      return { granted: true, status: 'granted', rawStatus: 'granted', canOpenSettings: false, error: null };
     }
-    return granted;
+
+    // Re-check Capacitor permission state to detect permanent OS denial ('denied')
+    // vs single denial ('prompt-with-rationale').
+    let resolvedDisplay = rawReqDisplay;
+    try {
+      const checked = await localNotifs.checkPermissions();
+      if (checked?.display) resolvedDisplay = checked.display;
+    } catch {}
+
+    return {
+      granted: false,
+      status: normalizeNativePermissionStatus(resolvedDisplay),
+      rawStatus: resolvedDisplay || 'denied',
+      canOpenSettings: true,
+      error: null,
+    };
   } catch (err) {
     console.warn('[NativeNotifications] Request permissions error:', err);
+    return {
+      granted: false,
+      status: 'default',
+      rawStatus: 'error',
+      canOpenSettings: true,
+      error: err?.message || 'Could not request notification permission.',
+    };
+  }
+}
+
+/**
+ * Request runtime notification permissions from Android OS (boolean convenience wrapper).
+ */
+export async function requestNativePermission(options = {}) {
+  const result = await requestNativeNotificationPermission(options);
+  return result.granted;
+}
+
+/**
+ * Open Android system App Notifications Settings for HabiZ.
+ */
+export async function openAppNotificationSettings(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return false;
+  try {
+    const scheduler = options?.scheduler || NativeAlarmScheduler;
+    await scheduler.openNotificationSettings();
+    return true;
+  } catch (err) {
+    console.warn('[NativeNotifications] openNotificationSettings error:', err);
     return false;
   }
 }
@@ -379,15 +467,17 @@ export async function requestNativePermission() {
 /**
  * Check if exact alarms are allowed in Android system settings (Android 12+)
  */
-export async function checkExactAlarmPermission() {
-  if (!isNative) return true;
+export async function checkExactAlarmPermission(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return true;
   try {
-    const nativeRes = await NativeAlarmScheduler.canScheduleExactAlarms().catch(() => null);
+    const scheduler = options?.scheduler || NativeAlarmScheduler;
+    const nativeRes = await scheduler.canScheduleExactAlarms().catch(() => null);
     if (nativeRes?.exact_alarm) {
       return nativeRes.exact_alarm === 'granted';
     }
-    const LocalNotifications = await getLocalNotifications();
-    const status = await LocalNotifications.checkExactNotificationSetting();
+    const localNotifs = options?.localNotifications || LocalNotifications;
+    const status = await localNotifs.checkExactNotificationSetting();
     return status?.exact_alarm === 'granted';
   } catch (err) {
     console.warn('[NativeNotifications] checkExactAlarmPermission error:', err);
@@ -398,10 +488,12 @@ export async function checkExactAlarmPermission() {
 /**
  * Check if full-screen intents are allowed on Android 14+ (API 34+)
  */
-export async function checkFullScreenIntentPermission() {
-  if (!isNative) return true;
+export async function checkFullScreenIntentPermission(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return true;
   try {
-    const res = await NativeAlarmScheduler.canUseFullScreenIntent().catch(() => null);
+    const scheduler = options?.scheduler || NativeAlarmScheduler;
+    const res = await scheduler.canUseFullScreenIntent().catch(() => null);
     if (res?.full_screen_intent) {
       return res.full_screen_intent === 'granted';
     }
@@ -415,11 +507,12 @@ export async function checkFullScreenIntentPermission() {
 /**
  * Direct user to the Android settings screen to configure exact alarms
  */
-export async function requestExactAlarmPermission() {
-  if (!isNative) return true;
+export async function requestExactAlarmPermission(options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return true;
   try {
-    const LocalNotifications = await getLocalNotifications();
-    const status = await LocalNotifications.changeExactNotificationSetting();
+    const localNotifs = options?.localNotifications || LocalNotifications;
+    const status = await localNotifs.changeExactNotificationSetting();
     return status?.exact_alarm === 'granted';
   } catch (err) {
     console.warn('[NativeNotifications] changeExactNotificationSetting error:', err);
@@ -748,19 +841,21 @@ export function getNextFireTime(reminder, now = new Date(), options = {}) {
 /**
  * Immediately cancel all pending notifications associated with a reminder.
  */
-export async function cancelNativeReminder(reminderId) {
-  if (!isNative || !reminderId) return;
+export async function cancelNativeReminder(reminderId, options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive || !reminderId) return;
   const remIdStr = String(reminderId);
+  const scheduler = options?.scheduler || NativeAlarmScheduler;
+  const localNotifs = options?.localNotifications || LocalNotifications;
   try {
     // 1. Cancel in NativeAlarmScheduler (dedicated setAlarmClock alarms & snoozes)
-    await NativeAlarmScheduler.cancel({ reminderId: remIdStr }).catch((err) => {
+    await scheduler.cancel({ reminderId: remIdStr }).catch((err) => {
       console.warn('[NativeNotifications] NativeAlarmScheduler.cancel error:', err);
     });
-    await NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: remIdStr }).catch(() => {});
+    await scheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: remIdStr }).catch(() => {});
 
     // 2. Cancel in LocalNotifications (passive reminders or legacy alarms)
-    const LocalNotifications = await getLocalNotifications();
-    const pending = await LocalNotifications.getPending();
+    const pending = await localNotifs.getPending();
     if (pending?.notifications?.length) {
       const toCancel = pending.notifications.filter((n) => {
         const extra = n.extra || {};
@@ -774,7 +869,7 @@ export async function cancelNativeReminder(reminderId) {
       });
 
       if (toCancel.length > 0) {
-        await LocalNotifications.cancel({
+        await localNotifs.cancel({
           notifications: toCancel.map((n) => ({ id: n.id })),
         });
         console.log(`[NativeNotifications] Cancelled ${toCancel.length} pending LocalNotification(s) for reminder ${reminderId}`);
@@ -787,19 +882,32 @@ export async function cancelNativeReminder(reminderId) {
 
 /**
  * Immediately schedule a single reminder directly with Android's system AlarmManager.
- * Called synchronously when the user taps "Save" or toggles an alarm.
+ * Called when the user saves or toggles an active reminder.
  */
-export async function scheduleSingleNativeReminder(reminder, targetName = '') {
-  if (!isNative) return { success: false, reason: 'not_native' };
+export async function scheduleSingleNativeReminder(reminder, targetName = '', options = {}) {
+  const nativeActive = options?.isNativeOverride !== undefined ? Boolean(options.isNativeOverride) : isNative;
+  if (!nativeActive) return { success: false, reason: 'not_native' };
+  const scheduler = options?.scheduler || NativeAlarmScheduler;
+  const localNotifs = options?.localNotifications || LocalNotifications;
   try {
-    await initNativeNotifications();
+    if (!options?.skipInit) {
+      await initNativeNotifications({
+        isNativeOverride: nativeActive,
+        localNotifications: options?.localNotifications,
+        force: Boolean(options?.forceInit),
+      });
+    }
 
     const status = (reminder.notification_status || 'active').toLowerCase();
     const reminderId = reminder.id || reminder.habit_id;
 
     // 1. Cancel previous pending notifications for this reminder
     if (reminderId) {
-      await cancelNativeReminder(reminderId);
+      await cancelNativeReminder(reminderId, {
+        isNativeOverride: nativeActive,
+        scheduler,
+        localNotifications: localNotifs,
+      });
     }
 
     // If deactivated or habit paused, keep cancelled and do not schedule
@@ -808,7 +916,10 @@ export async function scheduleSingleNativeReminder(reminder, targetName = '') {
     }
 
     // 2. Build notifications
-    const notifications = buildNotificationsForReminder(reminder, targetName);
+    const notifications = buildNotificationsForReminder(reminder, targetName, {
+      ...(options?.buildOptions || {}),
+      now: options?.now || new Date(),
+    });
     if (notifications.length === 0) {
       console.log('[NativeNotifications] No upcoming future occurrences to schedule for reminder', reminderId);
       return { success: true, count: 0 };
@@ -837,20 +948,39 @@ export async function scheduleSingleNativeReminder(reminder, targetName = '') {
       }));
 
       console.log(`[NativeNotifications] ⏰ Scheduling ${alarms.length} alarm(s) with NativeAlarmScheduler.setAlarmClock:`, alarms);
-      const res = await NativeAlarmScheduler.schedule({ alarms });
-      console.log(`[NativeNotifications] ⚡ Instantly scheduled ${res?.scheduledCount || alarms.length} native alarms for "${targetName}" with AlarmManager.setAlarmClock()`);
-      const fsiAllowed = await checkFullScreenIntentPermission();
+      const res = await scheduler.schedule({ alarms });
+      const hasExplicitCount = typeof res?.scheduledCount === 'number' && Number.isFinite(res.scheduledCount);
+      const scheduledCount = hasExplicitCount ? res.scheduledCount : alarms.length;
+      const fsiAllowed = await withTimeoutFallback(
+        checkFullScreenIntentPermission({ isNativeOverride: nativeActive, scheduler }).catch(() => true),
+        400,
+        true
+      );
+      if (scheduledCount <= 0) {
+        console.warn(`[NativeNotifications] NativeAlarmScheduler returned 0 scheduled alarms for "${targetName}".`);
+        return {
+          success: false,
+          count: 0,
+          error: 'Native alarm scheduler scheduled 0 alarms.',
+          ...(fsiAllowed ? {} : { fullScreenIntentDenied: true }),
+        };
+      }
+      console.log(`[NativeNotifications] ⚡ Instantly scheduled ${scheduledCount} native alarms for "${targetName}" with AlarmManager.setAlarmClock()`);
       return {
         success: true,
-        count: res?.scheduledCount || alarms.length,
+        count: scheduledCount,
         ...(fsiAllowed ? {} : { fullScreenIntentDenied: true }),
       };
     } else {
       // 3b. Standard passive reminders go through LocalNotifications
-      const LocalNotifications = await getLocalNotifications();
-      await LocalNotifications.schedule({ notifications });
-      console.log(`[NativeNotifications] ⚡ Scheduled ${notifications.length} standard reminders for "${targetName}" with LocalNotifications.`);
-      return { success: true, count: notifications.length };
+      const res = await localNotifs.schedule({ notifications });
+      const scheduledCount = Array.isArray(res?.notifications) ? res.notifications.length : notifications.length;
+      if (scheduledCount <= 0) {
+        console.warn(`[NativeNotifications] LocalNotifications returned 0 scheduled reminders for "${targetName}".`);
+        return { success: false, count: 0, error: 'LocalNotifications scheduled 0 reminders.' };
+      }
+      console.log(`[NativeNotifications] ⚡ Scheduled ${scheduledCount} standard reminders for "${targetName}" with LocalNotifications.`);
+      return { success: true, count: scheduledCount };
     }
   } catch (err) {
     console.warn('[NativeNotifications] scheduleSingleNativeReminder error:', err);
@@ -877,7 +1007,7 @@ export async function syncNativeReminders(
   if (!nativeActive || !Array.isArray(reminders)) return;
 
   const schedulerImpl = options?.scheduler || NativeAlarmScheduler;
-  const localNotifsImpl = options?.localNotifications || (await getLocalNotifications());
+  const localNotifsImpl = options?.localNotifications || LocalNotifications;
   const isFreshServerFetch = Boolean(options?.isFreshServerFetch);
 
   const completedHabitIds = completionData instanceof Set
@@ -1475,59 +1605,55 @@ export function setupNativeNotificationListeners(onAction) {
   }).then((l) => { snoozedListener = l; }).catch(() => {});
 
   let disposed = false;
-  getLocalNotifications()
-    .then((LocalNotifications) => {
-      if (disposed || !LocalNotifications) return null;
-      return LocalNotifications.addListener('localNotificationActionPerformed', async (notificationAction) => {
-        console.log('[NativeNotifications] Action performed:', notificationAction);
-        const actionId = notificationAction.actionId;
-        const notification = notificationAction.notification;
-        const extra = notification?.extra || {};
+  LocalNotifications.addListener('localNotificationActionPerformed', async (notificationAction) => {
+    console.log('[NativeNotifications] Action performed:', notificationAction);
+    const actionId = notificationAction.actionId;
+    const notification = notificationAction.notification;
+    const extra = notification?.extra || {};
 
-        if (actionId === 'dismiss') {
-          console.log('[NativeNotifications] Notification dismissed by user');
-          return;
-        }
+    if (actionId === 'dismiss') {
+      console.log('[NativeNotifications] Notification dismissed by user');
+      return;
+    }
 
-        if (actionId === 'snooze') {
-          console.log('[NativeNotifications] Snooze requested (10 minutes)');
-          const snoozeAt = new Date(Date.now() + 10 * 60 * 1000);
-          const snoozeId = hashStringToId(`snooze_${Date.now()}`);
-          try {
-            await LocalNotifications.schedule({
-              notifications: [
-                {
-                  id: snoozeId,
-                  title: notification.title || '⏰ Snoozed Habit Alarm',
-                  body: notification.body || 'Time for your habit!',
-                  schedule: {
-                    at: snoozeAt,
-                    allowWhileIdle: true,
-                  },
-                  channelId: 'habiz_alarm_channel',
-                  actionTypeId: 'HABIT_ALARM_ACTIONS',
-                  sound: 'alarm.wav',
-                  isExactNotification: true,
-                  foreground: true,
-                  extra: {
-                    ...extra,
-                    isSnooze: true,
-                  },
-                },
-              ],
-            });
-            console.log(`[NativeNotifications] Snoozed alarm scheduled at ${snoozeAt.toLocaleTimeString()}`);
-          } catch (snoozeErr) {
-            console.warn('[NativeNotifications] Failed to schedule snooze:', snoozeErr);
-          }
-          return;
-        }
+    if (actionId === 'snooze') {
+      console.log('[NativeNotifications] Snooze requested (10 minutes)');
+      const snoozeAt = new Date(Date.now() + 10 * 60 * 1000);
+      const snoozeId = hashStringToId(`snooze_${Date.now()}`);
+      try {
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              id: snoozeId,
+              title: notification.title || '⏰ Snoozed Habit Alarm',
+              body: notification.body || 'Time for your habit!',
+              schedule: {
+                at: snoozeAt,
+                allowWhileIdle: true,
+              },
+              channelId: 'habiz_alarm_channel',
+              actionTypeId: 'HABIT_ALARM_ACTIONS',
+              sound: 'alarm.wav',
+              isExactNotification: true,
+              foreground: true,
+              extra: {
+                ...extra,
+                isSnooze: true,
+              },
+            },
+          ],
+        });
+        console.log(`[NativeNotifications] Snoozed alarm scheduled at ${snoozeAt.toLocaleTimeString()}`);
+      } catch (snoozeErr) {
+        console.warn('[NativeNotifications] Failed to schedule snooze:', snoozeErr);
+      }
+      return;
+    }
 
-        if (typeof onAction === 'function') {
-          onAction(notificationAction);
-        }
-      });
-    })
+    if (typeof onAction === 'function') {
+      onAction(notificationAction);
+    }
+  })
     .then((listener) => {
       if (!listener) return;
       if (disposed && typeof listener.remove === 'function') {

@@ -47,10 +47,23 @@ test('H8: Home/Dashboard, confetti, and Capacitor plugins use dynamic imports on
   );
   assert.ok(confettiSrc.includes("import('canvas-confetti')"), 'useConfetti.js must call dynamic import(canvas-confetti)');
 
+  // nativeNotifications.js must import LocalNotifications directly (without wrapping a
+  // Capacitor Proxy inside an async/Promise resolver, whose `.then` trap hangs), while
+  // @capacitor/local-notifications keeps its web implementation lazily loaded via dynamic import.
   assert.equal(
-    /^\s*import\s+.*from\s+['"]@capacitor\/local-notifications['"]/m.test(nativeNotifSrc),
+    nativeNotifSrc.includes('getLocalNotifications'),
     false,
-    'nativeNotifications.js must lazily import @capacitor/local-notifications only when running natively'
+    'nativeNotifications.js must not resolve a Capacitor plugin Proxy through async getLocalNotifications()'
+  );
+  assert.equal(
+    /\.then\s*\(\s*\([^)]*\)\s*=>\s*[^)]*\.LocalNotifications\s*\)/.test(nativeNotifSrc),
+    false,
+    'nativeNotifications.js must not resolve LocalNotifications plugin Proxy via Promise.then'
+  );
+  assert.match(
+    nativeNotifSrc,
+    /^\s*import\s+\{\s*LocalNotifications\s*\}\s+from\s+['"]@capacitor\/local-notifications['"]/m,
+    'nativeNotifications.js must import LocalNotifications directly for guarded native calls'
   );
   assert.equal(
     /^\s*import\s+.*from\s+['"]@capacitor\/local-notifications['"]/m.test(promptSrc),

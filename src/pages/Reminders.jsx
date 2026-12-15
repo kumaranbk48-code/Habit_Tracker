@@ -55,6 +55,10 @@ import HabizLoader from '../components/HabizLoader';
 import HorizontalPillBar from '../components/HorizontalPillBar';
 import { saveCachedData, getCachedData } from '../lib/offlineDb';
 import {
+  confirmSavedNativeReminder,
+  UNCONFIRMED_ALARM_MESSAGE,
+} from '../lib/reminderNativeSave';
+import {
   isNative,
   scheduleSingleNativeReminder,
   cancelNativeReminder,
@@ -215,10 +219,15 @@ export default function Reminders() {
     permission,
     subscribed,
     swReady,
+    permissionError,
+    needsNotificationSettings,
     requestPermissionAndSubscribe,
+    requestPermissionWithResult,
+    openNotificationSettings,
     unsubscribe,
     scheduleLocalReminders,
   } = usePushNotifications(session);
+  const [enablingPush, setEnablingPush] = useState(false);
 
   const getTimeValue = (val) => {
     if (!val) return '08:00';
@@ -519,11 +528,38 @@ export default function Reminders() {
   }, [location.state]);
 
   const handleEnablePush = async () => {
-    const ok = await requestPermissionAndSubscribe();
-    if (ok) {
-      setToast({ message: 'Notifications enabled! 🔔', type: 'success' });
-    } else {
-      setToast({ message: 'Could not enable notifications. Check notification permissions in device settings.', type: 'error' });
+    if (enablingPush) return;
+    setEnablingPush(true);
+    try {
+      const result = typeof requestPermissionWithResult === 'function'
+        ? await requestPermissionWithResult()
+        : { granted: await requestPermissionAndSubscribe(), status: 'default', error: null };
+      if (result?.granted) {
+        setToast({ message: 'Notifications enabled! 🔔', type: 'success' });
+      } else {
+        const blocked = result?.status === 'denied';
+        const message = result?.error
+          || (blocked
+            ? 'Notifications are blocked in Android Settings. Open Settings to allow them.'
+            : 'Could not enable notifications. Check notification permissions in device settings.');
+        setToast({
+          message,
+          type: 'error',
+          ...(isNative && typeof openNotificationSettings === 'function'
+            ? { actionLabel: 'Open Settings', onAction: () => openNotificationSettings() }
+            : {}),
+        });
+      }
+    } catch (err) {
+      setToast({
+        message: err?.message || 'Could not enable notifications. Check notification permissions in device settings.',
+        type: 'error',
+        ...(isNative && typeof openNotificationSettings === 'function'
+          ? { actionLabel: 'Open Settings', onAction: () => openNotificationSettings() }
+          : {}),
+      });
+    } finally {
+      setEnablingPush(false);
     }
   };
 
@@ -805,39 +841,18 @@ export default function Reminders() {
 
       const selectedMsObj = milestones.find((m) => m.id === form.milestone_id);
 
-      // CRITICAL: Schedule directly with Android AlarmManager / LocalNotifications immediately on Save tap
-      if (isNative) {
-        try {
-          if (payload.is_alarm) {
-            notifyIfAlarmPermissionMissing();
-            const exactAllowed = await checkExactAlarmPermission();
-            if (!exactAllowed) {
-              await requestExactAlarmPermission();
-            }
-          }
-          const targetName = effectiveTargetType === 'habit'
-            ? habits.find((h) => h.id === form.habit_id)?.habit_name
-            : effectiveTargetType === 'goal'
-            ? selectedGoalObj?.goal_name
-            : effectiveTargetType === 'learning_topic'
-            ? selectedTopicObj?.title
-            : selectedJourneyObj?.title || 'Reminder';
-
-          const clientReminder = {
-            ...payload,
-            target_date: targetDeadline,
-            goals: selectedGoalObj || null,
-            goal_milestones: selectedMsObj || null,
-            goal_has_milestones: milestones.some((m) => m.goal_id === form.goal_id),
-            learning_journeys: selectedJourneyObj || null,
-            learning_topics: selectedTopicObj || null,
-            id: editing ? editing.id : `client_${form.habit_id || form.goal_id || form.topic_id || Date.now()}`,
-          };
-          await scheduleSingleNativeReminder(clientReminder, targetName || 'Habit');
-        } catch (nativeErr) {
-          console.warn('[Reminders] Immediate native schedule warning:', nativeErr);
+      const resolveTargetName = (saved = null) => {
+        if (effectiveTargetType === 'habit') {
+          return saved?.habits?.habit_name || habits.find((h) => h.id === form.habit_id)?.habit_name || 'Habit';
         }
-      }
+        if (effectiveTargetType === 'goal') {
+          return saved?.goals?.goal_name || selectedGoalObj?.goal_name || 'Reminder';
+        }
+        if (effectiveTargetType === 'learning_topic') {
+          return saved?.learning_topics?.title || selectedTopicObj?.title || 'Reminder';
+        }
+        return saved?.learning_journeys?.title || selectedJourneyObj?.title || 'Reminder';
+      };
 
       const targetHabit = habits.find((h) => h.id === form.habit_id);
       optimisticEntry = {
@@ -872,41 +887,40 @@ export default function Reminders() {
         const savedData = await res.json().catch(() => null);
         if (savedData?.id && !editing) {
           setReminders((current) => current.map((r) => (r.id === optimisticEntry.id ? { ...r, ...savedData, id: savedData.id } : r)));
-          if (isNative) {
-            cancelNativeReminder(optimisticEntry.id).catch(() => {});
-            const targetName = effectiveTargetType === 'habit'
-              ? habits.find((h) => h.id === form.habit_id)?.habit_name
-              : effectiveTargetType === 'goal'
-              ? selectedGoalObj?.goal_name
-              : effectiveTargetType === 'learning_topic'
-              ? selectedTopicObj?.title
-              : selectedJourneyObj?.title || 'Reminder';
-            scheduleSingleNativeReminder({
-              ...savedData,
-              target_date: targetDeadline,
-              goals: savedData.goals || selectedGoalObj || null,
-              goal_milestones: savedData.goal_milestones || selectedMsObj || null,
-              goal_has_milestones: milestones.some((m) => m.goal_id === form.goal_id),
-              learning_journeys: savedData.learning_journeys || selectedJourneyObj || null,
-              learning_topics: savedData.learning_topics || selectedTopicObj || null,
-              target_name: targetName,
-            }, targetName).catch(() => {});
-          }
         } else if (savedData?.id && editing) {
           setReminders((current) => current.map((r) => (r.id === editing.id ? { ...r, ...savedData } : r)));
         }
+        const savedReminderId = savedData?.id || (editing ? editing.id : null);
         const effectiveReminder = {
           ...payload,
           ...(savedData || {}),
+          ...(savedReminderId ? { id: savedReminderId } : {}),
           target_date:
             savedData?.target_date ||
             targetDeadline,
+          habits: savedData?.habits || (targetHabit ? { habit_name: targetHabit.habit_name, icon: targetHabit.icon, color: targetHabit.color, is_paused: targetHabit.is_paused } : null),
           goals: savedData?.goals || selectedGoalObj || null,
           goal_milestones: savedData?.goal_milestones || selectedMsObj || null,
+          goal_has_milestones: Boolean(savedData?.goal_has_milestones || milestones.some((m) => m.goal_id === form.goal_id)),
           learning_journeys: savedData?.learning_journeys || selectedJourneyObj || null,
           learning_topics: savedData?.learning_topics || selectedTopicObj || null,
         };
-        setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
+
+        if (isNative) {
+          const targetName = resolveTargetName(savedData);
+          const scheduleConfirmation = await confirmSavedNativeReminder({
+            savedReminder: savedReminderId ? { ...effectiveReminder, id: savedReminderId, target_name: targetName } : null,
+            targetName,
+            scheduleFn: scheduleSingleNativeReminder,
+          });
+          if (scheduleConfirmation.confirmed) {
+            setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
+          } else {
+            setToast({ message: UNCONFIRMED_ALARM_MESSAGE, type: 'error' });
+          }
+        } else {
+          setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
+        }
         invalidateSharedCache('/api/reminders');
         fetchData(true);
       } else {
@@ -1155,17 +1169,30 @@ export default function Reminders() {
                 Enable Notifications
               </h4>
               <p className="text-xs text-slate-300 mt-0.5">
-                Get timely reminders and stay on track with your routine.
+                {permissionError || (permission === 'denied'
+                  ? 'Notifications are blocked in device settings. Open Settings to allow reminders.'
+                  : 'Get timely reminders and stay on track with your routine.')}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-center">
+            {isNative && (permission === 'denied' || needsNotificationSettings) && typeof openNotificationSettings === 'function' && (
+              <button
+                type="button"
+                onClick={() => openNotificationSettings()}
+                className="bg-white/10 hover:bg-white/15 border border-teal-500/30 text-teal-200 px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer"
+              >
+                Open Settings
+              </button>
+            )}
             <button
+              type="button"
               onClick={handleEnablePush}
-              className="bg-[#178274] hover:bg-[#136c60] text-white px-5 py-2 rounded-xl text-xs font-bold transition-all shadow-md shadow-teal-950/40 active:scale-95 cursor-pointer"
+              disabled={enablingPush}
+              className="bg-[#178274] hover:bg-[#136c60] disabled:opacity-60 text-white px-5 py-2 rounded-xl text-xs font-bold transition-all shadow-md shadow-teal-950/40 active:scale-95 cursor-pointer"
             >
-              Enable
+              {enablingPush ? 'Enabling...' : 'Enable'}
             </button>
           </div>
         </div>
@@ -2268,7 +2295,15 @@ export default function Reminders() {
         </div>
       </Modal>
 
-      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          actionLabel={toast.actionLabel}
+          onAction={toast.onAction}
+          onClose={() => setToast(null)}
+        />
+      )}
     </div>
   );
 }
