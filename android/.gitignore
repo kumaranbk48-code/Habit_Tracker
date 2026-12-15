@@ -98,4 +98,9 @@ app/src/main/assets/public
 # Generated Config files
 app/src/main/assets/capacitor.config.json
 app/src/main/assets/capacitor.plugins.json
+
+# Eclipse / Buildship metadata
+.project
+.classpath
+.settings/
 app/src/main/res/xml/config.xml
