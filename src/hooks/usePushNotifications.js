@@ -101,28 +101,40 @@ export function usePushNotifications(session) {
 
   const requestPermissionWithResult = useCallback(async () => {
     if (isNative) {
-      const result = await requestNativeNotificationPermission();
-      const nextStatus = result.granted ? 'granted' : (result.status || 'default');
-      setPermission(nextStatus);
-      setSubscribed(result.granted);
-      if (result.granted) {
-        setPermissionError('');
-        setNeedsNotificationSettings(false);
-        return { granted: true, status: 'granted', canOpenSettings: false, error: null };
+      try {
+        const result = await requestNativeNotificationPermission();
+        const nextStatus = result?.granted ? 'granted' : (result?.status || 'default');
+        setPermission(nextStatus);
+        setSubscribed(Boolean(result?.granted));
+        if (result?.granted) {
+          setPermissionError('');
+          setNeedsNotificationSettings(false);
+          return { granted: true, status: 'granted', canOpenSettings: false, error: null };
+        }
+        const errMsg = result?.error || (
+          nextStatus === 'denied'
+            ? 'Notifications are blocked in Android Settings.'
+            : 'Notification permission was not granted.'
+        );
+        setPermissionError(errMsg);
+        setNeedsNotificationSettings(Boolean(result?.canOpenSettings));
+        return {
+          granted: false,
+          status: nextStatus,
+          canOpenSettings: Boolean(result?.canOpenSettings),
+          error: errMsg,
+        };
+      } catch (err) {
+        const errMsg = err?.message || 'Could not request notification permission.';
+        setPermissionError(errMsg);
+        setNeedsNotificationSettings(true);
+        return {
+          granted: false,
+          status: 'default',
+          canOpenSettings: true,
+          error: errMsg,
+        };
       }
-      const errMsg = result.error || (
-        nextStatus === 'denied'
-          ? 'Notifications are blocked in Android Settings.'
-          : 'Notification permission was not granted.'
-      );
-      setPermissionError(errMsg);
-      setNeedsNotificationSettings(Boolean(result.canOpenSettings));
-      return {
-        granted: false,
-        status: nextStatus,
-        canOpenSettings: Boolean(result.canOpenSettings),
-        error: errMsg,
-      };
     }
 
     if (typeof window === 'undefined' || !('Notification' in window)) {

@@ -170,6 +170,36 @@ export default function Reminders() {
   const lastPermWarnAtRef = useRef(0);
   const userSelectedTargetRef = useRef({ habit: false, goal: false, journey: false });
   const userSelectedModeRef = useRef(false);
+  const activeAccountId = user?.id || session?.user?.id || null;
+  const activeAccountIdRef = useRef(activeAccountId);
+  const reminderActionSeqRef = useRef(0);
+  const latestReminderActionRef = useRef(new Map());
+
+  useEffect(() => {
+    if (activeAccountIdRef.current !== activeAccountId) {
+      activeAccountIdRef.current = activeAccountId;
+      latestReminderActionRef.current.clear();
+    }
+  }, [activeAccountId]);
+
+  const claimReminderActionToken = (reminderId) => {
+    const token = ++reminderActionSeqRef.current;
+    if (reminderId) {
+      latestReminderActionRef.current.set(String(reminderId), {
+        token,
+        accountId: activeAccountIdRef.current,
+      });
+    }
+    return { token, accountId: activeAccountIdRef.current };
+  };
+
+  const isReminderActionStale = (reminderId, captured) => {
+    if (!captured) return false;
+    if (captured.accountId !== activeAccountIdRef.current) return true;
+    if (!reminderId) return false;
+    const latest = latestReminderActionRef.current.get(String(reminderId));
+    return Boolean(latest && latest.token !== captured.token);
+  };
 
   const notifyIfAlarmPermissionMissing = useCallback(async () => {
     if (!isNative) return;
@@ -639,25 +669,6 @@ export default function Reminders() {
     // Instant optimistic update
     setReminders((prev) => prev.map((r) => (r.id === rem.id ? { ...r, is_alarm: newIsAlarm } : r)));
 
-    // Immediately schedule or update alarm natively on Android
-    if (isNative) {
-      if (newIsAlarm) {
-        notifyIfAlarmPermissionMissing();
-        checkExactAlarmPermission().then((ok) => {
-          if (!ok) requestExactAlarmPermission();
-        });
-      }
-      const targetName =
-        rem.habits?.habit_name ||
-        rem.goal_milestones?.title ||
-        rem.goals?.goal_name ||
-        rem.learning_topics?.title ||
-        rem.learning_journeys?.title ||
-        'Reminder';
-      scheduleSingleNativeReminder({ ...rem, is_alarm: newIsAlarm }, targetName)
-        .catch(() => {});
-    }
-
     try {
       const res = await fetch('/api/reminders', {
         method: 'PUT',
@@ -665,15 +676,53 @@ export default function Reminders() {
         body: JSON.stringify({ ...rem, is_alarm: newIsAlarm }),
       });
       if (res.ok) {
-        if (newIsAlarm) {
-          setToast(formatFirstRingToast({ ...rem, is_alarm: true }, new Date(), completedHabitIds));
-        } else {
-          setToast({
-            message: 'Alarm Mode Disabled 🔕',
-            type: 'success',
-          });
+        const savedData = await res.json().catch(() => null);
+        const updatedReminder = { ...rem, ...(savedData || {}), is_alarm: newIsAlarm };
+        if (savedData?.id) {
+          setReminders((current) => current.map((r) => (r.id === rem.id ? { ...r, ...savedData } : r)));
         }
-        fetchData();
+
+        const actionClaim = claimReminderActionToken(updatedReminder.id || rem.id);
+        let nativeConfirmed = true;
+        let nativeSuperseded = false;
+
+        if (isNative) {
+          if (newIsAlarm) {
+            notifyIfAlarmPermissionMissing();
+          }
+          const targetName =
+            updatedReminder.habits?.habit_name ||
+            updatedReminder.goal_milestones?.title ||
+            updatedReminder.goals?.goal_name ||
+            updatedReminder.learning_topics?.title ||
+            updatedReminder.learning_journeys?.title ||
+            'Reminder';
+          const isActiveStatus = (updatedReminder.notification_status || 'Active').toLowerCase() === 'active';
+          const scheduleConfirmation = await confirmSavedNativeReminder({
+            savedReminder: updatedReminder,
+            targetName,
+            scheduleFn: scheduleSingleNativeReminder,
+            scheduleOptions: { accountId: actionClaim.accountId },
+            isSupersededFn: () => isReminderActionStale(updatedReminder.id || rem.id, actionClaim),
+          });
+          nativeSuperseded = Boolean(scheduleConfirmation.superseded);
+          nativeConfirmed = !isActiveStatus || scheduleConfirmation.confirmed;
+        }
+
+        if (!nativeSuperseded) {
+          if (!nativeConfirmed) {
+            setToast({ message: UNCONFIRMED_ALARM_MESSAGE, type: 'error' });
+          } else if (newIsAlarm) {
+            setToast(formatFirstRingToast({ ...updatedReminder, is_alarm: true }, new Date(), completedHabitIds));
+          } else {
+            setToast({
+              message: 'Alarm Mode Disabled 🔕',
+              type: 'success',
+            });
+          }
+        }
+        invalidateSharedCache('/api/reminders');
+        fetchData(true);
       } else {
         setReminders((current) => current.map((r) => (r.id === rem.id ? { ...r, is_alarm: originalAlarm } : r)));
         const errJson = await res.json().catch(() => ({}));
@@ -908,15 +957,20 @@ export default function Reminders() {
 
         if (isNative) {
           const targetName = resolveTargetName(savedData);
+          const actionClaim = claimReminderActionToken(savedReminderId);
           const scheduleConfirmation = await confirmSavedNativeReminder({
             savedReminder: savedReminderId ? { ...effectiveReminder, id: savedReminderId, target_name: targetName } : null,
             targetName,
             scheduleFn: scheduleSingleNativeReminder,
+            scheduleOptions: { accountId: actionClaim.accountId },
+            isSupersededFn: () => isReminderActionStale(savedReminderId, actionClaim),
           });
-          if (scheduleConfirmation.confirmed) {
-            setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
-          } else {
-            setToast({ message: UNCONFIRMED_ALARM_MESSAGE, type: 'error' });
+          if (!scheduleConfirmation.superseded) {
+            if (scheduleConfirmation.confirmed) {
+              setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
+            } else {
+              setToast({ message: UNCONFIRMED_ALARM_MESSAGE, type: 'error' });
+            }
           }
         } else {
           setToast(formatFirstRingToast(effectiveReminder, new Date(), completedHabitIds));
@@ -958,18 +1012,6 @@ export default function Reminders() {
     // Instant optimistic status update
     setReminders((prev) => prev.map((r) => (r.id === reminder.id ? { ...r, notification_status: newStatus } : r)));
 
-    // Immediately update Android AlarmManager scheduling on device
-    if (isNative) {
-      if (newStatus === 'Active') {
-        const targetName = reminder.habits?.habit_name || reminder.goals?.goal_name || reminder.learning_journeys?.title || 'Reminder';
-        const isAlarmRem = Boolean(reminder.is_alarm || reminder.reminder_mode === 'alarm');
-        scheduleSingleNativeReminder({ ...reminder, notification_status: 'Active' }, targetName)
-          .catch(() => {});
-      } else {
-        cancelNativeReminder(reminder.id).catch(() => {});
-      }
-    }
-
     try {
       const res = await fetch('/api/reminders', {
         method: 'PUT',
@@ -977,10 +1019,52 @@ export default function Reminders() {
         body: JSON.stringify({ ...reminder, notification_status: newStatus }),
       });
       if (res.ok) {
-        setToast({
-          message: `Reminder ${newStatus === 'Active' ? 'Activated 🔔' : 'Deactivated 🔕'}`,
-          type: 'success',
-        });
+        const savedData = await res.json().catch(() => null);
+        const updatedReminder = { ...reminder, ...(savedData || {}), notification_status: newStatus };
+        const actionClaim = claimReminderActionToken(updatedReminder.id || reminder.id);
+
+        if (isNative) {
+          if (newStatus === 'Active') {
+            const targetName =
+              updatedReminder.habits?.habit_name ||
+              updatedReminder.goals?.goal_name ||
+              updatedReminder.learning_topics?.title ||
+              updatedReminder.learning_journeys?.title ||
+              'Reminder';
+            const scheduleConfirmation = await confirmSavedNativeReminder({
+              savedReminder: updatedReminder,
+              targetName,
+              scheduleFn: scheduleSingleNativeReminder,
+              scheduleOptions: { accountId: actionClaim.accountId },
+              isSupersededFn: () => isReminderActionStale(updatedReminder.id || reminder.id, actionClaim),
+            });
+            if (!scheduleConfirmation.superseded) {
+              setToast(
+                scheduleConfirmation.confirmed
+                  ? { message: 'Reminder Activated 🔔', type: 'success' }
+                  : { message: UNCONFIRMED_ALARM_MESSAGE, type: 'error' }
+              );
+            }
+          } else {
+            let timerId = null;
+            await Promise.race([
+              Promise.allSettled([
+                cancelNativeReminder(reminder.id, { accountId: actionClaim.accountId }),
+                NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: String(reminder.id) }),
+              ]),
+              new Promise((resolve) => { timerId = setTimeout(resolve, 1500); }),
+            ]);
+            if (timerId !== null) clearTimeout(timerId);
+            if (!isReminderActionStale(reminder.id, actionClaim)) {
+              setToast({ message: 'Reminder Deactivated 🔕', type: 'success' });
+            }
+          }
+        } else {
+          setToast({
+            message: `Reminder ${newStatus === 'Active' ? 'Activated 🔔' : 'Deactivated 🔕'}`,
+            type: 'success',
+          });
+        }
         invalidateSharedCache('/api/reminders');
         fetchData(true);
       } else {
@@ -1008,13 +1092,6 @@ export default function Reminders() {
     // Instant optimistic deletion
     setReminders(nextReminders);
 
-    // Immediately remove alarms AND snoozes from Android AlarmManager & clear local ack keys
-    if (isNative) {
-      await cancelNativeReminder(id).catch(() => {});
-      await NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: String(id) }).catch(() => {});
-    }
-    unacknowledgeReminderForDate(id);
-
     try {
       const res = await fetch('/api/reminders', {
         method: 'DELETE',
@@ -1022,12 +1099,27 @@ export default function Reminders() {
         body: JSON.stringify({ id }),
       });
       if (res.ok) {
+        const actionClaim = claimReminderActionToken(id);
+        if (isNative) {
+          let timerId = null;
+          await Promise.race([
+            Promise.allSettled([
+              cancelNativeReminder(id, { accountId: actionClaim.accountId }),
+              NativeAlarmScheduler.cancelSnoozeForEntity?.({ entityId: '', reminderId: String(id) }),
+            ]),
+            new Promise((resolve) => { timerId = setTimeout(resolve, 1500); }),
+          ]);
+          if (timerId !== null) clearTimeout(timerId);
+        }
+        unacknowledgeReminderForDate(id);
         if (session?.user?.id) {
           saveCachedData(session.user.id, 'reminders', nextReminders);
         }
         window.dispatchEvent(new CustomEvent('habittracker-reminders-updated'));
         window.dispatchEvent(new CustomEvent('habittracker-entity-deleted', { detail: { reminderIds: [String(id)] } }));
-        setToast({ message: 'Reminder deleted', type: 'success' });
+        if (!isReminderActionStale(id, actionClaim)) {
+          setToast({ message: 'Reminder deleted', type: 'success' });
+        }
         setPendingDeleteReminder(null);
         invalidateSharedCache('/api/reminders');
         fetchData(true);

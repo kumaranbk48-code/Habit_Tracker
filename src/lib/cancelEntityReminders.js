@@ -157,7 +157,7 @@ export async function cancelRemindersForEntity({
   // Cancel native alarms & snoozes for the entity, child entities, and each matched reminder
   if (nativeActive) {
     for (const remId of cancelledIds) {
-      await cancelNativeReminderImpl(remId).catch(() => {});
+      await cancelNativeReminderImpl(remId, { accountId: userId }).catch(() => {});
       await schedulerImpl.cancelSnoozeForEntity?.({ entityId: '', reminderId: remId }).catch(() => {});
     }
     const entityIdsToKill = [entityId, ...(topicIds || []), ...(milestoneIds || [])]
