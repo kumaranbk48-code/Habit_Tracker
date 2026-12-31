@@ -272,3 +272,32 @@ test('FIX 4: AIPromptModal shows Coming soon without calling /api/ai while prese
   assert.match(dashSrc, /AI Coach/);
   assert.match(habitsSrc, /AIPromptModal/);
 });
+
+// ── Merge & Bell Badge & Re-ping Copy Fixes ────────────────────────────────
+
+test('Merged reminder permissions & custom sound keep both sides cleanly plus 10-min re-pings copy', () => {
+  const nativeSrc = readProjectFile('src', 'lib', 'nativeNotifications.js');
+  const remindersSrc = readProjectFile('src', 'pages', 'Reminders.jsx');
+
+  assert.match(nativeSrc, /import\s+\{\s*LocalNotifications\s*\}\s+from\s+'@capacitor\/local-notifications';/);
+  assert.equal(/import\('@capacitor\/local-notifications'\)/.test(nativeSrc), false);
+
+  assert.match(remindersSrc, /claimReminderActionToken/);
+  assert.match(remindersSrc, /confirmSavedNativeReminder/);
+  assert.match(remindersSrc, /savedCustomSound/);
+  assert.match(remindersSrc, /10-min re-pings/);
+  assert.equal(/25-min re-pings/.test(remindersSrc), false);
+});
+
+test('NotificationCenter filters out completed/acked reminders for today and does not blink with animate-pulse', () => {
+  const notifSrc = readProjectFile('src', 'components', 'NotificationCenter.jsx');
+
+  assert.equal(/animate-pulse/.test(notifSrc), false);
+  assert.match(notifSrc, /filterPendingRemindersToday/);
+  assert.match(notifSrc, /completedHabitIds/);
+  assert.match(notifSrc, /isReminderTargetCompleted/);
+  assert.match(notifSrc, /isReminderHabitPaused/);
+  assert.match(notifSrc, /isReminderAckedForDate/);
+  assert.match(notifSrc, /\/api\/tracking\?date=/);
+  assert.match(notifSrc, /habittracker-stats-updated/);
+});
