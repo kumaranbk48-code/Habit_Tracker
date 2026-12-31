@@ -44,7 +44,6 @@ const PRECACHE_ASSETS = [
   '/offline.html',
   '/offline.js',
   '/manifest.json',
-  '/favicon.svg',
   '/habiz-logo.png',
   '/habiz-logo-tile.png',
   '/icons/icon-192.png',
