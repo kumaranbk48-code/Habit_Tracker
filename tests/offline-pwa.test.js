@@ -13,10 +13,23 @@ test('PWA Manifest & Installation Requirements', async (t) => {
 
     assert.equal(typeof manifest.name, 'string', 'Manifest must have a name');
     assert.equal(typeof manifest.short_name, 'string', 'Manifest must have a short_name');
-    assert.equal(manifest.display, 'standalone', 'Display mode must be standalone');
+    assert.equal(manifest.display, 'browser', 'Display mode must be browser to disable web app install prompt');
+    assert.equal(manifest.display_override, undefined, 'display_override must be removed');
     assert.equal(manifest.start_url, '/', 'start_url must be /');
     assert.ok(manifest.theme_color, 'theme_color must be specified');
     assert.ok(manifest.background_color, 'background_color must be specified');
+
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    assert.match(indexHtml, /\/habiz-logo-tile\.png\?v=5/);
+    assert.match(indexHtml, /\/icons\/icon-192\.png\?v=5/);
+    assert.equal(/favicon\.(svg|ico)/.test(indexHtml), false);
+    assert.equal(/habiz-logo\.png\?v=4"/.test(indexHtml), true); // only body loader uses ?v=4
+    assert.equal(/rel="[^"]*icon[^"]*"[^>]*habiz-logo\.png/.test(indexHtml), false);
+
+    const loginSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'pages', 'Login.jsx'), 'utf8');
+    assert.match(loginSrc, /Download HabiZ for Android/);
+    assert.match(loginSrc, /\/downloads\/HabiZ\.apk/);
+    assert.match(loginSrc, /!isNative/);
   });
 
   await t.test('Manifest contains standard 192px and 512px icons with any and maskable purposes', () => {
