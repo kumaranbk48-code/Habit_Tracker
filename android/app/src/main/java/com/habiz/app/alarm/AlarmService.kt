@@ -27,6 +27,7 @@ import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationManagerCompat
 import com.habiz.app.R
+import java.io.FileInputStream
 
 data class ActiveAlarmItem(
     val id: Int,
@@ -51,6 +52,7 @@ class AlarmService : Service() {
         const val CHANNEL_ID = "habiz_alarm_channel"
         const val ACTION_START = "com.habiz.app.ALARM_START"
         const val ACTION_STOP = "com.habiz.app.ALARM_STOP"
+        const val AUTO_STOP_TIMEOUT_MS = PendingAlarmLogic.ALARM_AUTO_STOP_TIMEOUT_MS
 
         val activeAlarms = java.util.Collections.synchronizedList(mutableListOf<ActiveAlarmItem>())
 
@@ -88,6 +90,10 @@ class AlarmService : Service() {
     private var overlayAnchorView: View? = null
     private val watchdogHandler = Handler(Looper.getMainLooper())
     private var watchdogGeneration: Long = 0L
+    private val autoStopHandler = Handler(Looper.getMainLooper())
+    private var autoStopGeneration: Long = 0L
+    @Volatile
+    private var stoppedByTimeout: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -116,6 +122,7 @@ class AlarmService : Service() {
         Log.i(TAG, "[SERVICE] onStartCommand action=$action")
 
         if (action == ACTION_STOP) {
+            stoppedByTimeout = false
             val removeId = intent?.getIntExtra("id", 0) ?: 0
             val removeHabitId = intent?.getStringExtra("habitId") ?: ""
             removeAlarm(removeId, removeHabitId)
@@ -135,7 +142,8 @@ class AlarmService : Service() {
                     reminderId = topItem.reminderId,
                     habitId = topItem.habitId,
                     targetType = topItem.targetType,
-                    queueSize = activeAlarms.size
+                    queueSize = activeAlarms.size,
+                    hasCustomSound = (NativeAlarmScheduler.getCustomSoundFile(this) != null)
                 )
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(currentAlarmId, notif)
@@ -143,6 +151,9 @@ class AlarmService : Service() {
             }
             return START_NOT_STICKY
         }
+
+        stoppedByTimeout = false
+        ensureWakeLock()
 
         val id = intent?.getIntExtra("id", (System.currentTimeMillis() % 100000).toInt()) ?: (System.currentTimeMillis() % 100000).toInt()
         val title = intent?.getStringExtra("title") ?: "🚨 Habit Alarm"
@@ -175,7 +186,8 @@ class AlarmService : Service() {
             reminderId = topItem.reminderId,
             habitId = topItem.habitId,
             targetType = topItem.targetType,
-            queueSize = activeAlarms.size
+            queueSize = activeAlarms.size,
+            hasCustomSound = (NativeAlarmScheduler.getCustomSoundFile(this) != null)
         )
 
         // 2. Start foreground service immediately to comply with Android 8-16 5-second rule
@@ -196,9 +208,10 @@ class AlarmService : Service() {
             NativeAlarmScheduler.logDiag(this, "service_start_foreground", "error=${e.javaClass.simpleName}:${e.message}")
         }
 
-        // 3. Start repeating audio playback and vibration
+        // 3. Start repeating audio playback and vibration (capped at 2 minutes)
         startAlarmAudio()
         startAlarmVibration()
+        scheduleAutoStopTimeout()
 
         // 4. Launch AlarmActivity from service (with temporary 1x1 overlay anchor on Android 15+ when permitted)
         launchActivityWithOverlayAnchor(incoming)
@@ -308,7 +321,8 @@ class AlarmService : Service() {
                         reminderId = item.reminderId,
                         habitId = item.habitId,
                         targetType = item.targetType,
-                        queueSize = activeAlarms.size.coerceAtLeast(1)
+                        queueSize = activeAlarms.size.coerceAtLeast(1),
+                        hasCustomSound = (NativeAlarmScheduler.getCustomSoundFile(this) != null)
                     )
                     NotificationManagerCompat.from(this).notify(item.id, notif)
                 } catch (_: Exception) {}
@@ -339,26 +353,49 @@ class AlarmService : Service() {
                 audioManager?.requestAudioFocus(null, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             }
 
-            // Create MediaPlayer with alarm sound resource
-            var soundUri = Uri.parse("android.resource://" + packageName + "/" + R.raw.alarm)
+            // Create MediaPlayer using user custom sound if set, otherwise built-in alarm sound
             var player: MediaPlayer? = null
-            try {
-                player = MediaPlayer().apply {
-                    setAudioAttributes(audioAttributes)
-                    setDataSource(applicationContext, soundUri)
-                    isLooping = true
-                    prepare()
-                    start()
+            val customSoundFile = NativeAlarmScheduler.getCustomSoundFile(applicationContext)
+            if (customSoundFile != null) {
+                try {
+                    player = MediaPlayer().apply {
+                        setAudioAttributes(audioAttributes)
+                        FileInputStream(customSoundFile).use { fis ->
+                            setDataSource(fis.fd)
+                        }
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                    Log.i(TAG, "[SERVICE] Playing user custom alarm sound: ${customSoundFile.name}")
+                } catch (e: Exception) {
+                    Log.w(TAG, "[SERVICE] Custom alarm sound failed, falling back to R.raw.alarm: ${e.message}")
+                    try { player?.release() } catch (_: Exception) {}
+                    player = null
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "[SERVICE] R.raw.alarm failed, falling back to system default alarm: ${e.message}")
-                soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                player = MediaPlayer().apply {
-                    setAudioAttributes(audioAttributes)
-                    setDataSource(applicationContext, soundUri)
-                    isLooping = true
-                    prepare()
-                    start()
+            }
+
+            if (player == null) {
+                var soundUri = Uri.parse("android.resource://" + packageName + "/" + R.raw.alarm)
+                try {
+                    player = MediaPlayer().apply {
+                        setAudioAttributes(audioAttributes)
+                        setDataSource(applicationContext, soundUri)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "[SERVICE] R.raw.alarm failed, falling back to system default alarm: ${e.message}")
+                    try { player?.release() } catch (_: Exception) {}
+                    soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    player = MediaPlayer().apply {
+                        setAudioAttributes(audioAttributes)
+                        setDataSource(applicationContext, soundUri)
+                        isLooping = true
+                        prepare()
+                        start()
+                    }
                 }
             }
 
@@ -397,10 +434,36 @@ class AlarmService : Service() {
         }
     }
 
-    private fun stopAlarm() {
-        Log.i(TAG, "[SERVICE] Stopping alarm service, audio, and vibration")
+    private fun ensureWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "HabitTracker:AlarmServiceWakeLock"
+            ).apply {
+                acquire(10 * 60 * 1000L) // 10 minutes safety timeout
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "[SERVICE] Could not acquire WakeLock: ${e.message}")
+        }
+    }
+
+    private fun scheduleAutoStopTimeout() {
+        autoStopHandler.removeCallbacksAndMessages(null)
+        val gen = ++autoStopGeneration
+        autoStopHandler.postDelayed({
+            if (gen != autoStopGeneration || !isRunning) return@postDelayed
+            autoStopOnTimeout()
+        }, AUTO_STOP_TIMEOUT_MS)
+        Log.i(TAG, "[SERVICE] Scheduled 2-minute auto-stop cap (${AUTO_STOP_TIMEOUT_MS}ms, gen=$gen)")
+    }
+
+    private fun releaseAudioVibrationAndLocks() {
         watchdogGeneration++
         watchdogHandler.removeCallbacksAndMessages(null)
+        autoStopGeneration++
+        autoStopHandler.removeCallbacksAndMessages(null)
         removeOverlayAnchor()
         try {
             mediaPlayer?.let {
@@ -424,6 +487,7 @@ class AlarmService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
                 audioManager?.abandonAudioFocusRequest(audioFocusRequest!!)
+                audioFocusRequest = null
             } else {
                 @Suppress("DEPRECATION")
                 audioManager?.abandonAudioFocus(null)
@@ -440,6 +504,33 @@ class AlarmService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "[SERVICE] Error releasing wake lock: ${e.message}")
         }
+    }
+
+    private fun autoStopOnTimeout() {
+        Log.i(TAG, "[SERVICE] 2-minute alarm cap reached; stopping sound & vibration while keeping notification in shade (id=$currentAlarmId)")
+        NativeAlarmScheduler.logDiag(this, "alarm_auto_stopped_2m", "id=$currentAlarmId queueSize=${activeAlarms.size}")
+        stoppedByTimeout = true
+        releaseAudioVibrationAndLocks()
+
+        isRunning = false
+        currentAlarmId = 0
+        activeAlarms.clear()
+
+        AlarmActivity.activeActivity?.onAlarmTimedOut()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(false)
+        }
+        stopSelf()
+    }
+
+    private fun stopAlarm() {
+        Log.i(TAG, "[SERVICE] Stopping alarm service, audio, and vibration")
+        stoppedByTimeout = false
+        releaseAudioVibrationAndLocks()
 
         isRunning = false
         currentAlarmId = 0
@@ -455,11 +546,12 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
-        Log.i(TAG, "[SERVICE] AlarmService.onDestroy()")
-        watchdogGeneration++
-        watchdogHandler.removeCallbacksAndMessages(null)
-        removeOverlayAnchor()
-        stopAlarm()
+        Log.i(TAG, "[SERVICE] AlarmService.onDestroy() stoppedByTimeout=$stoppedByTimeout")
+        if (stoppedByTimeout) {
+            releaseAudioVibrationAndLocks()
+        } else {
+            stopAlarm()
+        }
         super.onDestroy()
     }
 }

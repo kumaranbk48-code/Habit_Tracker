@@ -37,6 +37,7 @@ import { getOnlineStatus } from '../lib/networkStatus';
 import { fetchSharedJson } from '../lib/sharedDataStore';
 
 const BATCH_SIZE = 3;
+export const ALARM_AUTO_STOP_MS = 2 * 60 * 1000;
 
 function getQueueKey(item) {
   if (!item) return '';
@@ -71,6 +72,8 @@ export default function AlarmTakeoverModal() {
   const [loading, setLoading] = useState(false);
   const [completedAnim, setCompletedAnim] = useState(false);
   const [muted, setMuted] = useState(isAlarmMuted());
+  const [soundTimedOut, setSoundTimedOut] = useState(false);
+  const [soundSessionId, setSoundSessionId] = useState(0);
   const [batchProgress, setBatchProgress] = useState({}); // { [queueKey]: 'done' | 'skipped' | 'dismissed' }
   const [nonHabitCascadeMsg, setNonHabitCascadeMsg] = useState(null);
   const [nonHabitError, setNonHabitError] = useState(null);
@@ -98,24 +101,37 @@ export default function AlarmTakeoverModal() {
     };
   }, [activeAlarm, session]);
 
-  // Manage looping alarm audio playback
+  // Manage looping alarm audio playback with a 2-minute automatic cap
   useEffect(() => {
-    if (activeAlarm) {
-      startAlarmSound();
-    } else {
+    if (!activeAlarm) {
       stopAlarmSound();
+      setSoundTimedOut(false);
+      return undefined;
     }
+
+    if (soundTimedOut) {
+      stopAlarmSound();
+      return undefined;
+    }
+
+    startAlarmSound();
+    const autoStopTimer = setTimeout(() => {
+      stopAlarmSound();
+      setSoundTimedOut(true);
+    }, ALARM_AUTO_STOP_MS);
+
     return () => {
+      clearTimeout(autoStopTimer);
       stopAlarmSound();
     };
-  }, [activeAlarm]);
+  }, [activeAlarm, soundSessionId, soundTimedOut]);
 
   // Pause in-app audio when app is minimized or phone is on home screen
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.hidden) {
         stopAlarmSound();
-      } else if (activeAlarm && !muted) {
+      } else if (activeAlarm && !muted && !soundTimedOut) {
         startAlarmSound();
       }
     };
@@ -123,10 +139,22 @@ export default function AlarmTakeoverModal() {
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [activeAlarm, muted]);
+  }, [activeAlarm, muted, soundTimedOut]);
 
   const handleToggleMute = (e) => {
     e?.stopPropagation?.();
+    if (soundTimedOut) {
+      setSoundTimedOut(false);
+      if (isAlarmMuted()) {
+        const nextMuted = toggleMuteAlarm();
+        setMuted(nextMuted);
+      } else {
+        setMuted(false);
+        startAlarmSound();
+      }
+      setSoundSessionId((c) => c + 1);
+      return;
+    }
     const newMuted = toggleMuteAlarm();
     setMuted(newMuted);
   };
@@ -207,6 +235,8 @@ export default function AlarmTakeoverModal() {
 
       const randomQuoteItem = getRandomQuote().quote;
 
+      setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
       setAlarmQueue((prev) => {
         let nextItem;
         if (normalized.isHabit) {
@@ -271,6 +301,8 @@ export default function AlarmTakeoverModal() {
       if (validReminderIdsRef.current) {
         for (const rId of deadRemSet) validReminderIdsRef.current.delete(rId);
       }
+      setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
       setAlarmQueue((prev) => {
         const next = prev.filter((item) => {
           const itemEid = String(item?.entityId || item?.id || '');
@@ -291,6 +323,8 @@ export default function AlarmTakeoverModal() {
       const { reminders = [], isFreshServerFetch = false } = e.detail || {};
       if (!isFreshServerFetch || !Array.isArray(reminders)) return;
       validReminderIdsRef.current = new Set(reminders.map((r) => r?.id).filter(Boolean).map(String));
+      setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
       setAlarmQueue((prev) => {
         if (prev.length === 0) return prev;
         const { kept, removed } = filterValidAlarmQueueItems(prev, reminders, { isFreshServerFetch: true });
@@ -356,7 +390,9 @@ export default function AlarmTakeoverModal() {
             if (h) {
               const randomQuoteItem = getRandomQuote().quote;
               const streakVal = dash?.currentStreak || 0;
-              setAlarmQueue((prev) => {
+              setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
+      setAlarmQueue((prev) => {
                 if (prev.some((item) => item.id === h.id)) return prev;
                 return [
                   ...prev,
@@ -867,7 +903,9 @@ export default function AlarmTakeoverModal() {
       setCompletedAnim(true);
 
       setTimeout(() => {
-        setAlarmQueue((prev) => {
+        setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
+      setAlarmQueue((prev) => {
           const next = prev.slice(batchItems.length);
           if (next.length === 0) stopNativeAlarm().catch(() => {});
           return next;
@@ -948,7 +986,9 @@ export default function AlarmTakeoverModal() {
     const allHandled = currentBatch.every((item) => batchProgress[getQueueKey(item)]);
     if (allHandled) {
       const timer = setTimeout(() => {
-        setAlarmQueue((prev) => {
+        setSoundTimedOut(false);
+      setSoundSessionId((c) => c + 1);
+      setAlarmQueue((prev) => {
           const next = prev.slice(currentBatch.length);
           if (next.length === 0) stopNativeAlarm().catch(() => {});
           return next;

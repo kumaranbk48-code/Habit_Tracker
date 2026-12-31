@@ -46,8 +46,18 @@ import { hasSeenAlarmPermissionPrompt } from '../lib/alarmPermissionPrompt';
 import {
   Plus, Pencil, Trash2, Bell, BellOff, BellRing, AlertCircle, ShieldCheck,
   Sun, Sunset, Moon, Clock, Calendar, Check, MessageSquare, Sparkles,
-  Target, GraduationCap, CheckCircle2, AlertTriangle, Layers, BookOpen
+  Target, GraduationCap, CheckCircle2, AlertTriangle, Layers, BookOpen,
+  Volume2, Square, Upload
 } from 'lucide-react';
+import {
+  getStoredCustomAlarmSound,
+  saveCustomAlarmSound,
+  clearCustomAlarmSound,
+  validateCustomAlarmSoundFile,
+  formatSoundMetaSummary,
+  startSoundPreview,
+  stopSoundPreview,
+} from '../lib/customAlarmSound';
 import { motion, AnimatePresence } from 'framer-motion';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { useRefreshOnConnectivity } from '../hooks/useNetworkStatus';
@@ -166,6 +176,81 @@ export default function Reminders() {
   const lastPermWarnAtRef = useRef(0);
   const userSelectedTargetRef = useRef({ habit: false, goal: false, journey: false });
   const userSelectedModeRef = useRef(false);
+  const [savedCustomSound, setSavedCustomSound] = useState(null);
+  const [soundDraft, setSoundDraft] = useState({ mode: 'default', file: null, meta: null });
+  const [soundError, setSoundError] = useState('');
+  const [soundValidating, setSoundValidating] = useState(false);
+  const [previewingSound, setPreviewingSound] = useState(false);
+  const soundInputRef = useRef(null);
+
+  const loadAlarmSoundDraft = useCallback(async () => {
+    stopSoundPreview();
+    setPreviewingSound(false);
+    setSoundError('');
+    setSoundValidating(false);
+    const current = await getStoredCustomAlarmSound().catch(() => null);
+    setSavedCustomSound(current);
+    setSoundDraft(
+      current
+        ? { mode: 'saved', file: null, meta: current }
+        : { mode: 'default', file: null, meta: null }
+    );
+  }, []);
+
+  useEffect(() => () => stopSoundPreview(), []);
+
+  const closeReminderModal = useCallback(() => {
+    stopSoundPreview();
+    setPreviewingSound(false);
+    setSoundError('');
+    setModalOpen(false);
+    setFormError('');
+  }, []);
+
+  const handleAlarmSoundFileSelect = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    stopSoundPreview();
+    setPreviewingSound(false);
+    setSoundError('');
+    setSoundValidating(true);
+    try {
+      const result = await validateCustomAlarmSoundFile(file);
+      if (!result.valid) {
+        setSoundError(result.error || 'Selected audio file is invalid.');
+        return;
+      }
+      setSoundDraft({ mode: 'custom', file, meta: result });
+    } catch {
+      setSoundError('Could not read audio file. Only MP3, M4A, and WAV up to 2 MB and 60 seconds are allowed.');
+    } finally {
+      setSoundValidating(false);
+    }
+  };
+
+  const handleDeleteAlarmSound = () => {
+    stopSoundPreview();
+    setPreviewingSound(false);
+    setSoundError('');
+    setSoundDraft({ mode: 'default', file: null, meta: null });
+  };
+
+  const handleTogglePreviewSound = async () => {
+    if (previewingSound) {
+      stopSoundPreview();
+      setPreviewingSound(false);
+      return;
+    }
+    setSoundError('');
+    setPreviewingSound(true);
+    await startSoundPreview({
+      file: soundDraft.mode === 'custom' ? soundDraft.file : null,
+      useDefault: soundDraft.mode === 'default',
+      onEnded: () => setPreviewingSound(false),
+    });
+  };
 
   const notifyIfAlarmPermissionMissing = useCallback(async () => {
     if (!isNative) return;
@@ -437,6 +522,7 @@ export default function Reminders() {
       notification_status: 'Active',
       is_alarm: preferredType === 'habit',
     });
+    loadAlarmSoundDraft();
     setModalOpen(true);
   };
 
@@ -592,6 +678,7 @@ export default function Reminders() {
       notification_status: reminder.notification_status || 'Active',
       is_alarm: Boolean(reminder.is_alarm || reminder.reminder_mode === 'alarm'),
     });
+    loadAlarmSoundDraft();
     setModalOpen(true);
   };
 
@@ -804,6 +891,18 @@ export default function Reminders() {
       }
 
       const selectedMsObj = milestones.find((m) => m.id === form.milestone_id);
+
+      if (form.is_alarm) {
+        if (soundDraft.mode === 'custom' && soundDraft.file) {
+          const savedMeta = await saveCustomAlarmSound(soundDraft.file, soundDraft.meta);
+          setSavedCustomSound(savedMeta);
+        } else if (soundDraft.mode === 'default' && savedCustomSound) {
+          await clearCustomAlarmSound();
+          setSavedCustomSound(null);
+        }
+      }
+      stopSoundPreview();
+      setPreviewingSound(false);
 
       // CRITICAL: Schedule directly with Android AlarmManager / LocalNotifications immediately on Save tap
       if (isNative) {
@@ -1562,7 +1661,7 @@ export default function Reminders() {
       )}
 
       {/* Add / Edit Unified Modal */}
-      <Modal open={modalOpen} onClose={() => { setModalOpen(false); setFormError(''); }} title={editing ? 'Edit Reminder' : 'Add Smart Reminder'}>
+      <Modal open={modalOpen} onClose={closeReminderModal} title={editing ? 'Edit Reminder' : 'Add Smart Reminder'}>
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 1. Target Type Segmented Control */}
           <div>
@@ -2190,6 +2289,90 @@ export default function Reminders() {
                   <div className="w-10 h-5 bg-slate-200 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#3d7a75]" />
                 </label>
               </div>
+
+              {form.is_alarm && (
+                <div className="pt-2.5 border-t border-amber-200/70 dark:border-amber-800/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-900 dark:text-amber-200">
+                      Alarm Sound
+                    </span>
+                    <span className="text-[10px] text-amber-700/80 dark:text-amber-300/75">
+                      MP3, M4A, WAV • Max 2 MB • Max 60s
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white/80 dark:bg-[#14181c]/90 border border-amber-200/70 dark:border-[#2a343d]">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {soundDraft.mode === 'default'
+                          ? 'Default alarm sound'
+                          : soundDraft.meta?.name || 'Custom alarm sound'}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {soundDraft.mode === 'default'
+                          ? 'Built-in HabiZ alarm tone'
+                          : formatSoundMetaSummary(soundDraft.meta) || 'Custom alarm audio'}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleTogglePreviewSound}
+                        disabled={soundValidating}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#e2f0ef] dark:bg-[#14302e] text-[#244b48] dark:text-[#5fae9e] hover:bg-[#d1e7e5] dark:hover:bg-[#193d3a] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {previewingSound ? <Square size={11} /> : <Volume2 size={12} />}
+                        <span>{previewingSound ? 'Stop' : 'Preview'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => soundInputRef.current?.click()}
+                        disabled={soundValidating}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-[#1e262e] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-[#27313b] border border-slate-200 dark:border-[#2a343d] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload size={11} />
+                        <span>{soundDraft.mode === 'default' ? 'Upload' : 'Replace'}</span>
+                      </button>
+
+                      {soundDraft.mode !== 'default' && (
+                        <button
+                          type="button"
+                          onClick={handleDeleteAlarmSound}
+                          disabled={soundValidating}
+                          aria-label="Delete custom sound"
+                          title="Remove custom sound and use default"
+                          className="inline-flex items-center justify-center p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/15 border border-rose-500/25 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <input
+                    ref={soundInputRef}
+                    type="file"
+                    accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/wav"
+                    onChange={handleAlarmSoundFileSelect}
+                    className="hidden"
+                  />
+
+                  {soundValidating && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Checking audio format, size, and duration...
+                    </p>
+                  )}
+
+                  {soundError && (
+                    <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 flex items-start gap-1.5">
+                      <AlertCircle size={12} className="flex-shrink-0 mt-0.5" />
+                      <span>{soundError}</span>
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2204,7 +2387,7 @@ export default function Reminders() {
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-[#2a343d]">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={closeReminderModal}
               className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors"
             >
               Cancel

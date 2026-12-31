@@ -6,12 +6,15 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Log
 import com.habiz.app.MainActivity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.Date
 import java.text.SimpleDateFormat
@@ -42,6 +45,8 @@ object NativeAlarmScheduler {
     private const val ACKED_REMINDERS_RETENTION_DAYS = 14
     private const val KEY_DIAGNOSTICS_LOG = "alarm_diagnostics_log"
     private const val KEY_PENDING_ALARM_ACTIONS = "pending_alarm_actions"
+    private const val KEY_CUSTOM_ALARM_SOUND = "custom_alarm_sound_meta"
+    private const val CUSTOM_SOUND_DIR = "alarm_sounds"
 
     /**
      * Replicates the exact hashStringToId algorithm from src/lib/nativeNotifications.js
@@ -1197,6 +1202,156 @@ object NativeAlarmScheduler {
                 }
             }
             getPrefs(context).edit().putString(KEY_SNOOZE_ALARMS, updatedSnoozes.toString()).apply()
+        }
+    }
+
+    // --- Custom Alarm Sound Storage Helpers ---
+
+    private fun getCustomSoundDirectory(context: Context): File {
+        val dir = File(context.filesDir, CUSTOM_SOUND_DIR)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    fun saveCustomAlarmSound(
+        context: Context,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String = "",
+        clientDurationMs: Long? = null
+    ): JSONObject {
+        val dir = getCustomSoundDirectory(context)
+        val ext = CustomAlarmSoundLogic.extractExtension(fileName)
+        val preCheck = CustomAlarmSoundLogic.validateSoundInput(
+            fileName = fileName,
+            sizeBytes = bytes.size,
+            durationMs = 1000L, // probe format & size first before decoding duration
+            hasAudioTrack = true
+        )
+        if (!preCheck.valid) {
+            throw IllegalArgumentException(preCheck.error ?: "Invalid alarm sound file.")
+        }
+
+        val tempFile = File(dir, "temp_validate_${System.currentTimeMillis()}.$ext")
+        try {
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+            }
+
+            var hasAudio = true
+            var measuredDurationMs: Long? = null
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(tempFile.absolutePath)
+                val hasAudioFlag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)
+                if (hasAudioFlag != null && hasAudioFlag.equals("no", ignoreCase = true)) {
+                    hasAudio = false
+                }
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                measuredDurationMs = durationStr?.toLongOrNull()
+            } catch (e: Exception) {
+                Log.w(TAG, "[CUSTOM_SOUND] MediaMetadataRetriever failed for $fileName: ${e.message}")
+            } finally {
+                try { retriever.release() } catch (_: Exception) {}
+            }
+
+            val resolvedDurationMs = if (measuredDurationMs != null && measuredDurationMs > 0L) {
+                measuredDurationMs
+            } else if (clientDurationMs != null && clientDurationMs > 0L) {
+                clientDurationMs
+            } else {
+                measuredDurationMs
+            }
+
+            val fullCheck = CustomAlarmSoundLogic.validateSoundInput(
+                fileName = fileName,
+                sizeBytes = bytes.size,
+                durationMs = resolvedDurationMs,
+                hasAudioTrack = hasAudio
+            )
+            if (!fullCheck.valid) {
+                throw IllegalArgumentException(fullCheck.error ?: "Invalid alarm sound file.")
+            }
+
+            val storedFileName = CustomAlarmSoundLogic.buildStoredFilename(ext)
+            val targetFile = File(dir, storedFileName)
+            val safeDisplayName = CustomAlarmSoundLogic.sanitizeFileName(fileName, ext)
+
+            synchronized(prefsLock) {
+                dir.listFiles()?.forEach { existing ->
+                    if (existing.absolutePath != tempFile.absolutePath && existing.name.startsWith("custom_alarm_sound.")) {
+                        existing.delete()
+                    }
+                }
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                val meta = JSONObject().apply {
+                    put("fileName", safeDisplayName)
+                    put("storedFileName", storedFileName)
+                    put("extension", ext)
+                    put("mimeType", mimeType)
+                    put("sizeBytes", bytes.size)
+                    put("durationMs", resolvedDurationMs ?: 0L)
+                    put("updatedAt", System.currentTimeMillis())
+                }
+                getPrefs(context).edit().putString(KEY_CUSTOM_ALARM_SOUND, meta.toString()).commit()
+                Log.i(TAG, "[CUSTOM_SOUND] Saved custom alarm sound '$safeDisplayName' (${bytes.size} bytes, ${resolvedDurationMs}ms) -> ${targetFile.absolutePath}")
+                return meta
+            }
+        } catch (t: Throwable) {
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+            throw t
+        }
+    }
+
+    fun getCustomSoundMetadata(context: Context): JSONObject? {
+        synchronized(prefsLock) {
+            val raw = getPrefs(context).getString(KEY_CUSTOM_ALARM_SOUND, null) ?: return null
+            val meta = try {
+                JSONObject(raw)
+            } catch (_: Exception) {
+                return null
+            }
+            val storedName = meta.optString("storedFileName", "")
+            if (storedName.isEmpty()) return null
+            val file = File(File(context.filesDir, CUSTOM_SOUND_DIR), storedName)
+            if (!file.exists() || !file.isFile || file.length() <= 0L || file.length() > CustomAlarmSoundLogic.MAX_SIZE_BYTES) {
+                getPrefs(context).edit().remove(KEY_CUSTOM_ALARM_SOUND).commit()
+                return null
+            }
+            return meta
+        }
+    }
+
+    fun getCustomSoundFile(context: Context): File? {
+        synchronized(prefsLock) {
+            val meta = getCustomSoundMetadata(context) ?: return null
+            val storedName = meta.optString("storedFileName", "")
+            if (storedName.isEmpty()) return null
+            val file = File(File(context.filesDir, CUSTOM_SOUND_DIR), storedName)
+            return if (file.exists() && file.isFile && file.length() > 0L) file else null
+        }
+    }
+
+    fun clearCustomAlarmSound(context: Context) {
+        synchronized(prefsLock) {
+            getPrefs(context).edit().remove(KEY_CUSTOM_ALARM_SOUND).commit()
+            val dir = File(context.filesDir, CUSTOM_SOUND_DIR)
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { it.delete() }
+            }
+            Log.i(TAG, "[CUSTOM_SOUND] Cleared custom alarm sound; reverted to default")
         }
     }
 }

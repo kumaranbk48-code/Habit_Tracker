@@ -1,7 +1,7 @@
 import supabase from './db-client.js';
 import { verifyUserToken } from './auth-helper.js';
 import { applyCors } from './cors.js';
-import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone, addDaysInTimeZone } from './date-utils.js';
+import { getUserTimeZone, getDateInTimeZone, getDateDaysAgoInTimeZone } from './date-utils.js';
 import { fetchAllSupabaseRows } from './paginate-query.js';
 import {
   getCachedDashboardPayload,
@@ -19,6 +19,7 @@ import {
 } from '../../src/lib/habitEligibility.js';
 import { fetchUserHabitsWithScheduleFallback } from './habit-query.js';
 import { computeOverallGoalProgress } from '../../src/lib/completionProgress.js';
+import { calculateHabitStreaksFromDates } from '../../src/hooks/useGamification.js';
 
 export { invalidateDashboardCache };
 
@@ -173,28 +174,7 @@ export default async function handler(req, res) {
     const completedToday = todayStats.completed;
 
     // ── Streak calculation ────────────────────────────────────────────────
-    let currentStreak = 0;
-    for (let i = 0; i < 365; i++) {
-      const d = getDateDaysAgoInTimeZone(i, timeZone);
-      if (dateSet.has(d)) {
-        currentStreak++;
-      } else {
-        if (i === 0) continue; // don't penalise if today not done yet
-        break;
-      }
-    }
-
-    let longestStreak = 0;
-    let temp = 0;
-    let prev = null;
-    const sorted = Array.from(dateSet).sort();
-    for (const d of sorted) {
-      if (prev) {
-        temp = addDaysInTimeZone(prev, 1, timeZone) === d ? temp + 1 : 1;
-      } else { temp = 1; }
-      if (temp > longestStreak) longestStreak = temp;
-      prev = d;
-    }
+    const { currentStreak, longestStreak } = calculateHabitStreaksFromDates(dateSet, today);
 
     // ── Perfect days count (for XP bonus) ────────────────────────────────
     // Judge each historical day against habits that existed on that date (created <= d & not archived <= d)

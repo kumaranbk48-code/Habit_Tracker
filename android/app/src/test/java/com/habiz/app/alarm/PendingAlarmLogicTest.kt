@@ -311,4 +311,10 @@ class PendingAlarmLogicTest {
         assertEquals(listOf(10, 11, 12, 13), emptyResult.removedIds)
         assertTrue(emptyResult.kept.isEmpty())
     }
+
+    @Test
+    fun testAlarmAutoStopTimeoutIsTwoMinutes() {
+        assertEquals(2L * 60L * 1000L, PendingAlarmLogic.ALARM_AUTO_STOP_TIMEOUT_MS)
+        assertEquals(120_000L, PendingAlarmLogic.ALARM_AUTO_STOP_TIMEOUT_MS)
+    }
 }

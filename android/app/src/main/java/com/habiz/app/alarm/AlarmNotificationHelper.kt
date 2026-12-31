@@ -21,6 +21,7 @@ import com.habiz.app.R
 object AlarmNotificationHelper {
     const val TAG = "HABIZ_ALARM"
     const val CHANNEL_ID = "habiz_alarm_channel"
+    const val CUSTOM_CHANNEL_ID = "habiz_alarm_custom_channel"
 
     fun canShowOverlays(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -56,6 +57,21 @@ object AlarmNotificationHelper {
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 notificationManager.createNotificationChannel(channel)
+            }
+
+            if (notificationManager.getNotificationChannel(CUSTOM_CHANNEL_ID) == null) {
+                val customChannel = NotificationChannel(
+                    CUSTOM_CHANNEL_ID,
+                    "Habit & Goal Alarms (Custom Sound)",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "High-priority alarms when custom alarm audio is played by AlarmService"
+                    setSound(null, null)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 500, 250, 500, 250, 500)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                notificationManager.createNotificationChannel(customChannel)
             }
         }
     }
@@ -93,7 +109,8 @@ object AlarmNotificationHelper {
         reminderId: String,
         habitId: String,
         targetType: String,
-        queueSize: Int = 1
+        queueSize: Int = 1,
+        hasCustomSound: Boolean = false
     ): Notification {
         ensureChannelExists(context)
 
@@ -148,7 +165,8 @@ object AlarmNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+        val channelId = if (hasCustomSound) CUSTOM_CHANNEL_ID else CHANNEL_ID
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_name)
             .setContentTitle(displayTitle)
             .setContentText(body)

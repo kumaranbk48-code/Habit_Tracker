@@ -31,6 +31,7 @@ object PendingAlarmLogic {
     const val MAX_PENDING_ACTIONS = 100
     const val MAX_DIAGNOSTIC_ENTRIES = 60
     const val RETENTION_MILLIS = 7L * 24L * 60L * 60L * 1000L
+    const val ALARM_AUTO_STOP_TIMEOUT_MS = 2L * 60L * 1000L
 
     /**
      * Pure decision helper for Check A completion suppression.

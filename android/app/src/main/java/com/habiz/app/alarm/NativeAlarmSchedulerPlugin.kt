@@ -1,9 +1,12 @@
 package com.habiz.app.alarm
 
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
@@ -11,6 +14,8 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import com.habiz.app.R
+import java.io.FileInputStream
 
 /**
  * Capacitor Plugin exposing the Native Alarm Scheduler and lifecycle events to JavaScript / React.
@@ -72,10 +77,21 @@ class NativeAlarmSchedulerPlugin : Plugin() {
         }
     }
 
+    @Volatile
+    private var previewPlayer: MediaPlayer? = null
+
     override fun load() {
         super.load()
         instance = this
         Log.i(TAG, "[PLUGIN] NativeAlarmSchedulerPlugin loaded")
+    }
+
+    override fun handleOnDestroy() {
+        stopPreviewPlayerInternal()
+        if (instance === this) {
+            instance = null
+        }
+        super.handleOnDestroy()
     }
 
     @PluginMethod
@@ -583,6 +599,142 @@ class NativeAlarmSchedulerPlugin : Plugin() {
             call.resolve(ret)
         } catch (e: Exception) {
             call.reject("Failed to acknowledge pending alarm actions: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun setCustomAlarmSound(call: PluginCall) {
+        try {
+            val dataBase64 = call.getString("dataBase64")?.trim().orEmpty()
+            val fileName = call.getString("fileName")?.trim().orEmpty()
+            val mimeType = call.getString("mimeType")?.trim().orEmpty()
+            val durationMs = call.getDouble("durationMs")?.toLong()
+
+            if (dataBase64.isEmpty() || fileName.isEmpty()) {
+                call.reject("Missing audio data or file name.")
+                return
+            }
+
+            val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
+            val meta = NativeAlarmScheduler.saveCustomAlarmSound(
+                context = context,
+                bytes = bytes,
+                fileName = fileName,
+                mimeType = mimeType,
+                clientDurationMs = durationMs
+            )
+
+            val ret = JSObject().apply {
+                put("saved", true)
+                put("hasCustomSound", true)
+                put("fileName", meta.optString("fileName", fileName))
+                put("extension", meta.optString("extension", ""))
+                put("mimeType", meta.optString("mimeType", mimeType))
+                put("sizeBytes", meta.optLong("sizeBytes", bytes.size.toLong()))
+                put("durationMs", meta.optLong("durationMs", durationMs ?: 0L))
+            }
+            call.resolve(ret)
+        } catch (e: IllegalArgumentException) {
+            call.reject(e.message ?: "Invalid custom alarm sound.", e)
+        } catch (e: Exception) {
+            call.reject("Failed to save custom alarm sound: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun getCustomAlarmSound(call: PluginCall) {
+        try {
+            val meta = NativeAlarmScheduler.getCustomSoundMetadata(context)
+            val ret = JSObject()
+            if (meta != null) {
+                ret.put("hasCustomSound", true)
+                ret.put("fileName", meta.optString("fileName", ""))
+                ret.put("extension", meta.optString("extension", ""))
+                ret.put("mimeType", meta.optString("mimeType", ""))
+                ret.put("sizeBytes", meta.optLong("sizeBytes", 0L))
+                ret.put("durationMs", meta.optLong("durationMs", 0L))
+            } else {
+                ret.put("hasCustomSound", false)
+            }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Failed to read custom alarm sound: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun clearCustomAlarmSound(call: PluginCall) {
+        try {
+            stopPreviewPlayerInternal()
+            NativeAlarmScheduler.clearCustomAlarmSound(context)
+            val ret = JSObject().apply {
+                put("cleared", true)
+                put("hasCustomSound", false)
+            }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Failed to clear custom alarm sound: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun previewAlarmSound(call: PluginCall) {
+        try {
+            val useDefault = call.getBoolean("useDefault") ?: false
+            stopPreviewPlayerInternal()
+
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+
+            val customFile = if (!useDefault) NativeAlarmScheduler.getCustomSoundFile(context) else null
+            val player = MediaPlayer().apply {
+                setAudioAttributes(audioAttributes)
+                if (customFile != null) {
+                    FileInputStream(customFile).use { fis ->
+                        setDataSource(fis.fd)
+                    }
+                } else {
+                    val soundUri = Uri.parse("android.resource://" + context.packageName + "/" + R.raw.alarm)
+                    setDataSource(context, soundUri)
+                }
+                isLooping = false
+                setOnCompletionListener { mp ->
+                    try { mp.release() } catch (_: Exception) {}
+                    if (previewPlayer === mp) previewPlayer = null
+                }
+                prepare()
+                start()
+            }
+            previewPlayer = player
+            val ret = JSObject().apply { put("playing", true) }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            stopPreviewPlayerInternal()
+            call.reject("Failed to preview alarm sound: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
+    fun stopPreviewAlarmSound(call: PluginCall) {
+        stopPreviewPlayerInternal()
+        val ret = JSObject().apply { put("stopped", true) }
+        call.resolve(ret)
+    }
+
+    private fun stopPreviewPlayerInternal() {
+        val current = previewPlayer
+        previewPlayer = null
+        if (current != null) {
+            try {
+                if (current.isPlaying) {
+                    current.stop()
+                }
+            } catch (_: Exception) {}
+            try {
+                current.release()
+            } catch (_: Exception) {}
         }
     }
 }
