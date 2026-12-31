@@ -53,3 +53,6 @@ Desktop.ini
 *.keystore
 android/keystore.properties
 
+# Generated build version metadata
+public/version.json
+

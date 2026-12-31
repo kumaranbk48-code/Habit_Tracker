@@ -5,6 +5,7 @@ import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
 import PWAInstallBanner from './components/PWAInstallBanner';
 import PWAUpdateNotification from './components/PWAUpdateNotification';
+import ApkUpdateCard from './components/ApkUpdateCard';
 import LayoutDebugOverlay from './components/LayoutDebugOverlay';
 
 import ErrorBoundary from './components/ErrorBoundary';
@@ -173,6 +174,7 @@ function App() {
 
           {/* PWA update notification & install prompt */}
           <PWAUpdateNotification />
+          <ApkUpdateCard />
           <PWAInstallBanner />
           <LayoutDebugOverlay />
         </BrowserRouter>
