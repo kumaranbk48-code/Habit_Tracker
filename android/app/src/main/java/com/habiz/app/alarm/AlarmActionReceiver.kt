@@ -35,16 +35,21 @@ class AlarmActionReceiver : BroadcastReceiver() {
 
         // 1. Remove from activeAlarms synchronously and inform AlarmService to stop audio/vibration
         AlarmService.removeAlarm(id, habitId)
-        try {
-            val stopIntent = Intent(context, AlarmService::class.java).apply {
-                this.action = AlarmService.ACTION_STOP
-                putExtra("id", id)
-                putExtra("habitId", habitId)
+        if (AlarmService.isRunning) {
+            try {
+                val stopIntent = Intent(context, AlarmService::class.java).apply {
+                    this.action = AlarmService.ACTION_STOP
+                    putExtra("id", id)
+                    putExtra("habitId", habitId)
+                }
+                context.startService(stopIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "[ACTION] Error updating AlarmService: ${e.message}")
             }
-            context.startService(stopIntent)
-        } catch (e: Exception) {
-            Log.w(TAG, "[ACTION] Error updating AlarmService: ${e.message}")
         }
+
+        // Sync any open AlarmActivity if action came from the notification shade
+        AlarmActivity.activeActivity?.onExternalAlarmAction(id, habitId)
 
         // 2. Remove notification for this id from status bar
         try {

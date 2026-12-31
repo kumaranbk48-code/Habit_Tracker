@@ -2,12 +2,107 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { getReminderRoutineWindow } from '../lib/reminderWindow';
-import { formatLocalYMD } from '../lib/goalReminderUtils';
+import {
+  formatLocalYMD,
+  getDeadlineFireDateYMD,
+  isReminderHabitPaused,
+  isReminderTargetCompleted,
+} from '../lib/goalReminderUtils';
+import { isReminderAckedForDate } from '../lib/goalReminderActions';
 import { fetchSharedJson } from '../lib/sharedDataStore';
 import {
   Bell, Check, X, Target, GraduationCap, Flame, AlertTriangle,
   Clock, ArrowRight, Sparkles, CheckCircle2, ChevronRight
 } from 'lucide-react';
+
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/**
+ * Filter active reminders scheduled for today down to ones still pending
+ * (excluding paused/archived habits, completed habits today, completed goals/
+ * milestones/learning targets, and reminders already acknowledged today).
+ */
+export function filterPendingRemindersToday({
+  reminders = [],
+  goals = [],
+  learning = null,
+  tracking = [],
+  milestones = [],
+  now = new Date(),
+  todayStr = formatLocalYMD(now),
+  isReminderAckedFn = isReminderAckedForDate,
+} = {}) {
+  if (!Array.isArray(reminders) || reminders.length === 0) return [];
+
+  const currentDay = DAY_NAMES[now.getDay()];
+
+  const completedHabitIds = new Set(
+    (Array.isArray(tracking) ? tracking : [])
+      .filter((t) => t?.status === true && (!t?.completion_date || t.completion_date === todayStr) && t?.habit_id)
+      .map((t) => String(t.habit_id))
+  );
+
+  const completedGoalIds = new Set();
+  for (const g of Array.isArray(goals) ? goals : []) {
+    if (g?.status === 'Completed' && g?.id !== undefined && g?.id !== null) {
+      completedGoalIds.add(g.id);
+      completedGoalIds.add(String(g.id));
+    }
+  }
+
+  const completedMilestoneIds = new Set();
+  for (const m of Array.isArray(milestones) ? milestones : []) {
+    if (m?.completed === true && m?.id !== undefined && m?.id !== null) {
+      completedMilestoneIds.add(m.id);
+      completedMilestoneIds.add(String(m.id));
+    }
+  }
+
+  const completedLearningIds = new Set();
+  const journeys = learning?.journeys || (Array.isArray(learning) ? learning : []);
+  for (const j of Array.isArray(journeys) ? journeys : []) {
+    if (j?.status === 'Completed' && j?.id !== undefined && j?.id !== null) {
+      completedLearningIds.add(j.id);
+      completedLearningIds.add(String(j.id));
+    }
+    for (const t of Array.isArray(j?.topics) ? j.topics : []) {
+      if (t?.status === 'Completed' && t?.id !== undefined && t?.id !== null) {
+        completedLearningIds.add(t.id);
+        completedLearningIds.add(String(t.id));
+      }
+    }
+  }
+
+  return reminders.filter((r) => {
+    if (!r || r.notification_status !== 'Active') return false;
+
+    if (r.reminder_mode === 'deadline_proximity') {
+      const targetDate = r.target_date || r.goals?.target_date || r.learning_topics?.target_date || r.learning_journeys?.target_date;
+      const fireYMD = getDeadlineFireDateYMD({ ...r, target_date: targetDate });
+      if (!fireYMD || fireYMD !== todayStr) return false;
+    } else if (Array.isArray(r.days_of_week) && r.days_of_week.length > 0 && !r.days_of_week.includes(currentDay)) {
+      return false;
+    }
+
+    if (isReminderHabitPaused(r)) return false;
+
+    const targetType = String(r.target_type || 'habit').toLowerCase();
+    if (targetType === 'habit' || (!r.target_type && r.habit_id)) {
+      const habitId = r.habit_id ? String(r.habit_id) : '';
+      if (habitId && completedHabitIds.has(habitId)) return false;
+    }
+
+    if (isReminderTargetCompleted(r, { completedGoalIds, completedMilestoneIds, completedLearningIds })) {
+      return false;
+    }
+
+    if (r.id && typeof isReminderAckedFn === 'function' && isReminderAckedFn(r.id, todayStr)) {
+      return false;
+    }
+
+    return true;
+  });
+}
 
 export default function NotificationCenter() {
   const { session } = useAuth();
@@ -42,67 +137,60 @@ export default function NotificationCenter() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [open]);
 
-  const fetchAlerts = useCallback(async () => {
+  const fetchAlerts = useCallback(async (opts = false) => {
     if (!session?.access_token) return;
+    const force = opts === true || opts?.force === true;
     setLoading(true);
 
     try {
       const userId = session.user?.id || null;
       const accessToken = session.access_token;
-      const [goalsRes, remRes, learningRes] = await Promise.all([
-        fetchSharedJson('/api/goals', { accessToken, userId }).catch(() => null),
-        fetchSharedJson('/api/reminders', { accessToken, userId }).catch(() => null),
-        fetchSharedJson('/api/learning', { accessToken, userId }).catch(() => null),
-      ]);
-
       const now = new Date();
       const todayStr = formatLocalYMD(now);
-      const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      const currentDay = dayNames[now.getDay()];
+
+      const [goalsRes, remRes, learningRes, trackRes, milestonesRes] = await Promise.all([
+        fetchSharedJson('/api/goals', { accessToken, userId, force }).catch(() => null),
+        fetchSharedJson('/api/reminders', { accessToken, userId, force }).catch(() => null),
+        fetchSharedJson('/api/learning', { accessToken, userId, force }).catch(() => null),
+        fetchSharedJson(`/api/tracking?date=${todayStr}`, { accessToken, userId, force }).catch(() => null),
+        fetchSharedJson('/api/milestones', { accessToken, userId, force }).catch(() => null),
+      ]);
 
       // 1. Evaluate Goals ending within 7 days or overdue
       let goalsEndingSoon = [];
+      const goalsData = goalsRes?.ok && Array.isArray(goalsRes.data) ? goalsRes.data : [];
       if (goalsRes?.ok) {
-        const goalsData = goalsRes.data || [];
-        if (Array.isArray(goalsData)) {
-          goalsEndingSoon = goalsData
-            .filter(g => g.status !== 'Completed' && g.target_date)
-            .map(g => {
-              const target = new Date(g.target_date + 'T00:00:00');
-              const diffMs = target - new Date(todayStr + 'T00:00:00');
-              const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
-              return { ...g, diffDays };
-            })
-            .filter(g => g.diffDays <= 7) // 7 days or less (including overdue <= 0)
-            .sort((a, b) => a.diffDays - b.diffDays);
-        }
+        goalsEndingSoon = goalsData
+          .filter(g => g.status !== 'Completed' && g.target_date)
+          .map(g => {
+            const target = new Date(g.target_date + 'T00:00:00');
+            const diffMs = target - new Date(todayStr + 'T00:00:00');
+            const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
+            return { ...g, diffDays };
+          })
+          .filter(g => g.diffDays <= 7) // 7 days or less (including overdue <= 0)
+          .sort((a, b) => a.diffDays - b.diffDays);
       }
 
-      // 2. Evaluate Scheduled & Deadline Reminders for Today
-      let todayReminders = [];
-      if (remRes?.ok) {
-        const remData = remRes.data || [];
-        if (Array.isArray(remData)) {
-          todayReminders = remData.filter(r => {
-            if (r.notification_status !== 'Active') return false;
-            if (r.reminder_mode === 'deadline_proximity') {
-              const targetDateStr = r.goals?.target_date || r.learning_topics?.target_date || r.learning_journeys?.target_date;
-              if (!targetDateStr) return false;
-              const days = Number(r.days_before_deadline) || 0;
-              const checkDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-              const checkYMD = `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, '0')}-${String(checkDate.getDate()).padStart(2, '0')}`;
-              return targetDateStr === checkYMD;
-            }
-            if (!r.days_of_week || !Array.isArray(r.days_of_week) || r.days_of_week.length === 0) return true;
-            return r.days_of_week.includes(currentDay);
-          });
-        }
-      }
+      // 2. Evaluate Pending Scheduled & Deadline Reminders for Today
+      const remData = remRes?.ok && Array.isArray(remRes.data) ? remRes.data : [];
+      const learningData = learningRes?.ok ? (learningRes.data || {}) : null;
+      const trackData = trackRes?.ok && Array.isArray(trackRes.data) ? trackRes.data : [];
+      const milestonesData = milestonesRes?.ok && Array.isArray(milestonesRes.data) ? milestonesRes.data : [];
+
+      const todayReminders = filterPendingRemindersToday({
+        reminders: remData,
+        goals: goalsData,
+        learning: learningData,
+        tracking: trackData,
+        milestones: milestonesData,
+        now,
+        todayStr,
+      });
 
       // 3. Evaluate Learning Topics Due Soon or Today's Focus
       let learningDue = [];
       if (learningRes?.ok) {
-        const learningData = learningRes.data || {};
         const journeys = learningData?.journeys || (Array.isArray(learningData) ? learningData : []);
         // Check topics in journeys
         journeys.forEach(j => {
@@ -153,6 +241,30 @@ export default function NotificationCenter() {
     fetchAlerts();
   }, [fetchAlerts]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !session?.access_token) return undefined;
+    let timer = null;
+    const scheduleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        fetchAlerts({ force: true });
+      }, 150);
+    };
+    const events = [
+      'habittracker-stats-updated',
+      'habittracker-reminders-updated',
+      'habittracker-entity-completed',
+      'habittracker-entity-uncompleted',
+      'habittracker-entity-deleted',
+      'habittracker-reminders-synced',
+    ];
+    events.forEach((evt) => window.addEventListener(evt, scheduleRefresh));
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, scheduleRefresh));
+    };
+  }, [session?.access_token, fetchAlerts]);
+
   const dismissAlert = (uniqueKey) => {
     const next = [...dismissedIds, uniqueKey];
     setDismissedIds(next);
@@ -186,7 +298,7 @@ export default function NotificationCenter() {
       >
         <Bell size={18} />
         {totalUnread > 0 && (
-          <span className="absolute top-1 right-1 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-[#e0564c] text-[10px] font-bold text-white shadow-xs animate-pulse">
+          <span className="absolute top-1 right-1 flex h-4 min-w-[16px] px-1 items-center justify-center rounded-full bg-[#e0564c] text-[10px] font-bold text-white shadow-xs">
             {totalUnread > 9 ? '9+' : totalUnread}
           </span>
         )}

@@ -72,6 +72,35 @@ class AlarmActivity : AppCompatActivity() {
         renderCurrentAlarm()
     }
 
+    fun onAlarmTimedOut() {
+        runOnUiThread {
+            try {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val soundStatusView = findViewById<TextView>(R.id.textSoundStatus)
+                if (alarmQueue.size > 1) {
+                    soundStatusView?.text = "🔇 Sound OFF  +${alarmQueue.size - 1} more"
+                } else {
+                    soundStatusView?.text = "🔇 Sound OFF"
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun onExternalAlarmAction(id: Int, habitId: String) {
+        runOnUiThread {
+            val removed = alarmQueue.removeAll {
+                (id != 0 && it.id == id) || (habitId.isNotEmpty() && it.habitId == habitId)
+            }
+            if (removed) {
+                if (alarmQueue.isNotEmpty()) {
+                    renderCurrentAlarm()
+                } else {
+                    finishAndRemoveTask()
+                }
+            }
+        }
+    }
+
     private fun enqueueFromIntent(intent: Intent?) {
         if (intent == null) return
         val id = intent.getIntExtra("id", (System.currentTimeMillis() % 100000).toInt())

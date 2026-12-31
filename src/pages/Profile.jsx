@@ -127,7 +127,8 @@ export default function Profile() {
     }
   }, [user]);
 
-  const fetchProfileData = useCallback(async () => {
+  const fetchProfileData = useCallback(async (opts = false) => {
+    const force = opts === true || opts?.force === true;
     setLoading(true);
     setLoadError(false);
     setBadgesLoading(true);
@@ -144,6 +145,7 @@ export default function Profile() {
         fetchSharedJson('/api/dashboard', {
           accessToken: session.access_token,
           userId: session.user?.id || user?.id,
+          force,
         }).catch(() => ({ ok: false, data: null })),
         fetch('/api/achievements', authHeaders).catch(() => null),
         fetchAllPaginated('/api/habits?includeArchived=true', authHeaders).catch(() => ({ ok: false, data: [] })),
@@ -197,7 +199,7 @@ export default function Profile() {
   }, [fetchProfileData]);
 
   useEffect(() => {
-    const handleUpdate = () => fetchProfileData();
+    const handleUpdate = () => fetchProfileData({ force: true });
     window.addEventListener('habittracker-stats-updated', handleUpdate);
     return () => window.removeEventListener('habittracker-stats-updated', handleUpdate);
   }, [fetchProfileData]);
@@ -357,8 +359,8 @@ export default function Profile() {
   const displayName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'User';
   const avatar = user?.user_metadata?.avatar_url;
   const xp = calculateXP(dashStats);
-  const streak = dashStats?.currentStreak || 0;
-  const longestStreak = dashStats?.longestStreak || 0;
+  const streak = Number(dashStats?.currentStreak) || 0;
+  const longestStreak = Math.max(Number(dashStats?.longestStreak) || 0, streak);
   const totalCompletions = dashStats?.totalAllTimeCompletions || 0;
   const joinedDate = user?.created_at ? new Date(user.created_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }) : 'Recent';
 

@@ -23,7 +23,7 @@ const SeasonManagerModal = lazy(() => import('../components/SeasonManagerModal')
 const SeasonReviewModal = lazy(() => import('../components/SeasonReviewModal'));
 const PausedHabitsModal = lazy(() => import('../components/PausedHabitsModal'));
 import { useConfetti } from '../hooks/useConfetti';
-import { calculateXP, checkNewBadges, calculateCategoryStreaks, computeOptimisticStreak } from '../hooks/useGamification';
+import { calculateXP, checkNewBadges, calculateCategoryStreaks, computeOptimisticStreak, computeOptimisticLongestStreak } from '../hooks/useGamification';
 import { calculateOverallHabitStrength, getStrengthBadge } from '../lib/habitStrength';
 import { fetchAllPaginated } from '../lib/fetchAllPages';
 import { fetchSharedJson } from '../lib/sharedDataStore';
@@ -417,12 +417,16 @@ export default function Dashboard() {
       const delta = newStatus ? 1 : -1;
       const nextCompleted = Math.max(0, (stats.completedToday || 0) + delta);
       const total = possibleTodayCount || stats.totalHabits || activeHabitsList.length || 1;
-      setStats({
+      const nextCurrentStreak = computeOptimisticStreak(allTracking, nextTracking, stats, today);
+      const nextStats = {
         ...stats,
         completedToday: nextCompleted,
-        currentStreak: computeOptimisticStreak(allTracking, nextTracking, stats, today),
+        currentStreak: nextCurrentStreak,
+        longestStreak: computeOptimisticLongestStreak(allTracking, nextTracking, stats, today, nextCurrentStreak),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
-      });
+      };
+      setStats(nextStats);
+      setStatsData(nextStats);
     }
 
     if (newStatus) {
@@ -578,10 +582,12 @@ export default function Dashboard() {
       if (!prevStats) return prevStats;
       const nextCompleted = Math.min(possibleTodayCount || prevStats.totalHabits || activeHabitsList.length, (prevStats.completedToday || 0) + 1);
       const total = possibleTodayCount || prevStats.totalHabits || activeHabitsList.length || 1;
+      const nextCurrentStreak = computeOptimisticStreak(currentTracking, nextTracking, prevStats, today);
       return {
         ...prevStats,
         completedToday: nextCompleted,
-        currentStreak: computeOptimisticStreak(currentTracking, nextTracking, prevStats, today),
+        currentStreak: nextCurrentStreak,
+        longestStreak: computeOptimisticLongestStreak(currentTracking, nextTracking, prevStats, today, nextCurrentStreak),
         completionPercentage: calculateCappedPercent(nextCompleted, total),
       };
     });
@@ -763,10 +769,12 @@ export default function Dashboard() {
         if (!prevStats) return prevStats;
         const nextCompleted = Math.max(0, (prevStats.completedToday || 0) + statusWasCompletedDelta);
         const total = prevStats.totalHabits || habitsList.length || 1;
+        const nextCurrentStreak = computeOptimisticStreak(currentList, nextTrackingOptimistic, prevStats, today);
         return {
           ...prevStats,
           completedToday: nextCompleted,
-          currentStreak: computeOptimisticStreak(currentList, nextTrackingOptimistic, prevStats, today),
+          currentStreak: nextCurrentStreak,
+          longestStreak: computeOptimisticLongestStreak(currentList, nextTrackingOptimistic, prevStats, today, nextCurrentStreak),
           completionPercentage: calculateCappedPercent(nextCompleted, total),
         };
       });
@@ -1342,7 +1350,9 @@ export default function Dashboard() {
                   <Loader2 size={11} className="animate-spin text-amber-300/80" aria-label="Updating streak" />
                 )}
               </div>
-              <div className="text-[10px] text-slate-400 font-medium leading-tight mt-0.5">Keep it going</div>
+              <div className="text-[10px] text-teal-300/90 font-medium leading-tight mt-0.5">
+                Best: {longestStreak} {longestStreak === 1 ? 'day' : 'days'}
+              </div>
             </div>
           </motion.div>
 
@@ -1608,8 +1618,10 @@ export default function Dashboard() {
                     <Loader2 size={12} className="animate-spin text-amber-300/80" aria-label="Updating streak" />
                   )}
                 </div>
-                <div className="text-[10px] text-amber-300 font-semibold mt-0.5 flex items-center gap-1">
-                  <span>Keep going</span>
+                <div className="text-[10px] text-amber-300 font-semibold mt-0.5 flex items-center justify-between gap-2">
+                  <span className="text-teal-300/90 font-medium">
+                    Best: {longestStreak} {longestStreak === 1 ? 'day' : 'days'}
+                  </span>
                   <ArrowRight size={11} className="opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
                 </div>
               </div>
@@ -1746,10 +1758,10 @@ export default function Dashboard() {
 
             {/* C. Supporting Metrics — Two-Column Balanced Arrangement */}
             <div className="grid grid-cols-2 gap-3 sm:gap-4 pt-3 border-t border-white/[0.06]">
-              {/* 1. Longest Streak */}
+              {/* 1. Best Streak */}
               <div className="p-3.5 sm:p-4 rounded-2xl bg-white/[0.02] border border-white/[0.05] hover:border-white/[0.1] transition-all">
                 <div className="text-[10px] sm:text-[11px] font-bold text-slate-400 tracking-wider uppercase mb-1">
-                  Longest Streak
+                  Best Streak
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-white flex items-baseline gap-1">
                   <span>{longestStreak}</span>

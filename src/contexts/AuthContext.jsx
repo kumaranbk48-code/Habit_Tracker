@@ -13,6 +13,7 @@ import {
   reconcileBackgroundSync,
 } from '../lib/backgroundSync';
 import { syncSessionTimeZone } from '../lib/timezoneSync';
+import { setNativeAlarmAccount } from '../lib/nativeNotifications';
 
 const NATIVE_OAUTH_CALLBACK_PREFIX = 'com.habiz.app://auth/callback';
 const handledOAuthUrls = new Set();
@@ -172,6 +173,7 @@ export function AuthProvider({ children }) {
       setSession(null);
       setUser(null);
       clearMirroredSyncConfig({ clearQueue: true }).catch(() => {});
+      setNativeAlarmAccount(null, { forceClear: true, reason: 'signout' }).catch(() => {});
       purgeUserStorage(currentId, { preserveQueue: false });
     }
   };
@@ -211,6 +213,7 @@ export function AuthProvider({ children }) {
         setUser(session.user);
         setLoading(false);
         if (isNativeApp) {
+          setNativeAlarmAccount(session.user?.id || null, { reason: 'auth_init' }).catch(() => {});
           mirrorSyncConfig(session).catch(() => {});
           syncNativeQueueMirror(session.user?.id).catch(() => {});
         }
@@ -222,6 +225,7 @@ export function AuthProvider({ children }) {
             supabase.auth.signOut().catch(() => {});
             setSession(null);
             setUser(null);
+            setNativeAlarmAccount(null, { forceClear: true, reason: 'session_invalid' }).catch(() => {});
             clearMirroredSyncConfig({ clearQueue: false }).catch(() => {});
             purgeUserStorage(session.user?.id, { preserveQueue: true });
           } else if (userData?.user) {
@@ -246,6 +250,7 @@ export function AuthProvider({ children }) {
       if (session) {
         setOauthError('');
         if (isNativeApp) {
+          setNativeAlarmAccount(session.user?.id || null, { reason: _event || 'auth_change' }).catch(() => {});
           mirrorSyncConfig(session).catch(() => {});
           syncNativeQueueMirror(session.user?.id).catch(() => {});
         }
@@ -253,6 +258,7 @@ export function AuthProvider({ children }) {
         // Session expired/lost: preserve pending offline queue items and any in-flight PKCE verifier
         purgeUserStorage(user?.id, { preserveQueue: true, preservePkce: true });
         if (isNativeApp) {
+          setNativeAlarmAccount(null, { forceClear: _event === 'SIGNED_OUT', reason: _event || 'session_cleared' }).catch(() => {});
           clearMirroredSyncConfig({ clearQueue: false }).catch(() => {});
         }
       }

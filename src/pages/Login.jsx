@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import supabase from '../lib/supabase';
 import { signInWithGoogle, formatGoogleAuthError } from '../lib/googleAuth';
 import { useAuth } from '../contexts/AuthContext';
-import { Mail, Lock, UserPlus, LogIn, Eye, EyeOff, Sparkles, KeyRound } from 'lucide-react';
+import { Mail, Lock, UserPlus, LogIn, Eye, EyeOff, Sparkles, KeyRound, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import PublicOfflineBanner from '../components/PublicOfflineBanner';
 
@@ -264,6 +264,8 @@ export default function Login() {
 
   // Show nothing while auth state is being determined to prevent flash
   if (authLoading) return null;
+
+  const isNative = typeof Capacitor?.isNativePlatform === 'function' ? Capacitor.isNativePlatform() : false;
 
   const handleFieldFocus = (e) => {
     const el = e?.currentTarget;
@@ -671,6 +673,19 @@ export default function Login() {
               <a href="/terms" className="hover:text-slate-300 transition-colors">Terms of Service</a>
             </div>
           </motion.div>
+
+          {!isNative && (
+            <div className="mt-4 flex justify-center">
+              <a
+                href="/downloads/HabiZ.apk"
+                download="HabiZ.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-teal-300/90 hover:text-teal-200 bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-teal-500/30 transition-colors"
+              >
+                <Download size={13} className="text-teal-400 flex-shrink-0" />
+                <span>Download HabiZ for Android</span>
+              </a>
+            </div>
+          )}
         </div>
       </div>
     </div>

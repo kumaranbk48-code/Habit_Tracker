@@ -405,7 +405,10 @@ export function calculateHabitStreaksFromDates(completionDates, todayStr) {
     prev = d;
   }
 
-  return { currentStreak, longestStreak };
+  return {
+    currentStreak,
+    longestStreak: Math.max(longestStreak, currentStreak),
+  };
 }
 
 export function computeOptimisticStreak(prevTracking = [], nextTracking = [], stats = null, todayStr = '') {
@@ -431,6 +434,52 @@ export function computeOptimisticStreak(prevTracking = [], nextTracking = [], st
     return Math.min(computedAfter, Math.max(0, prevStreak - 1));
   }
   return Math.max(computedAfter, prevStreak);
+}
+
+/**
+ * Optimistically compute the best (longest) streak after a completion/undo while
+ * ensuring it never falls below the updated current streak and reverts cleanly if
+ * undoing today's action rolled back a newly set record.
+ */
+export function computeOptimisticLongestStreak(
+  prevTracking = [],
+  nextTracking = [],
+  stats = null,
+  todayStr = '',
+  nextCurrentStreak = null
+) {
+  const prevStreak = Number(stats?.currentStreak) || 0;
+  const prevLongest = Number(stats?.longestStreak) || 0;
+  const resolvedCurrent = nextCurrentStreak !== null && nextCurrentStreak !== undefined
+    ? Math.max(0, Number(nextCurrentStreak) || 0)
+    : computeOptimisticStreak(prevTracking, nextTracking, stats, todayStr);
+
+  const hadDoneToday = (prevTracking || []).some(
+    (t) => t?.status === true && t?.completion_date === todayStr
+  );
+  const hasDoneTodayAfter = (nextTracking || []).some(
+    (t) => t?.status === true && t?.completion_date === todayStr
+  );
+
+  const datesBefore = new Set(
+    (prevTracking || [])
+      .filter((t) => t?.status === true && t?.completion_date)
+      .map((t) => t.completion_date)
+  );
+  const datesAfter = new Set(
+    (nextTracking || [])
+      .filter((t) => t?.status === true && t?.completion_date)
+      .map((t) => t.completion_date)
+  );
+
+  const { longestStreak: computedBefore } = calculateHabitStreaksFromDates(datesBefore, todayStr);
+  const { longestStreak: computedAfter } = calculateHabitStreaksFromDates(datesAfter, todayStr);
+
+  if (hadDoneToday && !hasDoneTodayAfter && prevLongest <= prevStreak && computedAfter < computedBefore) {
+    return Math.max(computedAfter, resolvedCurrent);
+  }
+
+  return Math.max(computedAfter, prevLongest, resolvedCurrent);
 }
 
 // Returns array of newly unlocked badge IDs (ones earned but not yet saved)

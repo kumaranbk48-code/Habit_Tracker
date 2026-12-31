@@ -3,6 +3,8 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   isNative,
   syncNativeReminders,
+  getNativeAlarmCoordinatorState,
+  setNativeAlarmAccount,
   setupNativeNotificationListeners,
   recordNativeCompletion,
   recordNativeUncompletion,
@@ -80,6 +82,32 @@ export function useReminderScheduler() {
   const isRefreshingRef = useRef(false);
   const pendingRefreshReasonRef = useRef(null);
   const idlePollCountRef = useRef(0);
+  const lastSchedulerUserIdRef = useRef(undefined);
+
+  const sessionUserId = session?.user?.id || null;
+  useEffect(() => {
+    const prevUserId = lastSchedulerUserIdRef.current;
+    if (prevUserId === sessionUserId) return;
+    lastSchedulerUserIdRef.current = sessionUserId;
+    if (prevUserId !== undefined) {
+      remindersRef.current = [];
+      firedRef.current = new Set();
+      completedHabitsRef.current = new Set();
+      pausedHabitsRef.current = new Set();
+      completedGoalsRef.current = new Set();
+      completedMilestonesRef.current = new Set();
+      completedLearningRef.current = new Set();
+      goalMilestonesMapRef.current = new Map();
+      repingEventsRef.current = [];
+      statsRef.current = null;
+      pendingRefreshReasonRef.current = null;
+      if (isNative) {
+        setNativeAlarmAccount(sessionUserId, { reason: sessionUserId ? 'scheduler_account_switch' : 'scheduler_signout' }).catch(() => {});
+      }
+    } else if (isNative && sessionUserId) {
+      setNativeAlarmAccount(sessionUserId, { reason: 'scheduler_init' }).catch(() => {});
+    }
+  }, [sessionUserId]);
 
   const runDeadlineCatchUps = useCallback((activeReminders, now = new Date()) => {
     if (!Array.isArray(activeReminders) || activeReminders.length === 0) return;
@@ -161,6 +189,13 @@ export function useReminderScheduler() {
 
     const d = new Date();
     const today = formatLocalYMD(d);
+    const refreshAccountId = session.user?.id || null;
+    if (isNative && refreshAccountId) {
+      await setNativeAlarmAccount(refreshAccountId, { reason: `scheduler_${reason}` }).catch(() => {});
+    }
+    const coordAtStart = getNativeAlarmCoordinatorState();
+    const fetchStartedOpSeq = coordAtStart.opSeq;
+    const fetchAccountEpoch = coordAtStart.accountEpoch;
 
     try {
       // Process durable native alarm actions FIRST and wait before server fetch / syncNativeCompletions
@@ -337,20 +372,27 @@ export function useReminderScheduler() {
 
       // Synchronize native Android AlarmManager & LocalNotifications schedules
       if (isNative && Array.isArray(activeRemindersList)) {
-        await syncNativeReminders(
-          activeRemindersList,
-          {
-            completedHabitIds: completedHabitsRef.current,
-            completedGoalIds: completedGoalsRef.current,
-            completedMilestoneIds: completedMilestonesRef.current,
-            completedLearningIds: completedLearningRef.current,
-            goalMilestonesMap: goalMilestonesMapRef.current,
-            today,
-          },
-          false,
-          reason,
-          { isFreshServerFetch: remFetchSucceeded }
-        );
+        const currentCoord = getNativeAlarmCoordinatorState();
+        if (currentCoord.accountEpoch === fetchAccountEpoch) {
+          await syncNativeReminders(
+            activeRemindersList,
+            {
+              completedHabitIds: completedHabitsRef.current,
+              completedGoalIds: completedGoalsRef.current,
+              completedMilestoneIds: completedMilestonesRef.current,
+              completedLearningIds: completedLearningRef.current,
+              goalMilestonesMap: goalMilestonesMapRef.current,
+              today,
+            },
+            false,
+            reason,
+            {
+              isFreshServerFetch: remFetchSucceeded,
+              accountId: refreshAccountId,
+              startedOpSeq: fetchStartedOpSeq,
+            }
+          );
+        }
       }
 
       // Missed-day catch-up safety for deadline / remind-on-date reminders scheduled for earlier today

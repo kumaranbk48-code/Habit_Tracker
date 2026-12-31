@@ -1,11 +1,85 @@
-// Web Audio API Alarm Sound Synthesizer
-// Provides unskippable, looping, pleasant yet urgent alarm tones without external audio files.
+// Web Audio API & Custom Audio Alarm Sound Controller
+// Plays user-configured custom sound when set, or falls back to the built-in looping alarm tone.
 
 let audioCtx = null;
 let alarmIntervalId = null;
+let customAudioEl = null;
+let customAudioObjectUrl = null;
+let cachedCustomBlob = null;
+let customBlobLoaded = false;
+let customBlobLoadPromise = null;
 let isPlaying = false;
 let isMuted = false;
 let masterGainNode = null;
+
+const SOUND_IDB_NAME = 'habiz_alarm_sound_db';
+const SOUND_IDB_STORE = 'custom_sound';
+const SOUND_IDB_KEY = 'active';
+
+function loadStoredCustomBlobFromIdb() {
+  if (typeof indexedDB === 'undefined') {
+    customBlobLoaded = true;
+    cachedCustomBlob = null;
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(SOUND_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(SOUND_IDB_STORE)) {
+          db.createObjectStore(SOUND_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = db.transaction(SOUND_IDB_STORE, 'readonly');
+          const getReq = tx.objectStore(SOUND_IDB_STORE).get(SOUND_IDB_KEY);
+          getReq.onsuccess = () => {
+            const record = getReq.result;
+            cachedCustomBlob = record?.blob || null;
+            customBlobLoaded = true;
+            try { db.close(); } catch {}
+            resolve(cachedCustomBlob);
+          };
+          getReq.onerror = () => {
+            customBlobLoaded = true;
+            cachedCustomBlob = null;
+            try { db.close(); } catch {}
+            resolve(null);
+          };
+        } catch {
+          customBlobLoaded = true;
+          cachedCustomBlob = null;
+          try { db.close(); } catch {}
+          resolve(null);
+        }
+      };
+      req.onerror = () => {
+        customBlobLoaded = true;
+        cachedCustomBlob = null;
+        resolve(null);
+      };
+    } catch {
+      customBlobLoaded = true;
+      cachedCustomBlob = null;
+      resolve(null);
+    }
+  });
+}
+
+export function refreshCustomAlarmSoundCache() {
+  customBlobLoaded = false;
+  customBlobLoadPromise = loadStoredCustomBlobFromIdb();
+  return customBlobLoadPromise;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('habiz-custom-alarm-sound-changed', () => {
+    refreshCustomAlarmSoundCache();
+  });
+}
 
 export function getAudioContext() {
   if (!audioCtx) {
@@ -25,6 +99,9 @@ export function isAudioContextSuspended() {
 }
 
 export function resumeAudioContext() {
+  if (customAudioEl && customAudioEl.paused && isPlaying && !isMuted) {
+    customAudioEl.play().catch(() => {});
+  }
   if (audioCtx && audioCtx.state === 'suspended') {
     return audioCtx.resume().catch(() => {});
   }
@@ -34,6 +111,9 @@ export function resumeAudioContext() {
 // Automatically wake up AudioContext on first user interaction anywhere
 if (typeof window !== 'undefined') {
   const handleUserGesture = () => {
+    if (customAudioEl && customAudioEl.paused && isPlaying && !isMuted) {
+      customAudioEl.play().catch(() => {});
+    }
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
@@ -91,14 +171,8 @@ function playAlarmCycle() {
 /**
  * Start continuous looping alarm sound
  */
-export function startAlarmSound() {
-  if (isPlaying) {
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-    return;
-  }
-  isPlaying = true;
+function startDefaultSynthesizedLoop() {
+  if (!isPlaying || customAudioEl) return;
 
   const ctx = getAudioContext();
   if (!ctx) return;
@@ -123,7 +197,7 @@ export function startAlarmSound() {
   // Loop every 1.5 seconds
   if (alarmIntervalId) clearInterval(alarmIntervalId);
   alarmIntervalId = setInterval(() => {
-    if (isPlaying) {
+    if (isPlaying && !customAudioEl) {
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
       }
@@ -132,11 +206,93 @@ export function startAlarmSound() {
   }, 1500);
 }
 
+function cleanupCustomAudioElement() {
+  if (customAudioEl) {
+    try {
+      customAudioEl.pause();
+      customAudioEl.currentTime = 0;
+      customAudioEl.onerror = null;
+      customAudioEl.src = '';
+    } catch {}
+    customAudioEl = null;
+  }
+  if (customAudioObjectUrl) {
+    try { URL.revokeObjectURL(customAudioObjectUrl); } catch {}
+    customAudioObjectUrl = null;
+  }
+}
+
+function startCustomBlobLoop(blob) {
+  if (!blob || !isPlaying || typeof Audio === 'undefined' || typeof URL?.createObjectURL !== 'function') {
+    return false;
+  }
+  cleanupCustomAudioElement();
+  try {
+    customAudioObjectUrl = URL.createObjectURL(blob);
+    const el = new Audio(customAudioObjectUrl);
+    el.loop = true;
+    el.muted = isMuted;
+    el.volume = isMuted ? 0 : 0.85;
+    el.onerror = () => {
+      cleanupCustomAudioElement();
+      if (isPlaying) startDefaultSynthesizedLoop();
+    };
+    customAudioEl = el;
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        // Keep element ready for user-gesture resume, or use Web Audio if blocked
+      });
+    }
+    return true;
+  } catch {
+    cleanupCustomAudioElement();
+    return false;
+  }
+}
+
+export function startAlarmSound(options = {}) {
+  const forceDefault = Boolean(options?.forceDefault);
+  if (isPlaying) {
+    if (customAudioEl && customAudioEl.paused && !isMuted) {
+      customAudioEl.play().catch(() => {});
+    } else if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return;
+  }
+  isPlaying = true;
+
+  if (!forceDefault) {
+    if (customBlobLoaded && cachedCustomBlob) {
+      if (startCustomBlobLoop(cachedCustomBlob)) return;
+    } else if (!customBlobLoaded && typeof indexedDB !== 'undefined') {
+      const loader = customBlobLoadPromise || refreshCustomAlarmSoundCache();
+      loader.then((blob) => {
+        if (!isPlaying) return;
+        if (blob && startCustomBlobLoop(blob)) {
+          if (alarmIntervalId) {
+            clearInterval(alarmIntervalId);
+            alarmIntervalId = null;
+          }
+          if (masterGainNode && audioCtx) {
+            try { masterGainNode.gain.setValueAtTime(0, audioCtx.currentTime); } catch {}
+          }
+        }
+      });
+    }
+  }
+
+  startDefaultSynthesizedLoop();
+}
+
 /**
  * Stop alarm sound immediately
  */
 export function stopAlarmSound() {
   isPlaying = false;
+  cleanupCustomAudioElement();
+
   if (alarmIntervalId) {
     clearInterval(alarmIntervalId);
     alarmIntervalId = null;
@@ -154,6 +310,13 @@ export function stopAlarmSound() {
  */
 export function toggleMuteAlarm() {
   isMuted = !isMuted;
+  if (customAudioEl) {
+    customAudioEl.muted = isMuted;
+    customAudioEl.volume = isMuted ? 0 : 0.85;
+    if (!isMuted && isPlaying && customAudioEl.paused) {
+      customAudioEl.play().catch(() => {});
+    }
+  }
   if (masterGainNode && audioCtx) {
     try {
       masterGainNode.gain.setValueAtTime(isMuted ? 0 : 0.8, audioCtx.currentTime);
